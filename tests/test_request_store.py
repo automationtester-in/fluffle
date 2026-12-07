@@ -10,8 +10,23 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fluffle.config import ConfigError
-from fluffle.request_store import RequestStore, _shallow_boundary
+from fluffle.request_store import RequestStore, _shallow_boundary, git_checkout_environment
 from fluffle.state import State
+
+
+class GitCheckoutEnvironmentTests(unittest.TestCase):
+    def test_disables_autocrlf_and_keeps_existing_config_entries(self) -> None:
+        with patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "a.b", "GIT_CONFIG_VALUE_0": "c"}):
+            env = git_checkout_environment()
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
+        self.assertEqual((env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]), ("a.b", "c"))
+        self.assertEqual((env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]), ("core.autocrlf", "false"))
+
+    def test_starts_the_config_list_when_none_is_set(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            env = git_checkout_environment()
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual((env["GIT_CONFIG_KEY_0"], env["GIT_CONFIG_VALUE_0"]), ("core.autocrlf", "false"))
 
 
 def git(path: Path, *args: str, check: bool = True) -> str:

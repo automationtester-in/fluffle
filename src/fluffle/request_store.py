@@ -98,6 +98,12 @@ def git_checkout_environment() -> dict[str, str]:
             }
         ):
             env.pop(name)
+    # Restored checkouts must keep the exact bytes of the saved patch and pack. Windows installs often set
+    # core.autocrlf, which would rewrite line endings, so force it off without dropping the caller's own config.
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    env[f"GIT_CONFIG_KEY_{count}"] = "core.autocrlf"
+    env[f"GIT_CONFIG_VALUE_{count}"] = "false"
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
     return env
 
 
@@ -124,7 +130,7 @@ def _shallow_boundary(repo: Path) -> str:
         return ""
     shallow_path = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow").strip()
     try:
-        return Path(shallow_path).read_text(encoding="ascii")
+        return Path(shallow_path).read_bytes().decode("ascii")
     except OSError as exc:
         raise ConfigError(f"could not read the repository's shallow boundary: {exc}") from None
 
@@ -298,7 +304,7 @@ class RequestStore:
             if not saved.is_file():
                 boundary_file = target.with_name("pack-shallow")
                 if row["shallow"]:
-                    boundary_file.write_text(row["shallow"], encoding="ascii")
+                    boundary_file.write_bytes(row["shallow"].encode("ascii"))
                 git_env = {
                     **git_checkout_environment(),
                     "GIT_SHALLOW_FILE": str(boundary_file) if row["shallow"] else "",
@@ -457,7 +463,7 @@ class RequestStore:
                     )
                 shallow = row.get("shallow", "")
                 if shallow:
-                    (target / ".git" / "shallow").write_text(shallow, encoding="ascii")
+                    (target / ".git" / "shallow").write_bytes(shallow.encode("ascii"))
                 branch = row["branch"]
                 if branch:
                     _git(target, "checkout", "--quiet", "-b", branch, row["head"])

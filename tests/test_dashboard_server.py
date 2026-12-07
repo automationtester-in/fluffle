@@ -1079,6 +1079,7 @@ class GroupedEndpointTests(unittest.TestCase):
             expected_repository="projects/app ",
         )
 
+    @unittest.skipIf(os.name == "nt", "Windows directory names cannot end with spaces")
     def test_group_start_falls_back_to_unpadded_input_if_exact_path_is_absent(self) -> None:
         self.grouped.create.return_value = ({"id": "req-3"}, [{"id": "run-3", "status": "pending"}])
         with mock.patch.object(dashboard, "spawn"):
