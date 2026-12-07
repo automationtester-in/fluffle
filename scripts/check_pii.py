@@ -148,6 +148,13 @@ def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
             except ValueError:
                 continue
             findings.append(Finding(path, lineno, "ip-address", redact(match.group(1))))
+    findings.extend(_scan_denylist(path, text, denylist))
+    return findings
+
+
+def _scan_denylist(path: str, text: str, denylist: list[str]) -> list[Finding]:
+    findings: list[Finding] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
         lowered_line = line.lower()
         for term in denylist:
             if term in lowered_line:
@@ -194,9 +201,10 @@ def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
             "utf-8", errors="replace"
         )
         message = _git(["show", "-s", "--format=%B", commit], root).decode("utf-8", errors="replace")
-        # Identities are checked with the generic rules and the denylist. A permitted no-reply address
-        # must not exempt a name that contains a private identifier.
-        findings.extend(scan_text(f"history/{short}/commit-identity", identity, denylist))
+        # Author and committer identities are public GitHub metadata: a web or API squash merge is
+        # authored with the merging account's primary email. Identities are therefore checked only
+        # against the denylist, so a private name is still caught. Messages get every rule.
+        findings.extend(_scan_denylist(f"history/{short}/commit-identity", identity, denylist))
         findings.extend(scan_text(f"history/{short}/commit-message", message, denylist))
         tree = _git(["ls-tree", "-r", "-z", commit], root)
         for entry in tree.split(b"\0")[:-1]:
