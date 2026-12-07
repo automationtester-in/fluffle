@@ -466,9 +466,10 @@ class RequestStore:
                 target = Path(temp) / "repo"
                 _git(Path(temp), "init", "-q", "--template=", f"--object-format={row['object_format']}", str(target))
                 _git(target, "config", "core.hooksPath", str(Path(temp) / "disabled-hooks"))
-                # The restored bytes must match the saved patch exactly. Keep this repository's own setting
-                # over a user's core.autocrlf, which many Windows installs enable.
+                # The restored bytes must match the saved patch exactly. Keep this repository's own settings
+                # over a user's core.autocrlf and core.eol, which Windows installs may set to CRLF.
                 _git(target, "config", "core.autocrlf", "false")
+                _git(target, "config", "core.eol", "lf")
                 with (saved / "objects.pack").open("rb") as pack:
                     subprocess.run(
                         ["git", "-C", str(target), "index-pack", "--stdin"],
