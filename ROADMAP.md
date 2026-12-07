@@ -9,19 +9,16 @@ multiple provider accounts and a traceable result for each run.
 - The release candidate implements named CodeRabbit profiles, per-profile
   quotas, batch scheduling and cancellation, CLI passthrough, and a local
   dashboard with live logs, history, report viewing, start, and stop.
-- Private main at `8f8a0ab` passed 447 tests at 100% branch coverage. Hosted
-  CI and Security passed, including Windows package installation. The
-  candidate bundle and distributions matched their checksums.
-- The scrubbed private source review completed with no findings after fixes.
-  The private owner profile authenticated through Fluffle, returned repository
-  usage and hosted PR threads, and reviewed both files in the latest candidate
-  commit with no findings. Platform API and Verify require separate setup.
-- Decide the canonical public repository and project URLs, configure PyPI
-  Trusted Publishing, and get explicit approval for public visibility, release
-  tagging, and publication. Refresh provenance and artifacts after any change
-  to the frozen source. Publish from a fresh-history candidate with the project
-  identity: the development history contains personal author addresses and
-  tool co-author lines that fail the hosted PII history scan.
+- The public repository is `automationtester-in/fluffle`. Its history is a
+  fresh start, so the public history carries only the project identity. The
+  full local gate passes with 1055 tests at 100% branch coverage. Hosted CI
+  on public `main` must be green before release; it was still running for the
+  CI-fix change at the time of writing.
+- Still open before release: configure PyPI Trusted Publishing, refresh the
+  provenance and artifacts for the final commit, and get explicit owner
+  approval for tagging and publication. The private owner-profile and
+  two-profile acceptance runs were private-era checks; repeat them on the
+  public release commit.
 - **Release scope (owner decision, 3 Dec 2026).** 0.0.1 is the first public
   release and ships only after grouped requests are merged to main: the
   dashboard plus multi-account CodeRabbit must be production ready, and the
