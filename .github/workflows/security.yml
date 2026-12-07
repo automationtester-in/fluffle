@@ -47,7 +47,7 @@ jobs:
 
   pii-scan:
     name: PII and forbidden-file scan
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Scan the checked-out revision and its ancestry for personal data
@@ -61,7 +61,7 @@ jobs:
 
   python-security:
     name: bandit and pip-audit
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v7
