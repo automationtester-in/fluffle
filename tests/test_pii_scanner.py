@@ -164,6 +164,15 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue(identity)
         self.assertEqual(identity[0].check, "denylisted-term")
 
+    def test_github_service_addresses_are_allowed_but_other_addresses_are_not(self) -> None:
+        text = (
+            "GitHub\tnoreply@github.com\n"
+            "Signed-off-by: dependabot[bot] <support@github.com>\n"
+            "contact dev@corp-internal.io\n"
+        )
+        findings = check_pii.scan_text("history/abc/commit-message", text, [])
+        self.assertEqual([(f.line, f.check) for f in findings], [(3, "email-address")])
+
 
 if __name__ == "__main__":
     unittest.main()

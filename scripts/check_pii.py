@@ -38,6 +38,8 @@ PLACEHOLDER_DOMAINS = {
     "invalid",
     "users.noreply.github.com",
 }
+# GitHub's own service addresses: the committer of web-UI and squash merges, and Dependabot's sign-off.
+SERVICE_EMAILS = {"noreply@github.com", "support@github.com"}
 PLACEHOLDER_USERS = {
     "you",
     "user",
@@ -130,6 +132,8 @@ def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
         for match in EMAIL_RE.finditer(_blank_action_ref(line)):
             domain = match.group(1).lower()
             if domain in PLACEHOLDER_DOMAINS or domain.endswith((".example", ".invalid", ".test")):
+                continue
+            if match.group(0).lower() in SERVICE_EMAILS:
                 continue
             findings.append(Finding(path, lineno, "email-address", redact(match.group(0))))
         for match in HOME_PATH_RE.finditer(line):
