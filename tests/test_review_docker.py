@@ -24,11 +24,17 @@ def _git_init(path: Path, *, commit: bool) -> None:
     """Create a real Git repository. Fixtures need a genuine HEAD, which the runner checks."""
     subprocess.run(["git", "init", "-q", str(path)], check=True)
     if commit:
+        # A commit can start a detached `git gc --auto` or maintenance run inside .git. Tests delete .git
+        # while that process may still be writing, so disable it for fixtures.
         subprocess.run(
             [
                 "git",
                 "-C",
                 str(path),
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
                 "-c",
                 "user.name=test",
                 "-c",
