@@ -93,8 +93,9 @@ jobs:
 
   dependency-review:
     name: dependency review
-    # Private repositories can opt in after GitHub Code Security is enabled.
-    if: github.event_name == 'pull_request' && (!github.event.repository.private || vars.FLUFFLE_DEPENDENCY_REVIEW == 'true')
+    # The GitHub dependency graph has to be enabled for this review to run at all; repositories that
+    # have not opted in keep the job idle instead of failing every pull request on a missing graph.
+    if: github.event_name == 'pull_request' && vars.FLUFFLE_DEPENDENCY_REVIEW == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
