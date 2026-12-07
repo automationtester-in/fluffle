@@ -34,23 +34,24 @@ multiple provider accounts and a traceable result for each run.
 1. **Frozen input and request storage implemented locally.** A request saves
    Git objects, resolved base and head, and a checksummed patch for local
    edits. Each attempt has its own run ID. Legacy report lookup still works.
-2. **Grouped CLI and dashboard implemented (draft PR #8).** They share one
+2. **Grouped CLI and dashboard implemented (PR #8, open).** They share one
    coordinator for start, add, retry, and stop. The dashboard shows each
    attempt's provider and profile, and a request allows one active attempt per
    profile. Recovery checks the worker's PID and process start time, and
    confirms container cleanup on the daemon the attempt used. `fluffle setup`,
    CodeRabbit plan-limit handling, and remote-less `--uncommitted` reviews are
-   included. The full gate passed 633 tests at 100% branch coverage at
-   `b46fcbe`. CodeRabbit reviewed the branch through Fluffle in five rounds;
-   verified findings were fixed and the rest were refuted against the code.
-3. **Complete grouped acceptance.** Get CodeRabbit to zero verified findings,
-   get the required CI green on PR #8, and run one live two-profile request.
-   The review of `d4b7c31` recorded zero findings. A repository-scoped
-   Linux runner completed the PII check and exposed commit metadata that
-   needs cleanup. Hosted billing still blocks jobs that need hosted capacity. The
-   second profile reviews this private repository on CodeRabbit's free
-   allowance, so its findings only confirm Fluffle's mechanics. Then merge to
-   main.
+   included. PR #8 head `0cc681f`: the full gate passes 1,060 tests (2 skipped)
+   at 100% branch coverage. A Fluffle review of `0cc681f` returned no findings.
+   Earlier rounds on `84f9a25` found a PII identity-scan gap and a PowerShell
+   quoting gap; both are fixed with regression tests.
+3. **Complete grouped acceptance.** Get the required CI green on PR #8, merge
+   it, and run one live two-profile request. On `0cc681f`, 21 of 23 hosted
+   checks pass, including the Security workflow and the PII history scan. The
+   two remaining checks are the macOS 3.11 and 3.13 jobs, which GitHub
+   cancelled without assigning a runner on earlier attempts; they are queued
+   again. Hosted macOS capacity, not the code, is the blocker. The second
+   profile reviews this private repository on CodeRabbit's free allowance, so
+   its findings only confirm Fluffle's mechanics. Then merge to main.
 4. **Add a second provider through the same flow.** Promote PR-Agent after the
    pilot acceptance checks pass. Show which context each provider received,
    whether the run completed, available coverage, and whether the result was

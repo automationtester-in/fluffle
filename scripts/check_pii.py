@@ -38,6 +38,8 @@ PLACEHOLDER_DOMAINS = {
     "invalid",
     "users.noreply.github.com",
 }
+# GitHub's own service addresses: the committer of web-UI and squash merges, and Dependabot's sign-off.
+SERVICE_EMAILS = {"noreply@github.com", "support@github.com"}
 PLACEHOLDER_USERS = {
     "you",
     "user",
@@ -131,6 +133,8 @@ def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
             domain = match.group(1).lower()
             if domain in PLACEHOLDER_DOMAINS or domain.endswith((".example", ".invalid", ".test")):
                 continue
+            if match.group(0).lower() in SERVICE_EMAILS:
+                continue
             findings.append(Finding(path, lineno, "email-address", redact(match.group(0))))
         for match in HOME_PATH_RE.finditer(line):
             user = match.group(1).lower()
@@ -186,10 +190,14 @@ def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
     checked: dict[tuple[str, bytes], list[Finding]] = {}
     for commit in commits:
         short = commit[:12]
-        metadata = _git(["show", "-s", "--format=%an%x09%ae%x09%cn%x09%ce%x09%B", commit], root).decode(
+        identity = _git(["show", "-s", "--format=%an%x09%ae%x09%cn%x09%ce", commit], root).decode(
             "utf-8", errors="replace"
         )
-        findings.extend(scan_text(f"history/{short}/commit-metadata", metadata, denylist))
+        message = _git(["show", "-s", "--format=%B", commit], root).decode("utf-8", errors="replace")
+        # Identities are checked with the generic rules and the denylist. A permitted no-reply address
+        # must not exempt a name that contains a private identifier.
+        findings.extend(scan_text(f"history/{short}/commit-identity", identity, denylist))
+        findings.extend(scan_text(f"history/{short}/commit-message", message, denylist))
         tree = _git(["ls-tree", "-r", "-z", commit], root)
         for entry in tree.split(b"\0")[:-1]:
             attributes, name = entry.split(b"\t", 1)

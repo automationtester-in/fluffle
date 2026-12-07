@@ -24,11 +24,17 @@ def _git_init(path: Path, *, commit: bool) -> None:
     """Create a real Git repository. Fixtures need a genuine HEAD, which the runner checks."""
     subprocess.run(["git", "init", "-q", str(path)], check=True)
     if commit:
+        # A commit can start a detached `git gc --auto` or maintenance run inside .git. Tests delete .git
+        # while that process may still be writing, so disable it for fixtures.
         subprocess.run(
             [
                 "git",
                 "-C",
                 str(path),
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
                 "-c",
                 "user.name=test",
                 "-c",
@@ -47,8 +53,10 @@ def _remove_git_repo(path: Path) -> None:
     """Remove a Git fixture whose object files may be read-only on Windows."""
 
     def make_writable(function, target, _error) -> None:
-        Path(target).chmod(0o700)
-        function(target)
+        # A background process may remove an entry while the tree is being deleted; a vanished entry is done.
+        with contextlib.suppress(FileNotFoundError):
+            Path(target).chmod(0o700)
+            function(target)
 
     shutil.rmtree(path, onerror=make_writable)
 
@@ -71,7 +79,7 @@ class Fixture:
         self.state = State(self.base / "state")
         self.source = self.base / "source"
         self.source.mkdir()
-        (self.source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        (self.source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8", newline="\n")
 
 
 class SelectionTests(unittest.TestCase):
@@ -110,8 +118,10 @@ class SelectionTests(unittest.TestCase):
     def test_worktree_style_git_file_is_accepted(self) -> None:
         wt = self.fx.code / "projects" / "wt"
         wt.mkdir(parents=True)
-        (wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
-        self.fx.conf.write_text(f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n", encoding="utf-8")
+        (wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8", newline="\n")
+        self.fx.conf.write_text(
+            f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n", encoding="utf-8", newline="\n"
+        )
         config = parse_config(self.fx.conf)
         self.assertEqual(review.select_repo(config, str(wt)).profile, "team-a")
 
@@ -300,7 +310,7 @@ class RunReviewTests(unittest.TestCase):
 
     def test_successful_run_is_recorded_with_relative_report_path(self) -> None:
         def fake_run(cmd: list[str], log_path: object = None, on_abort: object = None) -> int:
-            (self.fx.state.review_dir("team-a") / "FIXED.txt").write_text("report", encoding="utf-8")
+            (self.fx.state.review_dir("team-a") / "FIXED.txt").write_text("report", encoding="utf-8", newline="\n")
             return 0
 
         with (
@@ -333,8 +343,23 @@ class RunReviewTests(unittest.TestCase):
     def test_unconfirmed_stop_warning_uses_the_pinned_context(self) -> None:
         target = docker.DockerTarget(Path("/private/docker-config"), "fluffle-run")
         warning = review._unconfirmed_stop_warning(target, "run-id")
-        self.assertIn("--config /private/docker-config --context fluffle-run", warning)
-        self.assertIn("stop fluffle-run-id", warning)
+        expected = review._stop_command_text(
+            ["docker", "--config", str(target.config_dir), "--context", target.context, "stop", "fluffle-run-id"]
+        )
+        self.assertIn(f"Stop it with: {expected}", warning)
+        self.assertRegex(warning, r"stop\W+fluffle-run-id")
+
+    def test_powershell_escaping_doubles_ascii_and_curly_single_quotes(self) -> None:
+        self.assertEqual(review._escape_powershell_quotes("C:\\work\\D’Arcy's"), "C:\\work\\D’’Arcy''s")
+        self.assertEqual(review._escape_powershell_quotes("a‘b‚c‛d"), "a‘‘b‚‚c‛‛d")
+        self.assertEqual(review._escape_powershell_quotes("plain path"), "plain path")
+
+    def test_unconfirmed_stop_warning_uses_the_context_name_without_a_target(self) -> None:
+        warning = review._unconfirmed_stop_warning("colima-x", "run-id")
+        self.assertIn(
+            f"Stop it with: {review._stop_command_text(['docker', '--context', 'colima-x', 'stop', 'fluffle-run-id'])}",
+            warning,
+        )
 
     def test_frozen_selection_mounts_saved_checkout_and_keeps_original_identity(self) -> None:
         frozen = self.fx.repo

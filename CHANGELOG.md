@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Dependency review in CI runs only when the repository variable
+  `FLUFFLE_DEPENDENCY_REVIEW` is `true`, for public and private repositories.
+  The PII scan checks the pull request head and its base, not GitHub's
+  synthetic merge commit. Restored checkouts keep line endings exact, even
+  when a user's git sets `core.autocrlf`. Windows stop commands quote each
+  argument for PowerShell.
 - Redesign the dashboard. A side rail links Overview, New request, History
   and Profiles. The overview shows Active now, Needs attention and Recent
   requests beside a Quota this hour column. Status chips are coloured by

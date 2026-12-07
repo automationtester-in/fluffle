@@ -677,7 +677,7 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(rc, review.EXIT_INTERRUPTED)
         text = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
         self.assertIn("has not confirmed", text)
-        self.assertIn("docker stop fluffle-", text)
+        self.assertRegex(text, r"stop\W+fluffle-")
         self.assertEqual(self.ws.state.read_runs()[-1]["result"], "interrupted")
 
     def test_dashboard_request_id_correlates_the_container_and_history(self) -> None:
