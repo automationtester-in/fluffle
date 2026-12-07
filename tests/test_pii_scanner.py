@@ -165,7 +165,9 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(identity[0].check, "denylisted-term")
 
     def test_history_identity_email_is_public_metadata_but_message_email_is_not(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        # Drop inherited GIT_DIR, GIT_WORK_TREE and similar so every Git call targets the temporary repository.
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
             env = {
