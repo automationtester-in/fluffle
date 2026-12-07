@@ -142,6 +142,37 @@ class ScannerTests(unittest.TestCase):
         reads = [call.args[0] for call in git.call_args_list if call.args[0][:2] == ["cat-file", "blob"]]
         self.assertEqual(len(reads), 2)  # the shared attributes and README blobs are read once each
 
+    def test_history_identity_is_checked_against_the_denylist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Acme-Corp Dev",
+                "GIT_AUTHOR_EMAIL": "1234+dev@users.noreply.github.com",
+                "GIT_COMMITTER_NAME": "Acme-Corp Dev",
+                "GIT_COMMITTER_EMAIL": "1234+dev@users.noreply.github.com",
+            }
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "--allow-empty", "-m", "clean message"],
+                check=True,
+                env=env,
+                capture_output=True,
+            )
+            findings, _ = check_pii.scan_history(root, ["acme-corp"])
+        identity = [f for f in findings if f.path.endswith("/commit-identity")]
+        self.assertTrue(identity)
+        self.assertEqual(identity[0].check, "denylisted-term")
+
+    def test_github_service_addresses_are_allowed_but_other_addresses_are_not(self) -> None:
+        text = (
+            "GitHub\tnoreply@github.com\n"
+            "Signed-off-by: dependabot[bot] <support@github.com>\n"
+            "contact dev@corp-internal.io\n"
+        )
+        findings = check_pii.scan_text("history/abc/commit-message", text, [])
+        self.assertEqual([(f.line, f.check) for f in findings], [(3, "email-address")])
+
 
 if __name__ == "__main__":
     unittest.main()

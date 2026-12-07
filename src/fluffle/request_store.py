@@ -9,16 +9,24 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 from fluffle import onboard
 from fluffle.config import ConfigError
 from fluffle.state import State, file_lock, process_started, restrict, utc_iso
 
+T = TypeVar("T")
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+# Windows refuses to replace or open a file while another handle has it open, so a poll that
+# reads runs.json during an atomic replace can fail for a moment. Retry briefly there only.
+_WINDOWS_FILE_RETRIES = 50
+_WINDOWS_FILE_RETRY_SECONDS = 0.02
 _PUBLIC_KEYS = (
     "id",
     "repository",
@@ -30,6 +38,18 @@ _PUBLIC_KEYS = (
     "patch_sha256",
     "created_at_utc",
 )
+
+
+def _retry_windows_file_busy(operation: Callable[[], T]) -> T:
+    """Run a file operation, retrying briefly on Windows when another handle holds the file."""
+    if os.name != "nt":
+        return operation()
+    for _ in range(_WINDOWS_FILE_RETRIES - 1):
+        try:
+            return operation()
+        except PermissionError:
+            time.sleep(_WINDOWS_FILE_RETRY_SECONDS)
+    return operation()
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
@@ -124,7 +144,7 @@ def _shallow_boundary(repo: Path) -> str:
         return ""
     shallow_path = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow").strip()
     try:
-        return Path(shallow_path).read_text(encoding="ascii")
+        return Path(shallow_path).read_bytes().decode("ascii")
     except OSError as exc:
         raise ConfigError(f"could not read the repository's shallow boundary: {exc}") from None
 
@@ -189,7 +209,7 @@ class RequestStore:
                 os.fsync(stream.fileno())
             # Finish every fallible step before publishing, so a raised error means nothing changed.
             restrict(Path(name), 0o600)
-            os.replace(name, path)
+            _retry_windows_file_busy(lambda: os.replace(name, path))
         finally:
             Path(name).unlink(missing_ok=True)
 
@@ -298,7 +318,7 @@ class RequestStore:
             if not saved.is_file():
                 boundary_file = target.with_name("pack-shallow")
                 if row["shallow"]:
-                    boundary_file.write_text(row["shallow"], encoding="ascii")
+                    boundary_file.write_bytes(row["shallow"].encode("ascii"))
                 git_env = {
                     **git_checkout_environment(),
                     "GIT_SHALLOW_FILE": str(boundary_file) if row["shallow"] else "",
@@ -446,6 +466,10 @@ class RequestStore:
                 target = Path(temp) / "repo"
                 _git(Path(temp), "init", "-q", "--template=", f"--object-format={row['object_format']}", str(target))
                 _git(target, "config", "core.hooksPath", str(Path(temp) / "disabled-hooks"))
+                # The restored bytes must match the saved patch exactly. Keep this repository's own settings
+                # over a user's core.autocrlf and core.eol, which Windows installs may set to CRLF.
+                _git(target, "config", "core.autocrlf", "false")
+                _git(target, "config", "core.eol", "lf")
                 with (saved / "objects.pack").open("rb") as pack:
                     subprocess.run(
                         ["git", "-C", str(target), "index-pack", "--stdin"],
@@ -457,7 +481,7 @@ class RequestStore:
                     )
                 shallow = row.get("shallow", "")
                 if shallow:
-                    (target / ".git" / "shallow").write_text(shallow, encoding="ascii")
+                    (target / ".git" / "shallow").write_bytes(shallow.encode("ascii"))
                 branch = row["branch"]
                 if branch:
                     _git(target, "checkout", "--quiet", "-b", branch, row["head"])
@@ -538,7 +562,7 @@ class RequestStore:
         self._validate_id(request_id)
         path = self.records / request_id / "runs.json"
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(_retry_windows_file_busy(lambda: path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             # Retain grouped acceptance records from the previous development layout.
             try:

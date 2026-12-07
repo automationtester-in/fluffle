@@ -171,7 +171,7 @@ class CommandRunningTests(unittest.TestCase):
 
     def test_build_image_runs_docker_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            Path(tmp, "Dockerfile").write_text("FROM scratch\n", encoding="utf-8", newline="\n")
             with mock.patch.object(docker, "_run_captured", return_value=completed(0)) as run:
                 docker.build_image("ctx", "img:1", Path(tmp))
         self.assertEqual(run.call_args.args[0][:3], ["docker", "--context", "ctx"])
@@ -179,7 +179,7 @@ class CommandRunningTests(unittest.TestCase):
 
     def test_build_image_failure_includes_the_tail_of_the_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            Path(tmp, "Dockerfile").write_text("FROM scratch\n", encoding="utf-8", newline="\n")
             with mock.patch.object(docker, "_run_captured", return_value=completed(1, "", "boom")):
                 with self.assertRaises(docker.DockerError) as ctx:
                     docker.build_image(None, "img", Path(tmp))
@@ -593,7 +593,7 @@ class CommandRunningTests(unittest.TestCase):
             client_config.mkdir()
             plugin_dir = client_config / "cli-plugins"
             plugin_dir.mkdir()
-            (plugin_dir / "docker-buildx").write_text("plugin", encoding="utf-8")
+            (plugin_dir / "docker-buildx").write_text("plugin", encoding="utf-8", newline="\n")
             (client_config / "config.json").write_text(
                 '{"proxies":{"default":{"httpProxy":"http://proxy.example:8080"}},'
                 '"HttpHeaders":{"X-Proxy-Token":"header-placeholder"},'
@@ -650,7 +650,7 @@ class CommandRunningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "client"
             source.mkdir()
-            (source / "config.json").write_text("[]", encoding="utf-8")
+            (source / "config.json").write_text("[]", encoding="utf-8", newline="\n")
 
             def run(args: list[str], **_kwargs: object):
                 if args[1:3] == ["context", "export"]:
@@ -862,7 +862,11 @@ class CommandRunningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             pids: list[int] = []
             permit = Path(tmp) / "create-permitted"
-            result = docker._run_create_supervised([sys.executable, "-c", "print('created')"], 5, pids.append, permit)
+            # The helper relays the grandchild's bytes verbatim, so the child must write raw bytes (LF
+            # only); text mode would translate newlines to the platform line ending on Windows.
+            result = docker._run_create_supervised(
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'created\\n')"], 5, pids.append, permit
+            )
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "created\n")
             self.assertEqual(len(pids), 1)
@@ -898,6 +902,7 @@ class CommandRunningTests(unittest.TestCase):
         ]
         with (
             mock.patch.object(docker.subprocess, "Popen", return_value=proc),
+            mock.patch.object(docker.subprocess, "run", return_value=completed(1)),
             self.assertRaises(subprocess.TimeoutExpired),
         ):
             docker._run_create_supervised(["docker", "create"], 0.1, lambda _pid: None)
@@ -945,6 +950,7 @@ class CommandRunningTests(unittest.TestCase):
         ]
         with (
             mock.patch.object(docker.subprocess, "Popen", return_value=proc),
+            mock.patch.object(docker.subprocess, "run", return_value=completed(0)),
             self.assertRaises(subprocess.TimeoutExpired) as raised,
         ):
             docker._run_create_supervised(["docker", "create"], 0.1, lambda _pid: None)
@@ -1098,7 +1104,7 @@ class CommandRunningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             client_config = Path(tmp) / "docker-client"
             client_config.mkdir()
-            (client_config / "config.json").write_text("{", encoding="utf-8")
+            (client_config / "config.json").write_text("{", encoding="utf-8", newline="\n")
 
             def run(args: list[str], **kwargs: object):
                 if args[1:3] == ["context", "export"]:

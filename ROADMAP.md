@@ -39,10 +39,13 @@ multiple provider accounts and a traceable result for each run.
    cleanup on the daemon the attempt used. `fluffle setup`, CodeRabbit
    plan-limit handling, and remote-less `--uncommitted` reviews are included.
    All grouped-request work from the private development history is on main;
-   the temporary Linux runner override from that history was removed.
-3. **Complete grouped acceptance.** Get the required CI green on main, get a
-   CodeRabbit review of main to zero verified findings, and run one live
-   two-profile request.
+   the temporary Linux runner override from that history was removed. The CI
+   fixes merged as PR #8 (`4a770e6`): all 25 hosted checks passed on its head
+   `6b4183d`, and a Fluffle review of that head returned no findings.
+3. **Complete grouped acceptance.** Keep the required CI green on main, and
+   run one live two-profile request. The second profile reviews on
+   CodeRabbit's free allowance, so its findings only confirm Fluffle's
+   mechanics.
 4. **Add a second provider through the same flow.** Promote PR-Agent after the
    pilot acceptance checks pass. Show which context each provider received,
    whether the run completed, available coverage, and whether the result was

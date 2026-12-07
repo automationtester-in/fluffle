@@ -10,8 +10,48 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fluffle.config import ConfigError
-from fluffle.request_store import RequestStore, _shallow_boundary
+from fluffle.request_store import RequestStore, _retry_windows_file_busy, _shallow_boundary
 from fluffle.state import State
+
+
+class WindowsFileBusyRetryTests(unittest.TestCase):
+    def test_other_platforms_run_the_operation_once(self) -> None:
+        calls = []
+
+        def operation() -> str:
+            calls.append(1)
+            raise PermissionError("busy")
+
+        with patch("fluffle.request_store.os.name", "posix"), patch("fluffle.request_store.time.sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                _retry_windows_file_busy(operation)
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_windows_retries_a_busy_file_until_it_is_free(self) -> None:
+        attempts = iter([PermissionError("busy"), PermissionError("busy"), "value"])
+
+        def operation() -> str:
+            result = next(attempts)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with patch("fluffle.request_store.os.name", "nt"), patch("fluffle.request_store.time.sleep") as sleep:
+            self.assertEqual(_retry_windows_file_busy(operation), "value")
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_windows_gives_up_after_the_last_retry(self) -> None:
+        calls = []
+
+        def operation() -> str:
+            calls.append(1)
+            raise PermissionError("busy")
+
+        with patch("fluffle.request_store.os.name", "nt"), patch("fluffle.request_store.time.sleep"):
+            with self.assertRaises(PermissionError):
+                _retry_windows_file_busy(operation)
+        self.assertEqual(len(calls), 50)
 
 
 def git(path: Path, *args: str, check: bool = True) -> str:
@@ -30,7 +70,7 @@ class RequestStoreTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         global_config = self.root / "global-gitconfig"
-        global_config.write_text("", encoding="utf-8")
+        global_config.write_text("", encoding="utf-8", newline="\n")
         global_config_patch = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)})
         global_config_patch.start()
         self.addCleanup(global_config_patch.stop)
@@ -39,7 +79,7 @@ class RequestStoreTests(unittest.TestCase):
         git(self.repo, "init", "-q", "-b", "main")
         git(self.repo, "config", "user.email", "user@example.com")
         git(self.repo, "config", "user.name", "alice-example")
-        (self.repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("base\n", encoding="utf-8", newline="\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "base")
         credentialed_origin = "https://user:" + "secret" + "@github.com/example/repo.git?token=bad"
@@ -50,12 +90,12 @@ class RequestStoreTests(unittest.TestCase):
         state = State(self.root / "migration-state")
         legacy = state.data_dir / "requests"
         (legacy / "records" / "req-example").mkdir(parents=True)
-        (legacy / "records" / "req-example" / "request.json").write_text("{}", encoding="utf-8")
+        (legacy / "records" / "req-example" / "request.json").write_text("{}", encoding="utf-8", newline="\n")
         (legacy / "runs").mkdir()
-        (legacy / "runs" / "run-example.json").write_text("{}", encoding="utf-8")
+        (legacy / "runs" / "run-example.json").write_text("{}", encoding="utf-8", newline="\n")
         (legacy / "packs").mkdir()
         (legacy / "packs" / "pack-example.pack").write_bytes(b"fixture")
-        (legacy / "review.txt").write_text("profile history", encoding="utf-8")
+        (legacy / "review.txt").write_text("profile history", encoding="utf-8", newline="\n")
 
         migrated = RequestStore(state)
 
@@ -69,7 +109,7 @@ class RequestStoreTests(unittest.TestCase):
         state = State(self.root / "empty-migration-state")
         legacy = state.data_dir / "requests"
         legacy.mkdir(parents=True)
-        (legacy / "run-report.txt").write_text("profile history", encoding="utf-8")
+        (legacy / "run-report.txt").write_text("profile history", encoding="utf-8", newline="\n")
         migrated = RequestStore(state)
         self.assertFalse(migrated.root.exists())
         self.assertEqual((legacy / "run-report.txt").read_text(encoding="utf-8"), "profile history")
@@ -78,7 +118,7 @@ class RequestStoreTests(unittest.TestCase):
         state = State(self.root / "conflicting-migration-state")
         legacy = state.data_dir / "requests"
         (legacy / "records").mkdir(parents=True)
-        (legacy / "records" / "legacy.json").write_text("{}", encoding="utf-8")
+        (legacy / "records" / "legacy.json").write_text("{}", encoding="utf-8", newline="\n")
         destination = state.data_dir / ".fluffle-requests" / "records"
         destination.mkdir(parents=True)
         with self.assertRaisesRegex(ConfigError, "Both legacy and current"):
@@ -96,7 +136,7 @@ class RequestStoreTests(unittest.TestCase):
         self.assertEqual(self.store.list(), [])
 
     def test_create_rejects_git_replacement_refs(self) -> None:
-        (self.repo / "tracked.txt").write_text("replacement\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("replacement\n", encoding="utf-8", newline="\n")
         git(self.repo, "add", "tracked.txt")
         git(self.repo, "commit", "-qm", "replacement")
         replacement = git(self.repo, "rev-parse", "HEAD")
@@ -120,15 +160,15 @@ class RequestStoreTests(unittest.TestCase):
         git(nested, "init", "-q")
         git(nested, "config", "user.email", "user@example.com")
         git(nested, "config", "user.name", "alice-example")
-        (nested / "contents.txt").write_text("private nested contents\n", encoding="utf-8")
+        (nested / "contents.txt").write_text("private nested contents\n", encoding="utf-8", newline="\n")
         git(nested, "add", ".")
         git(nested, "commit", "-qm", "nested")
         with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
             self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
 
     def test_create_read_list_and_materialize_local_patch(self) -> None:
-        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
-        (self.repo / "new.txt").write_text("new\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8", newline="\n")
+        (self.repo / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")
         request = self.store.create(self.repo, "fallback", base="main", local=True, include_untracked=True)
         self.assertEqual(request["repository"], "fallback")
         self.assertEqual(request["provider_origin"], "https://github.com/example/repo")
@@ -136,7 +176,7 @@ class RequestStoreTests(unittest.TestCase):
         stored = self.store.read(request["id"])
         self.assertEqual({key: stored[key] for key in request}, request)
         self.assertEqual(self.store.list()[0]["id"], request["id"])
-        (self.repo / "tracked.txt").write_text("edited after capture\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("edited after capture\n", encoding="utf-8", newline="\n")
         (self.repo / "new.txt").unlink()
         with self.store.materialize(request["id"]) as restored:
             self.assertEqual((restored / "tracked.txt").read_text(), "changed\n")
@@ -149,7 +189,7 @@ class RequestStoreTests(unittest.TestCase):
 
     def test_identical_revisions_reuse_pack_with_independent_patches(self) -> None:
         first = self.store.create(self.repo, "example/repo", base="HEAD")
-        (self.repo / "tracked.txt").write_text("saved edit\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("saved edit\n", encoding="utf-8", newline="\n")
         with patch("fluffle.request_store.subprocess.run", wraps=subprocess.run) as run:
             second = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
         self.assertFalse(any("pack-objects" in call.args[0] for call in run.call_args_list))
@@ -182,17 +222,26 @@ class RequestStoreTests(unittest.TestCase):
 
     def test_patch_prefixes_override_noprefix_and_restore_whitespace_exactly(self) -> None:
         git(self.repo, "config", "diff.noprefix", "true")
-        (self.repo / "tracked.txt").write_text("changed with trailing spaces  \n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("changed with trailing spaces  \n", encoding="utf-8", newline="\n")
         request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
         patch_file = self.store.records / request["id"] / "changes.patch"
         self.assertIn(b"diff --git a/tracked.txt b/tracked.txt", patch_file.read_bytes())
         self.assertIn(b"+changed with trailing spaces  ", patch_file.read_bytes())
 
         global_config = self.root / "gitconfig"
-        global_config.write_text("[apply]\n\twhitespace = fix\n", encoding="utf-8")
+        global_config.write_text("[apply]\n\twhitespace = fix\n", encoding="utf-8", newline="\n")
         with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)}):
             with self.store.materialize(request["id"]) as restored:
                 self.assertEqual((restored / "tracked.txt").read_bytes(), b"changed with trailing spaces  \n")
+
+    def test_restore_keeps_exact_bytes_when_autocrlf_is_enabled(self) -> None:
+        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8", newline="\n")
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        global_config = self.root / "autocrlf-gitconfig"
+        global_config.write_text("[core]\n\tautocrlf = true\n", encoding="utf-8", newline="\n")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)}):
+            with self.store.materialize(request["id"]) as restored:
+                self.assertEqual((restored / "tracked.txt").read_bytes(), b"changed\n")
 
     def test_capture_is_discarded_if_head_moves_before_publish(self) -> None:
         original_run = subprocess.run
@@ -203,7 +252,7 @@ class RequestStoreTests(unittest.TestCase):
             result = original_run(args, **kwargs)
             if "pack-objects" in args and not moved:
                 moved = True
-                (self.repo / "tracked.txt").write_text("moved\n", encoding="utf-8")
+                (self.repo / "tracked.txt").write_text("moved\n", encoding="utf-8", newline="\n")
                 git(self.repo, "add", "tracked.txt")
                 git(self.repo, "commit", "-qm", "moved")
             return result
@@ -214,7 +263,7 @@ class RequestStoreTests(unittest.TestCase):
         self.assertEqual(list(self.store.records.glob("req-*")), [])
 
     def test_local_capture_rejects_worktree_changes_during_capture(self) -> None:
-        (self.repo / "tracked.txt").write_text("first edit\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("first edit\n", encoding="utf-8", newline="\n")
         capture = self.store._capture_patch
         calls = 0
 
@@ -223,7 +272,7 @@ class RequestStoreTests(unittest.TestCase):
             result = capture(repo, original, include_untracked)
             calls += 1
             if calls == 1:
-                (self.repo / "tracked.txt").write_text("second edit\n", encoding="utf-8")
+                (self.repo / "tracked.txt").write_text("second edit\n", encoding="utf-8", newline="\n")
             return result
 
         with (
@@ -246,7 +295,7 @@ class RequestStoreTests(unittest.TestCase):
         base = git(self.repo, "rev-parse", "HEAD")
         git(self.repo, "checkout", "-qb", "fluffle-base")
         path = self.repo / "tracked.txt"
-        path.write_text("new head\n", encoding="utf-8")
+        path.write_text("new head\n", encoding="utf-8", newline="\n")
         git(self.repo, "commit", "-qam", "new head")
         head = git(self.repo, "rev-parse", "HEAD")
         request = self.store.create(self.repo, "example/repo", base=base)
@@ -269,7 +318,7 @@ class RequestStoreTests(unittest.TestCase):
         git(self.repo, "worktree", "add", "-qb", "linked-branch", str(linked), "HEAD")
         object_dir = Path(git(linked, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
         before = {path.relative_to(object_dir) for path in object_dir.rglob("*") if path.is_file()}
-        (linked / "tracked.txt").write_text("linked edit\n", encoding="utf-8")
+        (linked / "tracked.txt").write_text("linked edit\n", encoding="utf-8", newline="\n")
         request = self.store.create(linked, "example/repo", base="HEAD", local=True)
         after = {path.relative_to(object_dir) for path in object_dir.rglob("*") if path.is_file()}
         self.assertEqual(after, before)
@@ -278,10 +327,10 @@ class RequestStoreTests(unittest.TestCase):
 
     def test_patch_uses_explicit_unified_context(self) -> None:
         git(self.repo, "config", "diff.context", "0")
-        (self.repo / "tracked.txt").write_text("before\nbase\nafter\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("before\nbase\nafter\n", encoding="utf-8", newline="\n")
         git(self.repo, "add", "tracked.txt")
         git(self.repo, "commit", "-qm", "context")
-        (self.repo / "tracked.txt").write_text("before\nchanged\nafter\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("before\nchanged\nafter\n", encoding="utf-8", newline="\n")
         request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
         patch_data = (self.store.records / request["id"] / "changes.patch").read_bytes()
         self.assertIn(b" before", patch_data)
@@ -292,7 +341,7 @@ class RequestStoreTests(unittest.TestCase):
             self.store.read("../escape")
         with self.assertRaisesRegex(ConfigError, "unknown request"):
             self.store.read("req-unknown")
-        (self.repo / "tracked.txt").write_text("patch\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("patch\n", encoding="utf-8", newline="\n")
         request = self.store.create(self.repo, "example/repo", base="main", local=True)
         path = self.store.records / request["id"] / "changes.patch"
         path.write_bytes(b"invalid")
@@ -303,7 +352,7 @@ class RequestStoreTests(unittest.TestCase):
     def test_deleted_checkout_and_branch_movement(self) -> None:
         request = self.store.create(self.repo, "example/repo", base="HEAD")
         original_head = request["head"]
-        (self.repo / "tracked.txt").write_text("moved\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("moved\n", encoding="utf-8", newline="\n")
         git(self.repo, "add", "tracked.txt")
         git(self.repo, "commit", "-qm", "later")
 
@@ -313,8 +362,8 @@ class RequestStoreTests(unittest.TestCase):
             self.assertEqual((restored / "tracked.txt").read_text(), "base\n")
 
     def test_staged_addition_is_saved_without_untracked_scope(self) -> None:
-        (self.repo / "staged file.txt").write_text("staged\n", encoding="utf-8")
-        (self.repo / "loose.txt").write_text("loose\n", encoding="utf-8")
+        (self.repo / "staged file.txt").write_text("staged\n", encoding="utf-8", newline="\n")
+        (self.repo / "loose.txt").write_text("loose\n", encoding="utf-8", newline="\n")
         git(self.repo, "add", "staged file.txt")
         request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
         with self.store.materialize(request["id"]) as restored:
@@ -336,10 +385,10 @@ class RequestStoreTests(unittest.TestCase):
     def test_unresolved_git_index_conflict_is_refused(self) -> None:
         path = self.repo / "tracked.txt"
         git(self.repo, "checkout", "-qb", "other")
-        path.write_text("other\n", encoding="utf-8")
+        path.write_text("other\n", encoding="utf-8", newline="\n")
         git(self.repo, "commit", "-qam", "other")
         git(self.repo, "checkout", "-q", "main")
-        path.write_text("main\n", encoding="utf-8")
+        path.write_text("main\n", encoding="utf-8", newline="\n")
         git(self.repo, "commit", "-qam", "main")
         git(self.repo, "merge", "other", check=False)
         with self.assertRaisesRegex(ConfigError, "Resolve Git index conflicts"):
@@ -348,7 +397,7 @@ class RequestStoreTests(unittest.TestCase):
     def test_shallow_history_is_still_readable_in_the_saved_checkout(self) -> None:
         path = self.repo / "tracked.txt"
         for content in ("first", "second"):
-            path.write_text(content, encoding="utf-8")
+            path.write_text(content, encoding="utf-8", newline="\n")
             git(self.repo, "commit", "-qam", content)
         shallow = self.root / "shallow"
         git(self.root, "clone", "-q", "--depth=2", self.repo.resolve().as_uri(), str(shallow))
@@ -361,7 +410,7 @@ class RequestStoreTests(unittest.TestCase):
     def test_pack_uses_captured_boundary_when_a_fetch_changes_and_restores_it(self) -> None:
         path = self.repo / "tracked.txt"
         for content in ("first", "second", "third"):
-            path.write_text(content, encoding="utf-8")
+            path.write_text(content, encoding="utf-8", newline="\n")
             git(self.repo, "commit", "-qam", content)
         shallow = self.root / "shallow"
         git(self.root, "clone", "-q", "--depth=3", self.repo.resolve().as_uri(), str(shallow))
@@ -466,7 +515,7 @@ class RequestStoreTests(unittest.TestCase):
 
     def test_local_only_restore_points_synthetic_base_at_saved_head(self) -> None:
         base = git(self.repo, "rev-parse", "HEAD")
-        (self.repo / "tracked.txt").write_text("later\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("later\n", encoding="utf-8", newline="\n")
         git(self.repo, "commit", "-qam", "later")
         head = git(self.repo, "rev-parse", "HEAD")
         request = self.store.create(self.repo, "example/repo", base=base, local=True)
@@ -479,7 +528,7 @@ class RequestStoreTests(unittest.TestCase):
     def test_local_capture_rejects_a_checkout_that_switches_away_and_back(self) -> None:
         head = git(self.repo, "rev-parse", "HEAD")
         git(self.repo, "checkout", "-qb", "other")
-        (self.repo / "tracked.txt").write_text("other\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("other\n", encoding="utf-8", newline="\n")
         git(self.repo, "commit", "-qam", "other")
         git(self.repo, "checkout", "-q", "main")
         capture = self.store._capture_patch
@@ -507,7 +556,7 @@ class RequestStoreTests(unittest.TestCase):
         hooks = self.root / "hooks"
         hooks.mkdir()
         hook = hooks / "post-checkout"
-        hook.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        hook.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8", newline="\n")
         hook.chmod(0o700)
         config = self.root / "git-config"
         git(self.repo, "config", "--file", str(config), "core.hooksPath", str(hooks))
@@ -624,14 +673,14 @@ class RequestStoreTests(unittest.TestCase):
         git(subrepo, "init", "-q", "-b", "main")
         git(subrepo, "config", "user.email", "user@example.com")
         git(subrepo, "config", "user.name", "alice-example")
-        (subrepo / "file.txt").write_text("one\n", encoding="utf-8")
+        (subrepo / "file.txt").write_text("one\n", encoding="utf-8", newline="\n")
         git(subrepo, "add", ".")
         git(subrepo, "commit", "-qm", "one")
         first = git(subrepo, "rev-parse", "HEAD")
-        (subrepo / "file.txt").write_text("two\n", encoding="utf-8")
+        (subrepo / "file.txt").write_text("two\n", encoding="utf-8", newline="\n")
         git(subrepo, "commit", "-qam", "two")
         staged = git(subrepo, "rev-parse", "HEAD")
-        (subrepo / "file.txt").write_text("three\n", encoding="utf-8")
+        (subrepo / "file.txt").write_text("three\n", encoding="utf-8", newline="\n")
         git(subrepo, "commit", "-qam", "three")
 
         git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(subrepo), "nested")
@@ -662,23 +711,25 @@ class RequestStoreTests(unittest.TestCase):
         git(subrepo, "init", "-q", "-b", "main")
         git(subrepo, "config", "user.email", "user@example.com")
         git(subrepo, "config", "user.name", "alice-example")
-        (subrepo / "file.txt").write_text("one\n", encoding="utf-8")
+        (subrepo / "file.txt").write_text("one\n", encoding="utf-8", newline="\n")
         git(subrepo, "add", ".")
         git(subrepo, "commit", "-qm", "one")
         git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(subrepo), "nested")
         git(self.repo, "commit", "-qm", "add submodule")
         nested = self.repo / "nested"
 
-        (nested / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+        (nested / "scratch.txt").write_text("untracked\n", encoding="utf-8", newline="\n")
         self.store.create(self.repo, "example/repo", base="HEAD", local=True)
         with self.assertRaisesRegex(ConfigError, "inside submodules"):
             self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
-        (nested / "file.txt").write_text("edited\n", encoding="utf-8")
+        (nested / "file.txt").write_text("edited\n", encoding="utf-8", newline="\n")
         with self.assertRaisesRegex(ConfigError, "inside submodules"):
             self.store.create(self.repo, "example/repo", base="HEAD", local=True)
         self.store.create(self.repo, "example/repo", base="HEAD")
 
-        (self.repo / ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8")
+        (self.repo / ".gitattributes").write_text(
+            "*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8", newline="\n"
+        )
         git(nested, "checkout", "--", "file.txt")
         (nested / "scratch.txt").unlink()
         (self.repo / "local.bin").write_bytes(b"untracked")
@@ -694,7 +745,7 @@ class RequestStoreTests(unittest.TestCase):
         self.assertEqual(len(self.store.list()), 3)
 
     def test_local_capture_io_failure_is_reported(self) -> None:
-        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8", newline="\n")
         with (
             patch("fluffle.request_store.shutil.copyfile", side_effect=OSError("disk full")),
             self.assertRaisesRegex(ConfigError, "could not save local changes for review: disk full"),
