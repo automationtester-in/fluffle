@@ -164,6 +164,28 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue(identity)
         self.assertEqual(identity[0].check, "denylisted-term")
 
+    def test_history_identity_email_is_public_metadata_but_message_email_is_not(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Alice Example",
+                "GIT_AUTHOR_EMAIL": "alice@corp-internal.io",
+                "GIT_COMMITTER_NAME": "GitHub",
+                "GIT_COMMITTER_EMAIL": "noreply@github.com",
+            }
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "--allow-empty", "-m", "ask alice@corp-internal.io"],
+                check=True,
+                env=env,
+                capture_output=True,
+            )
+            findings, _ = check_pii.scan_history(root, [])
+        self.assertEqual(
+            [(f.path.rsplit("/", 1)[-1], f.check) for f in findings], [("commit-message", "email-address")]
+        )
+
     def test_github_service_addresses_are_allowed_but_other_addresses_are_not(self) -> None:
         text = (
             "GitHub\tnoreply@github.com\n"
