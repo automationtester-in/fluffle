@@ -47,21 +47,36 @@ jobs:
 
   pii-scan:
     name: PII and forbidden-file scan
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
+      # Scan the pull request's own head, not GitHub's synthetic merge commit. GitHub writes that commit
+      # for every run with the identity of the account that triggered it, and it never reaches main.
+      # Pushes to main scan main itself, so every commit that can land on main is still covered.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Scan the checked-out revision and its ancestry for personal data
+        env:
+          SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           # Fetch the complete ancestry without unrelated branches and their metadata.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+            git fetch --unshallow --no-tags origin "$SCAN_SHA"
           fi
-          printf '%s\n' "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/fluffle-pii-denylist"
+          # Scan the base the pull request lands on too, so both parents of GitHub's merge commit are covered.
+          if [ "$BASE_SHA" != "$SCAN_SHA" ]; then
+            git fetch --no-tags origin "$BASE_SHA"
+            git update-ref refs/scan/base "$BASE_SHA"
+          fi
+          # No CI denylist terms. The repository owner login is public account metadata already on every
+          # commit, so it is not a private identifier. Private identifiers belong in a local denylist.
+          : > "$RUNNER_TEMP/fluffle-pii-denylist"
           FLUFFLE_PII_DENYLIST="$RUNNER_TEMP/fluffle-pii-denylist" python3 scripts/check_pii.py --history
 
   python-security:
     name: bandit and pip-audit
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v7

@@ -240,6 +240,25 @@ def format_command(cmd: list[str]) -> str:
     )  # pragma: no cover - Windows branch, exercised by the Windows CI job
 
 
+def _stop_command_text(cmd: list[str]) -> str:
+    """Render a command the user will paste into their own shell, quoting each argument for it."""
+    # PowerShell reads a bare '&' in a path as an operator, and shlex quoting is not PowerShell syntax.
+    # Single-quoted literals keep every argument intact there. PowerShell also treats the curly single
+    # quotes (U+2018-U+201B) as delimiters, so each of them is doubled as well as the ASCII apostrophe.
+    return (
+        format_command(cmd)
+        if os.name == "posix"
+        else "& " + " ".join("'" + _escape_powershell_quotes(part) + "'" for part in redact_command(cmd))
+    )  # pragma: no cover - Windows branch, exercised by the Windows CI job
+
+
+_POWERSHELL_SINGLE_QUOTES = "'‘’‚‛"
+
+
+def _escape_powershell_quotes(part: str) -> str:
+    return "".join(ch * 2 if ch in _POWERSHELL_SINGLE_QUOTES else ch for ch in part)
+
+
 def _runner_metadata(log_path: Path) -> dict[str, str]:
     """Read runner metadata emitted before the provider's output."""
     metadata = {}
@@ -401,7 +420,7 @@ def _unconfirmed_stop_warning(docker_context: docker.DockerContext, request_id: 
     args += ["stop", f"fluffle-{request_id}"]
     return (
         f"warning: Docker has not confirmed that {request_id} stopped. The container may still be running. "
-        f"Stop it with: {format_command(args)}"
+        f"Stop it with: {_stop_command_text(args)}"
     )
 
 

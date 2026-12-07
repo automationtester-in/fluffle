@@ -24,11 +24,17 @@ def _git_init(path: Path, *, commit: bool) -> None:
     """Create a real Git repository. Fixtures need a genuine HEAD, which the runner checks."""
     subprocess.run(["git", "init", "-q", str(path)], check=True)
     if commit:
+        # A commit can start a detached `git gc --auto` or maintenance run inside .git. Tests delete .git
+        # while that process may still be writing, so disable it for fixtures.
         subprocess.run(
             [
                 "git",
                 "-C",
                 str(path),
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
                 "-c",
                 "user.name=test",
                 "-c",
@@ -47,8 +53,10 @@ def _remove_git_repo(path: Path) -> None:
     """Remove a Git fixture whose object files may be read-only on Windows."""
 
     def make_writable(function, target, _error) -> None:
-        Path(target).chmod(0o700)
-        function(target)
+        # A background process may remove an entry while the tree is being deleted; a vanished entry is done.
+        with contextlib.suppress(FileNotFoundError):
+            Path(target).chmod(0o700)
+            function(target)
 
     shutil.rmtree(path, onerror=make_writable)
 
@@ -335,16 +343,21 @@ class RunReviewTests(unittest.TestCase):
     def test_unconfirmed_stop_warning_uses_the_pinned_context(self) -> None:
         target = docker.DockerTarget(Path("/private/docker-config"), "fluffle-run")
         warning = review._unconfirmed_stop_warning(target, "run-id")
-        expected = review.format_command(
+        expected = review._stop_command_text(
             ["docker", "--config", str(target.config_dir), "--context", target.context, "stop", "fluffle-run-id"]
         )
         self.assertIn(f"Stop it with: {expected}", warning)
-        self.assertIn("stop fluffle-run-id", warning)
+        self.assertRegex(warning, r"stop\W+fluffle-run-id")
+
+    def test_powershell_escaping_doubles_ascii_and_curly_single_quotes(self) -> None:
+        self.assertEqual(review._escape_powershell_quotes("C:\\work\\D’Arcy's"), "C:\\work\\D’’Arcy''s")
+        self.assertEqual(review._escape_powershell_quotes("a‘b‚c‛d"), "a‘‘b‚‚c‛‛d")
+        self.assertEqual(review._escape_powershell_quotes("plain path"), "plain path")
 
     def test_unconfirmed_stop_warning_uses_the_context_name_without_a_target(self) -> None:
         warning = review._unconfirmed_stop_warning("colima-x", "run-id")
         self.assertIn(
-            f"Stop it with: {review.format_command(['docker', '--context', 'colima-x', 'stop', 'fluffle-run-id'])}",
+            f"Stop it with: {review._stop_command_text(['docker', '--context', 'colima-x', 'stop', 'fluffle-run-id'])}",
             warning,
         )
 

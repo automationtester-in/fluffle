@@ -900,10 +900,9 @@ class CommandRunningTests(unittest.TestCase):
             subprocess.TimeoutExpired(["docker"], 5),
             (b"", b""),
         ]
-        taskkill = mock.Mock(return_value=completed(1))
         with (
             mock.patch.object(docker.subprocess, "Popen", return_value=proc),
-            mock.patch.object(docker.subprocess, "run", return_value=taskkill),
+            mock.patch.object(docker.subprocess, "run", return_value=completed(1)),
             self.assertRaises(subprocess.TimeoutExpired),
         ):
             docker._run_create_supervised(["docker", "create"], 0.1, lambda _pid: None)

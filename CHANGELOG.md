@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- Dependency review in CI runs only when the repository variable
+  `FLUFFLE_DEPENDENCY_REVIEW` is `true`, for public and private repositories.
+  The PII scan checks the pull request head and its base, not GitHub's
+  synthetic merge commit. Restored checkouts keep line endings exact, even
+  when a user's git sets `core.autocrlf`. Windows stop commands quote each
+  argument for PowerShell.
+- Redesign the dashboard. A side rail links Overview, New request, History
+  and Profiles. The overview shows Active now, Needs attention and Recent
+  requests beside a Quota this hour column. Status chips are coloured by
+  outcome, and a dark theme follows the system setting. Phone widths get
+  a top bar with a menu, stacked columns and 44-pixel controls. Long
+  repository names are shortened and show the full name on hover.
+  Expanded repository lists stay open across refreshes, and Skip to
+  content keeps the current view. Endpoints and security checks are
+  unchanged.
+
 ## Next milestone
 
 - Profile names can no longer start with '-'.

@@ -182,7 +182,8 @@ class RequestChecksTests(unittest.TestCase):
         status, body = self.srv.request("GET", "/index.html")
         self.assertEqual(status, 200)
         self.assertIn(b"<title>Fluffle</title>", body)
-        self.assertIn(b"<h1>Fluffle</h1>", body)
+        self.assertIn(b"<h1>Reviews</h1>", body)
+        self.assertIn(b'<span class="brand">fluffle<i>.</i></span>', body)
 
     def test_index_renders_active_stop_controls_when_settings_are_invalid(self) -> None:
         self.ws.state.mark_running(
@@ -1078,6 +1079,7 @@ class GroupedEndpointTests(unittest.TestCase):
             expected_repository="projects/app ",
         )
 
+    @unittest.skipIf(os.name == "nt", "Windows directory names cannot end with spaces")
     def test_group_start_falls_back_to_unpadded_input_if_exact_path_is_absent(self) -> None:
         self.grouped.create.return_value = ({"id": "req-3"}, [{"id": "run-3", "status": "pending"}])
         with mock.patch.object(dashboard, "spawn"):
@@ -6027,7 +6029,7 @@ const fetch = async (url) => {
 startReview("projects/example").then(() => {
   assert.equal(starts, 1);
   assert.equal(polls, 4);
-  assert.equal(messages.at(-1), "Started projects/example. It appears under Active reviews.");
+  assert.equal(messages.at(-1), "Started projects/example. It appears under Active now.");
   completed = true;
 }).catch((error) => { console.error(error); process.exitCode = 1; });
 """
@@ -6255,6 +6257,337 @@ assert.deepEqual(dashboardRequests({ live: [], runs: [] }), []);
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+NODE_DOM = r"""
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) {
+    this.tag = tag; this.children = []; this.dataset = {}; this.attrs = {}; this.textContent = ""; this.className = "";
+    const el = this;
+    this.classList = {add(name) { el.className = (el.className + " " + name).trim(); },
+      toggle(name, on) { const parts = el.className.split(" ").filter((part) => part && part !== name);
+        if (on) parts.push(name); el.className = parts.join(" "); },
+      contains(name) { return el.className.split(" ").includes(name); }};
+  }
+  append(...items) { this.children.push(...items); }
+  replaceChildren(...items) { this.children = items; }
+  setAttribute(key, value) { this.attrs[key] = String(value); }
+  getAttribute(key) { return Object.hasOwn(this.attrs, key) ? this.attrs[key] : null; }
+  removeAttribute(key) { delete this.attrs[key]; }
+  addEventListener(type, handler) { this["on" + type] = handler; }
+  get all() { return [this, ...this.children.flatMap((child) => child.all || [])]; }
+  text() { return this.all.map((item) => item.textContent).join(" "); }
+}
+function node(tag, cls, text) {
+  const el = new Element(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+"""
+
+
+class OverviewLayoutTests(unittest.TestCase):
+    """The redesigned overview: rail navigation, quota meters, list states, and truncation."""
+
+    def node(self, script: str) -> None:
+        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def section(self, start: str, end: str) -> str:
+        return start + dashboard._TEMPLATE.split(start, 1)[1].split(end, 1)[0]
+
+    def test_page_shell_has_rail_navigation_and_no_prototype_artifacts(self) -> None:
+        html = dashboard.render_html({}, served=True, nonce="test-nonce")
+        for fragment in (
+            '<nav class="rail" id="rail" aria-label="Main">',
+            '<a href="#overview" id="nav-overview">Overview</a>',
+            '<a href="#group-form" id="nav-new" hidden>New request</a>',
+            '<a href="#group-panel" id="nav-history">History</a>',
+            '<a href="#setup-panel" id="setup-link" hidden>Profiles</a>',
+            'aria-expanded="false" aria-controls="nav-links">Menu</button>',
+            '<a class="skip-link" id="skip-link" href="#main">Skip to content</a>',
+            '<h2 id="active-heading">Active now</h2>',
+            '<h2 id="attention-heading">Needs attention</h2>',
+            '<h2 id="recent-heading">Recent requests</h2>',
+            '<h2 id="quota-heading">Quota this hour</h2>',
+            "Fluffle never switches a review to another profile.",
+            '<span class="pill-mode" id="mode" role="status">',
+            ":focus-visible{outline:3px solid var(--accent)",
+            "button,a.btn,select,input:not([type=checkbox]),summary{min-height:44px}",
+            "@media (prefers-color-scheme: dark)",
+            ".report-reader pre{max-height:55vh;overflow:auto",
+            'th[data-dir="1"]::after{content:" \\25B2"}',
+        ):
+            self.assertIn(fragment, html)
+        lowered = html.lower()
+        for banned in ("prototype", "sample data", "mock write log", "alice-example", "team-b-example"):
+            self.assertNotIn(banned, lowered)
+        self.assertLess(html.index('id="overview"'), html.index('id="setup-panel"'))
+        self.assertLess(html.index("</main>\n</div>"), html.index('<aside class="logs-aside"'))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_quota_meter_shows_free_slots_target_reached_and_sign_in_state(self) -> None:
+        code = self.section("function quotaMeter(p) {", "function filteredRuns()")
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {profiles: new Element("div")};
+const $ = (id) => elements[id];
+function providerName() { return "CodeRabbit"; }
+function attemptPill(status, count) { return node("span", "pill " + status, count + " " + status); }
+let DATA = {profiles: []};
+"""
+        )
+        assertions = r"""
+renderProfiles();
+assert.equal(elements.profiles.children[0].textContent, "No profiles configured.");
+DATA = {profiles: [
+  {name: "alice-example", provider: "coderabbit", limit: 5, used: 2, running: 1, next_slot: null,
+   repos: ["projects/app"]},
+  {name: "bob-example", provider: "coderabbit", limit: 3, used: 3, running: 0, next_slot: "2026-01-01 14:42:00 UTC",
+   repos: []},
+  {name: "carol-example", provider: "coderabbit", limit: 20, used: 21, running: 0, next_slot: null,
+   repos: ["a", "b"]},
+  {name: "dave-example", provider: "coderabbit", limit: 0, used: 0, running: 0, next_slot: null, repos: []},
+]};
+signInState.set("bob-example", false);
+signInState.set("alice-example", true);
+renderProfiles();
+const [free, full, over, empty] = elements.profiles.children;
+const meter = (row) => row.children[1].children[0];
+assert.equal(meter(free).className, "segs");
+assert.equal(meter(free).children.filter((slot) => slot.className === "on").length, 2);
+assert.equal(meter(free).attrs["aria-label"], "2 of 5 used this hour");
+assert.equal(meter(free).attrs.role, "img");
+assert.match(free.text(), /3 of 5 free/);
+assert.match(free.text(), /1 running/);
+assert.match(free.text(), /Signed in/);
+assert.match(free.text(), /1 repository mapped/);
+assert.equal(meter(full).className, "segs full");
+assert.equal(full.children[1].children[1].className, "small quota-text full");
+assert.match(full.text(), /At hourly target · next slot 2026-01-01 14:42:00 UTC/);
+assert.match(full.text(), /Sign-in not confirmed/);
+assert.match(full.text(), /No repositories mapped/);
+assert.equal(meter(over).className, "bar");
+assert.equal(meter(over).children[0].className, "bar-fill full p100");
+assert.match(over.text(), /At hourly target \(21 of 20 used\)/);
+assert.match(over.text(), /2 repositories mapped/);
+assert.doesNotMatch(over.text(), /Signed in|Sign-in/);
+assert.equal(meter(empty).className, "bar");
+assert.equal(meter(empty).children[0].className, "bar-fill full p0");
+assert.equal(free.children[0].title, "CodeRabbit · alice-example");
+"""
+        self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_request_lists_truncate_long_names_and_offer_review_options(self) -> None:
+        code = self.section("function renderRequestList(id, requests, empty) {", "function tickElapsed()")
+        link = self.section("function requestLink(", "function renderLive(")
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {attention: new Element("ul"), recent: new Element("ul")};
+const $ = (id) => elements[id];
+function attemptPill(status, count = 1) { return node("span", "pill", (count > 1 ? count + " " : "") + status); }
+function reviewerLabel(run) { return "CodeRabbit · " + run.profile; }
+function attemptLabel(status) { return status; }
+"""
+        )
+        assertions = r"""
+const long = "worktrees/" + "very-long-repository-name-".repeat(6);
+renderRequestList("recent", [], "No saved requests yet.");
+assert.equal(elements.recent.children[0].className, "empty-row");
+assert.equal(elements.recent.children[0].textContent, "No saved requests yet.");
+const request = {id: "req-1", repository: long, runs: [
+  {id: "run-1", profile: "alice-example", status: "failure"},
+  {id: "run-2", profile: "bob-example", status: "failure"},
+]};
+renderRequestList("recent", [request], "No saved requests yet.");
+const recent = elements.recent.children[0];
+assert.equal(recent.className, "overview-row");
+const [identity, outcomes] = recent.children;
+assert.equal(identity.children[0].className, "request-link truncate");
+assert.equal(identity.children[0].title, long);
+assert.equal(identity.children[0].dataset.openRequest, "req-1");
+assert.equal(identity.children[1].className, "request-id truncate");
+assert.equal(identity.children[1].textContent, "req-1");
+assert.equal(outcomes.children[0].textContent, "2 failure");
+renderRequestList("attention", [request], "No requests need attention.");
+const attention = elements.attention.children[0];
+const [summary, options] = attention.children;
+assert.equal(summary.children[0].className, "truncate");
+assert.equal(summary.children[0].title, long);
+assert.equal(options.textContent, "Review options");
+assert.equal(options.className, "btn");
+assert.equal(options.id, "attention-options-req-1");
+assert.equal(options.dataset.openRequest, "req-1");
+assert.equal(options.attrs["aria-label"], "Review options for " + long);
+const reviewerLinks = summary.children[1].children.map((outcome) => outcome.children[1]);
+assert.deepEqual(reviewerLinks.map((item) => item.dataset.openRun), ["run-1", "run-2"]);
+"""
+        self.node(harness + link + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_active_list_shows_an_empty_state_and_truncated_repository(self) -> None:
+        code = self.section("function renderLive(attempts) {", "function renderOverview")
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {live: new Element("ul"), "live-count": new Element("span")};
+const $ = (id) => elements[id];
+let DATA = {live: []};
+const SERVED = true;
+function attemptPill(status) { return node("span", "pill", status); }
+function reviewerLabel(run) { return run.profile; }
+function requestLink(label, source, request, run) {
+  const link = node("button", "request-link", label); link.dataset.openRequest = request; return link;
+}
+function queueLabel(run) { return "Approx. position " + run.queue_position; }
+function fmtElapsed() { return "00:01"; }
+function clientNow() { return 2; }
+"""
+        )
+        assertions = r"""
+renderLive(new Map());
+assert.equal(elements["live-count"].textContent, "No running or queued reviews");
+assert.equal(elements.live.children.length, 1);
+assert.equal(elements.live.children[0].textContent, "Nothing is running or queued.");
+DATA = {live: [
+  {request_id: "run-1", profile: "alice-example", repository: "projects/app", status: "running", started_epoch: 1},
+  {request_id: "run-2", profile: "bob-example", repository: "projects/other", status: "waiting", started_epoch: 1,
+   queue_position: 2, grouped_request_id: "req-2"},
+]};
+renderLive(new Map());
+assert.equal(elements["live-count"].textContent, "1 running · 1 queued");
+const [running, waiting] = elements.live.children;
+assert.equal(running.children[0].children[1].className, "truncate");
+assert.equal(running.children[0].children[1].title, "projects/app");
+assert.equal(waiting.children[0].children[1].className, "request-link truncate");
+assert.equal(waiting.children[0].children[1].title, "projects/other");
+assert.equal(waiting.children[1].children[1].dataset.stop, "run-2");
+"""
+        self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_rail_marks_the_current_view_and_the_phone_menu_toggles(self) -> None:
+        code = self.section("const NAV_ROUTES", "function renderLocation()")
+        harness = (
+            NODE_DOM
+            + r"""
+const ids = ["nav-overview", "nav-new", "nav-history", "setup-link"];
+const links = ids.map((id) => { const link = node("a"); link.id = id; link.closest = () => link; return link; });
+const elements = {"nav-toggle": new Element("button"), rail: new Element("nav"), "nav-links": new Element("div")};
+elements["nav-toggle"].setAttribute("aria-expanded", "false");
+const $ = (id) => elements[id];
+const document = {querySelectorAll: () => links};
+const location = {hash: ""};
+const current = () => links.filter((link) => link.attrs["aria-current"] === "page").map((link) => link.id);
+"""
+        )
+        assertions = r"""
+markNav();
+assert.deepEqual(current(), ["nav-overview"]);
+markNav("#group-form");
+assert.deepEqual(current(), ["nav-new"]);
+markNav("#request/req-1/run-1");
+assert.deepEqual(current(), ["nav-history"]);
+markNav("#setup-panel");
+assert.deepEqual(current(), ["setup-link"]);
+markNav("#overview");
+assert.deepEqual(current(), ["nav-overview"]);
+elements["nav-toggle"].onclick();
+assert.equal(elements["nav-toggle"].attrs["aria-expanded"], "true");
+assert.equal(elements.rail.className, "open");
+elements["nav-links"].onclick({target: {closest: () => null}});
+assert.equal(elements.rail.className, "open", "a click outside a link keeps the menu open");
+elements["nav-links"].onclick({target: links[2]});
+assert.equal(elements["nav-toggle"].attrs["aria-expanded"], "false");
+assert.equal(elements.rail.className, "");
+"""
+        self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_skip_link_focuses_main_without_changing_the_route(self) -> None:
+        code = self.section('$("skip-link").addEventListener("click"', '$("overview").addEventListener("click"')
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {"skip-link": new Element("a"), main: new Element("main")};
+const calls = [];
+elements.main.focus = (options) => calls.push(["focus", options]);
+elements.main.scrollIntoView = (options) => calls.push(["scroll", options]);
+const $ = (id) => elements[id];
+const location = {hash: "#request/req-1"};
+"""
+        )
+        assertions = r"""
+let prevented = false;
+elements["skip-link"].onclick({preventDefault() { prevented = true; }});
+assert.equal(prevented, true, "the link does not navigate to #main");
+assert.equal(location.hash, "#request/req-1", "the saved request route is kept");
+assert.deepEqual(calls, [["focus", {preventScroll: true}], ["scroll", {block: "start"}]]);
+"""
+        self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_expanded_repository_list_stays_open_across_refreshes(self) -> None:
+        code = self.section("function quotaMeter(p) {", "function filteredRuns()")
+        identity = self.section("function focusIdentity(target) {", "function restoreRenderedFocus")
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {profiles: new Element("div")};
+const $ = (id) => elements[id];
+const CSS = {escape: (value) => value};
+function providerName() { return "CodeRabbit"; }
+function attemptPill(status, count) { return node("span", "pill " + status, count + " " + status); }
+const profile = (name) => ({name, provider: "coderabbit", limit: 5, used: 0, running: 0, next_slot: null,
+  repos: ["projects/app"]});
+let DATA = {profiles: [profile("alice-example"), profile("bob-example")]};
+const disclosure = (name) => elements.profiles.children.find((row) => row.children[0].textContent === name)
+  .children[2].children[1];
+"""
+        )
+        assertions = r"""
+renderProfiles();
+assert.equal(disclosure("alice-example").open, false, "repository lists start closed");
+disclosure("alice-example").open = true;
+disclosure("alice-example").ontoggle();
+renderProfiles();
+assert.equal(disclosure("alice-example").open, true, "an expanded list stays open after a refresh");
+assert.equal(disclosure("bob-example").open, false);
+DATA = {profiles: [profile("alice-example"), profile("bob-example"), profile("carol-example")]};
+renderProfiles();
+assert.equal(disclosure("alice-example").open, true);
+assert.equal(disclosure("carol-example").open, false, "a new profile's list starts closed");
+disclosure("alice-example").open = false;
+disclosure("alice-example").ontoggle();
+renderProfiles();
+assert.equal(disclosure("alice-example").open, false, "a collapsed list stays closed");
+disclosure("bob-example").open = true;
+disclosure("bob-example").ontoggle();
+DATA = {profiles: [profile("alice-example")]};
+renderProfiles();
+DATA = {profiles: [profile("alice-example"), profile("bob-example")]};
+renderProfiles();
+assert.equal(disclosure("bob-example").open, false, "a profile that returns starts closed");
+const summary = disclosure("alice-example").children[0];
+assert.equal(summary.dataset.profileRepos, "alice-example");
+summary.matches = (selector) => selector === "summary[data-profile-repos]";
+assert.equal(focusIdentity(summary), 'summary[data-profile-repos="alice-example"]');
+"""
+        self.node(harness + code + identity + assertions)
+
+    def test_sign_in_check_updates_the_quota_panel(self) -> None:
+        handler = dashboard._TEMPLATE.split('$("setup-auth-check").addEventListener("click"', 1)[1].split(
+            "async function saveSetup", 1
+        )[0]
+        self.assertIn("signInState.set(profile, Boolean(result.signed_in));\n    renderProfiles();", handler)
+        html = dashboard.render_html({}, served=False)
+        self.assertIn('"Read-only snapshot"', html)
+        self.assertIn('$("nav-new").hidden = $("new-request").hidden;', html)
 
 
 if __name__ == "__main__":

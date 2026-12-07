@@ -38,6 +38,8 @@ PLACEHOLDER_DOMAINS = {
     "invalid",
     "users.noreply.github.com",
 }
+# GitHub's own service addresses: the committer of web-UI and squash merges, and Dependabot's sign-off.
+SERVICE_EMAILS = {"noreply@github.com", "support@github.com"}
 PLACEHOLDER_USERS = {
     "you",
     "user",
@@ -110,9 +112,6 @@ def _ip_is_allowed(address: str) -> bool:
 # An action reference is owner/action@version. The slash before the @ is required, so an email
 # value after uses: (user@example.invalid) is not exempt.
 ACTION_REF_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*[^\s@/]+/[^\s@]+@\S+")
-# A bare GitHub account handle (1-39 chars, alphanumerics with single hyphens between alphanumerics)
-# identifies a public account rather than a private personal term.
-GITHUB_HANDLE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}[A-Za-z0-9]$")
 
 
 def _blank_action_ref(line: str) -> str:
@@ -134,6 +133,8 @@ def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
             domain = match.group(1).lower()
             if domain in PLACEHOLDER_DOMAINS or domain.endswith((".example", ".invalid", ".test")):
                 continue
+            if match.group(0).lower() in SERVICE_EMAILS:
+                continue
             findings.append(Finding(path, lineno, "email-address", redact(match.group(0))))
         for match in HOME_PATH_RE.finditer(line):
             user = match.group(1).lower()
@@ -147,6 +148,13 @@ def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
             except ValueError:
                 continue
             findings.append(Finding(path, lineno, "ip-address", redact(match.group(1))))
+    findings.extend(_scan_denylist(path, text, denylist))
+    return findings
+
+
+def _scan_denylist(path: str, text: str, denylist: list[str]) -> list[Finding]:
+    findings: list[Finding] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
         lowered_line = line.lower()
         for term in denylist:
             if term in lowered_line:
@@ -193,12 +201,10 @@ def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
             "utf-8", errors="replace"
         )
         message = _git(["show", "-s", "--format=%B", commit], root).decode("utf-8", errors="replace")
-        # Author and committer identities are public GitHub metadata (the hosting platform shows the
-        # account that authored a commit), so a bare GitHub handle is a public account identifier rather
-        # than a personal term and is not denylisted. Free-form commit messages and every other personal
-        # term are still denylist-checked.
-        identity_terms = [term for term in denylist if not GITHUB_HANDLE_RE.fullmatch(term)]
-        findings.extend(scan_text(f"history/{short}/commit-identity", identity, identity_terms))
+        # Author and committer identities are public GitHub metadata: a web or API squash merge is
+        # authored with the merging account's primary email. Identities are therefore checked only
+        # against the denylist, so a private name is still caught. Messages get every rule.
+        findings.extend(_scan_denylist(f"history/{short}/commit-identity", identity, denylist))
         findings.extend(scan_text(f"history/{short}/commit-message", message, denylist))
         tree = _git(["ls-tree", "-r", "-z", commit], root)
         for entry in tree.split(b"\0")[:-1]:
