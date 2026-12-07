@@ -142,6 +142,52 @@ class ScannerTests(unittest.TestCase):
         reads = [call.args[0] for call in git.call_args_list if call.args[0][:2] == ["cat-file", "blob"]]
         self.assertEqual(len(reads), 2)  # the shared attributes and README blobs are read once each
 
+    @unittest.skipUnless(subprocess.run(["git", "--version"], capture_output=True).returncode == 0, "Git is required")
+    def test_history_exempts_public_github_handles_but_still_flags_private_personal_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+            (root / "README.md").write_text("hello\n", encoding="utf-8", newline="\n")
+            handle_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "automationtester-in",
+                "GIT_AUTHOR_EMAIL": "1+automationtester-in@users.noreply.github.com",
+                "GIT_COMMITTER_NAME": "automationtester-in",
+                "GIT_COMMITTER_EMAIL": "1+automationtester-in@users.noreply.github.com",
+            }
+            subprocess.run(
+                ["git", "-C", str(root), "add", "README.md"], check=True, env=handle_env, capture_output=True
+            )
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-m", "initial"], check=True, env=handle_env, capture_output=True
+            )
+
+            findings, _ = check_pii.scan_history(root, ["automationtester-in"])
+        self.assertEqual(findings, [])
+
+        personal_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "John Smith",
+            "GIT_AUTHOR_EMAIL": "john@example.com",
+            "GIT_COMMITTER_NAME": "John Smith",
+            "GIT_COMMITTER_EMAIL": "john@example.com",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            personal_root = Path(tmp)
+            subprocess.run(["git", "init", str(personal_root)], check=True, capture_output=True)
+            (personal_root / "README.md").write_text("hello\n", encoding="utf-8", newline="\n")
+            subprocess.run(
+                ["git", "-C", str(personal_root), "add", "README.md"], check=True, env=personal_env, capture_output=True
+            )
+            subprocess.run(
+                ["git", "-C", str(personal_root), "commit", "-m", "initial"],
+                check=True,
+                env=personal_env,
+                capture_output=True,
+            )
+            personal_findings, _ = check_pii.scan_history(personal_root, ["john smith"])
+        self.assertEqual([finding.check for finding in personal_findings], ["denylisted-term"])
+
 
 if __name__ == "__main__":
     unittest.main()

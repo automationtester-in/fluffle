@@ -110,6 +110,9 @@ def _ip_is_allowed(address: str) -> bool:
 # An action reference is owner/action@version. The slash before the @ is required, so an email
 # value after uses: (user@example.invalid) is not exempt.
 ACTION_REF_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*[^\s@/]+/[^\s@]+@\S+")
+# A bare GitHub account handle (1-39 chars, alphanumerics with single hyphens between alphanumerics)
+# identifies a public account rather than a private personal term.
+GITHUB_HANDLE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}[A-Za-z0-9]$")
 
 
 def _blank_action_ref(line: str) -> str:
@@ -191,9 +194,11 @@ def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
         )
         message = _git(["show", "-s", "--format=%B", commit], root).decode("utf-8", errors="replace")
         # Author and committer identities are public GitHub metadata (the hosting platform shows the
-        # account that authored a commit), so they are checked only with the generic rules. Free-form
-        # commit messages are where a personal term has to be caught.
-        findings.extend(scan_text(f"history/{short}/commit-identity", identity, []))
+        # account that authored a commit), so a bare GitHub handle is a public account identifier rather
+        # than a personal term and is not denylisted. Free-form commit messages and every other personal
+        # term are still denylist-checked.
+        identity_terms = [term for term in denylist if not GITHUB_HANDLE_RE.fullmatch(term)]
+        findings.extend(scan_text(f"history/{short}/commit-identity", identity, identity_terms))
         findings.extend(scan_text(f"history/{short}/commit-message", message, denylist))
         tree = _git(["ls-tree", "-r", "-z", commit], root)
         for entry in tree.split(b"\0")[:-1]:

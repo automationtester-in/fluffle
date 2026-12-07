@@ -47,9 +47,10 @@ project URLs. Keep publication on hold until explicitly approved.
 CodeQL runs analysis on private and public repositories. Public repositories
 upload results to GitHub code scanning. Set the repository variable
 `FLUFFLE_CODEQL_UPLOAD` to `true` on a private repository with code scanning
-enabled to upload its results. Set `FLUFFLE_DEPENDENCY_REVIEW` to `true` if
-the private repository has GitHub Code Security or GitHub Advanced Security
-and its dependency graph is enabled.
+enabled to upload its results. Set `FLUFFLE_DEPENDENCY_REVIEW` to `true` when
+the repository has GitHub Code Security or GitHub Advanced Security and its
+dependency graph is enabled; the dependency-review job then runs on pull
+requests for that repository.
 
 For private acceptance, confirm that CI and Security pass on the hosted
 candidate commit, including the Windows package installation. Clone the
