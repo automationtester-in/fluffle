@@ -341,6 +341,11 @@ class RunReviewTests(unittest.TestCase):
         self.assertIn(f"Stop it with: {expected}", warning)
         self.assertRegex(warning, r"stop\W+fluffle-run-id")
 
+    def test_powershell_escaping_doubles_ascii_and_curly_single_quotes(self) -> None:
+        self.assertEqual(review._escape_powershell_quotes("C:\\work\\D’Arcy's"), "C:\\work\\D’’Arcy''s")
+        self.assertEqual(review._escape_powershell_quotes("a‘b‚c‛d"), "a‘‘b‚‚c‛‛d")
+        self.assertEqual(review._escape_powershell_quotes("plain path"), "plain path")
+
     def test_unconfirmed_stop_warning_uses_the_context_name_without_a_target(self) -> None:
         warning = review._unconfirmed_stop_warning("colima-x", "run-id")
         self.assertIn(
