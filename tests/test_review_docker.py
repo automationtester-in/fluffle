@@ -53,8 +53,10 @@ def _remove_git_repo(path: Path) -> None:
     """Remove a Git fixture whose object files may be read-only on Windows."""
 
     def make_writable(function, target, _error) -> None:
-        Path(target).chmod(0o700)
-        function(target)
+        # A background process may remove an entry while the tree is being deleted; a vanished entry is done.
+        with contextlib.suppress(FileNotFoundError):
+            Path(target).chmod(0o700)
+            function(target)
 
     shutil.rmtree(path, onerror=make_writable)
 
