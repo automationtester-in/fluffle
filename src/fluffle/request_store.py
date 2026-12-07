@@ -9,16 +9,24 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 from fluffle import onboard
 from fluffle.config import ConfigError
 from fluffle.state import State, file_lock, process_started, restrict, utc_iso
 
+T = TypeVar("T")
+
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+# Windows refuses to replace or open a file while another handle has it open, so a poll that
+# reads runs.json during an atomic replace can fail for a moment. Retry briefly there only.
+_WINDOWS_FILE_RETRIES = 50
+_WINDOWS_FILE_RETRY_SECONDS = 0.02
 _PUBLIC_KEYS = (
     "id",
     "repository",
@@ -30,6 +38,18 @@ _PUBLIC_KEYS = (
     "patch_sha256",
     "created_at_utc",
 )
+
+
+def _retry_windows_file_busy(operation: Callable[[], T]) -> T:
+    """Run a file operation, retrying briefly on Windows when another handle holds the file."""
+    if os.name != "nt":
+        return operation()
+    for _ in range(_WINDOWS_FILE_RETRIES - 1):
+        try:
+            return operation()
+        except PermissionError:
+            time.sleep(_WINDOWS_FILE_RETRY_SECONDS)
+    return operation()
 
 
 def _git(repo: Path, *args: str, check: bool = True) -> str:
@@ -189,7 +209,7 @@ class RequestStore:
                 os.fsync(stream.fileno())
             # Finish every fallible step before publishing, so a raised error means nothing changed.
             restrict(Path(name), 0o600)
-            os.replace(name, path)
+            _retry_windows_file_busy(lambda: os.replace(name, path))
         finally:
             Path(name).unlink(missing_ok=True)
 
@@ -541,7 +561,7 @@ class RequestStore:
         self._validate_id(request_id)
         path = self.records / request_id / "runs.json"
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(_retry_windows_file_busy(lambda: path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             # Retain grouped acceptance records from the previous development layout.
             try:

@@ -10,8 +10,48 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fluffle.config import ConfigError
-from fluffle.request_store import RequestStore, _shallow_boundary
+from fluffle.request_store import RequestStore, _retry_windows_file_busy, _shallow_boundary
 from fluffle.state import State
+
+
+class WindowsFileBusyRetryTests(unittest.TestCase):
+    def test_other_platforms_run_the_operation_once(self) -> None:
+        calls = []
+
+        def operation() -> str:
+            calls.append(1)
+            raise PermissionError("busy")
+
+        with patch("fluffle.request_store.os.name", "posix"), patch("fluffle.request_store.time.sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                _retry_windows_file_busy(operation)
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_windows_retries_a_busy_file_until_it_is_free(self) -> None:
+        attempts = iter([PermissionError("busy"), PermissionError("busy"), "value"])
+
+        def operation() -> str:
+            result = next(attempts)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        with patch("fluffle.request_store.os.name", "nt"), patch("fluffle.request_store.time.sleep") as sleep:
+            self.assertEqual(_retry_windows_file_busy(operation), "value")
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_windows_gives_up_after_the_last_retry(self) -> None:
+        calls = []
+
+        def operation() -> str:
+            calls.append(1)
+            raise PermissionError("busy")
+
+        with patch("fluffle.request_store.os.name", "nt"), patch("fluffle.request_store.time.sleep"):
+            with self.assertRaises(PermissionError):
+                _retry_windows_file_busy(operation)
+        self.assertEqual(len(calls), 50)
 
 
 def git(path: Path, *args: str, check: bool = True) -> str:
