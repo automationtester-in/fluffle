@@ -58,10 +58,16 @@ jobs:
       - name: Scan the checked-out revision and its ancestry for personal data
         env:
           SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
         run: |
           # Fetch the complete ancestry without unrelated branches and their metadata.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --unshallow --no-tags origin "$SCAN_SHA"
+          fi
+          # Scan the base the pull request lands on too, so both parents of GitHub's merge commit are covered.
+          if [ "$BASE_SHA" != "$SCAN_SHA" ]; then
+            git fetch --no-tags origin "$BASE_SHA"
+            git update-ref refs/scan/base "$BASE_SHA"
           fi
           printf '%s\n' "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/fluffle-pii-denylist"
           FLUFFLE_PII_DENYLIST="$RUNNER_TEMP/fluffle-pii-denylist" python3 scripts/check_pii.py --history

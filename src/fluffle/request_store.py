@@ -98,12 +98,6 @@ def git_checkout_environment() -> dict[str, str]:
             }
         ):
             env.pop(name)
-    # Restored checkouts must keep the exact bytes of the saved patch and pack. Windows installs often set
-    # core.autocrlf, which would rewrite line endings, so force it off without dropping the caller's own config.
-    count = int(env.get("GIT_CONFIG_COUNT", "0"))
-    env[f"GIT_CONFIG_KEY_{count}"] = "core.autocrlf"
-    env[f"GIT_CONFIG_VALUE_{count}"] = "false"
-    env["GIT_CONFIG_COUNT"] = str(count + 1)
     return env
 
 
@@ -452,6 +446,9 @@ class RequestStore:
                 target = Path(temp) / "repo"
                 _git(Path(temp), "init", "-q", "--template=", f"--object-format={row['object_format']}", str(target))
                 _git(target, "config", "core.hooksPath", str(Path(temp) / "disabled-hooks"))
+                # The restored bytes must match the saved patch exactly. Keep this repository's own setting
+                # over a user's core.autocrlf, which many Windows installs enable.
+                _git(target, "config", "core.autocrlf", "false")
                 with (saved / "objects.pack").open("rb") as pack:
                     subprocess.run(
                         ["git", "-C", str(target), "index-pack", "--stdin"],
