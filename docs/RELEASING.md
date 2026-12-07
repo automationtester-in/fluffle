@@ -51,12 +51,6 @@ enabled to upload its results. Set `FLUFFLE_DEPENDENCY_REVIEW` to `true` if
 the private repository has GitHub Code Security or GitHub Advanced Security
 and its dependency graph is enabled.
 
-For private acceptance, confirm hosted CI and Security on the candidate
-commit, including Windows package installation. In an isolated private
-clone, exercise `fluffle add` with temporary settings to verify GitHub
-owner detection. Record which account-scoped CodeRabbit commands work
-with the repository and which require more access.
-
 For private acceptance, confirm that CI and Security pass on the hosted
 candidate commit, including the Windows package installation. Clone the
 private repository into an isolated checkout and run `fluffle add` with
