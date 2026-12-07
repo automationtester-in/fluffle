@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
@@ -345,7 +346,7 @@ class GroupedTests(unittest.TestCase):
                     future.set_running_or_notify_cancel()
 
                     def run():
-                        if release.wait(3):
+                        if release.wait(15):
                             future.set_result(function(*args))
                         else:
                             future.set_exception(TimeoutError("test worker was not released"))
@@ -365,17 +366,18 @@ class GroupedTests(unittest.TestCase):
         ):
             executing.start()
             try:
-                for _ in range(100):
-                    rows = self.coordinator.store.runs(request["id"])
-                    if rows[0]["status"] == "failure":
-                        break
+                # Slow hosted runners (Windows) can take over a second to record the failed worker.
+                deadline = time.monotonic() + 10
+                rows = self.coordinator.store.runs(request["id"])
+                while rows[0]["status"] != "failure" and time.monotonic() < deadline:
                     threading.Event().wait(0.01)
+                    rows = self.coordinator.store.runs(request["id"])
                 self.assertEqual(rows[0]["status"], "failure")
                 self.assertTrue(executing.is_alive())
                 self.assertEqual(rows[1]["status"], "running")
             finally:
                 release.set()
-                executing.join(3)
+                executing.join(15)
         self.assertFalse(executing.is_alive())
         failed, completed = self.coordinator.store.runs(request["id"])
         self.assertEqual(failed["reason"], "worker setup failed")
