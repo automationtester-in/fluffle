@@ -5,23 +5,39 @@ Use `fluffle dashboard` to write a read-only HTML snapshot to the state folder.
 The live dashboard can start and stop reviews, stream logs, and open reports.
 [Current user journeys](USER-JOURNEYS.md#fluffle-001)
 
+## Layout
+
+A dark side rail holds the Fluffle wordmark and four links: **Overview**,
+**New request**, **History** (saved review requests and finished standalone
+runs), and **Profiles** (Provider setup). The rail marks the current view. On
+a phone the rail becomes a top bar with a **Menu** button, the overview
+columns stack, and controls are at least 44 pixels tall. The page follows
+the system light or dark setting.
+
 ## Overview
 
-Active reviews show running and queued attempts next to each profile's
-rolling-hour target. The queue position is approximate and ranks reviews
+The overview has three panels on the left and a quota column on the right.
+**Active now** shows running and queued attempts with **Log** and **Stop**.
+**Quota this hour** shows each profile's slots used against its local
+hourly target, the next slot when the target is reached, running reviews,
+and mapped repositories. After **Check CodeRabbit sign-in**, the profile
+also shows whether its sign-in was confirmed. Long repository names are
+shortened with an ellipsis; hovering shows the full name, and the saved
+request page shows it in full. The queue position is approximate and ranks reviews
 waiting on the same profile by start time. Reaching the local hourly target
 does not stop a review from being submitted when waiting is off, and
 CodeRabbit can still refuse a submitted review.
 
-Recent requests shows the five newest saved requests. Needs attention
-links to each reviewer's latest failed, blocked, incomplete, refused, or
-stopped attempt. Open an entry to jump to the saved request, with the
+Recent requests shows the five newest saved requests with their request
+IDs. Needs attention links to each reviewer's latest failed, blocked,
+incomplete, refused, or stopped attempt, and **Review options** opens the
+request. Open an entry to jump to the saved request, with the
 relevant attempt selected when the entry names a reviewer. Earlier
 attempts remain in the request.
 
 ## Provider and repository setup
 
-Open **Provider setup** to add a named CodeRabbit profile and set its local
+Open **Profiles** (Provider setup) to add a named CodeRabbit profile and set its local
 hourly target. If this is your first live dashboard, choose the folder that
 contains your Git checkouts. Fluffle writes the settings when you save the root.
 

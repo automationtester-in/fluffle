@@ -4,7 +4,7 @@
 
 | Journey | What the user does | What Fluffle shows |
 | --- | --- | --- |
-| Set up a repository | Open **Provider setup**, add a CodeRabbit profile, sign in with the displayed terminal command, and map a local Git checkout. | The dashboard shows the selected profile, verifies its CodeRabbit sign-in, and saves the default reviewer for the checkout. |
+| Set up a repository | Open **Profiles** (Provider setup), add a CodeRabbit profile, sign in with the displayed terminal command, and map a local Git checkout. | The dashboard shows the selected profile, verifies its CodeRabbit sign-in, and saves the default reviewer for the checkout. |
 | Use CodeRabbit for an unmatched repository | Map the checkout to an existing CodeRabbit profile when the GitHub owner has no matching CodeRabbit account. | Reviews use the selected profile and may use CodeRabbit's free allowance for unmatched repositories. Fluffle does not switch profiles automatically. |
 | Review and inspect | Run `fluffle review REPO` or start a review in the live dashboard. Open the log while it runs and the report when it finishes. | One review ID, a live log, the result, and available evidence in dashboard history and `fluffle runs --json`. |
 | Handle quota or choose another account | Use the mapped profile or explicitly pass `--profile NAME`. Add `--wait` to opt into waiting. | An hourly-target warning and the provider’s result, or a waiting state. The profile mapping changes only through configuration. |

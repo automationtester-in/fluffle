@@ -157,7 +157,8 @@ class ServerTests(unittest.TestCase):
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
         self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
         self.assertIn(b"<title>Fluffle</title>", body)
-        self.assertIn(b"<h1>Fluffle</h1>", body)
+        self.assertIn(b"<h1>Reviews</h1>", body)
+        self.assertIn(b'<span class="brand">fluffle<i>.</i></span>', body)
 
     def test_api_returns_json(self) -> None:
         status, _, body = self.get("/api/data")
