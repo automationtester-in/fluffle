@@ -42,7 +42,7 @@ dev = [
   "coverage==7.18.0",
   "pip-audit==2.10.1",
   "ruff==0.17.6",
-  "twine==6.2.0",
+  "twine==7.0.0",
 ]
 
 [tool.uv.build-backend]
