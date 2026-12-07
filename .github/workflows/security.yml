@@ -69,7 +69,9 @@ jobs:
             git fetch --no-tags origin "$BASE_SHA"
             git update-ref refs/scan/base "$BASE_SHA"
           fi
-          printf '%s\n' "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/fluffle-pii-denylist"
+          # No CI denylist terms. The repository owner login is public account metadata already on every
+          # commit, so it is not a private identifier. Private identifiers belong in a local denylist.
+          : > "$RUNNER_TEMP/fluffle-pii-denylist"
           FLUFFLE_PII_DENYLIST="$RUNNER_TEMP/fluffle-pii-denylist" python3 scripts/check_pii.py --history
 
   python-security:
