@@ -11,10 +11,9 @@ multiple provider accounts and a traceable result for each run.
   dashboard with live logs, history, report viewing, start, and stop.
 - The public repository is `automationtester-in/fluffle`. Its history is a
   fresh start, so the public history carries only the project identity. The
-  full local gate passed at `84f9a25`, the CI-fix branch (PR #8), with 1058
-  tests at 100% branch coverage. Hosted CI on public `main` must be green
-  before release; it was still running for the CI-fix change at the time of
-  writing.
+  CI fixes merged as PR #8 (`4a770e6`) after the full local gate passed at
+  100% branch coverage and all 25 hosted checks passed on its head. Hosted CI
+  on public `main` must stay green before release.
 - Still open before release: configure PyPI Trusted Publishing, refresh the
   provenance and artifacts for the final commit, and get explicit owner
   approval for tagging and publication. The private owner-profile and
