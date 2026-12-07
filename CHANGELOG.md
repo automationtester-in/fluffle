@@ -8,7 +8,9 @@
   outcome, and a dark theme follows the system setting. Phone widths get
   a top bar with a menu, stacked columns and 44-pixel controls. Long
   repository names are shortened and show the full name on hover.
-  Behaviour, endpoints and security checks are unchanged.
+  Expanded repository lists stay open across refreshes, and Skip to
+  content keeps the current view. Endpoints and security checks are
+  unchanged.
 
 ## Next milestone
 

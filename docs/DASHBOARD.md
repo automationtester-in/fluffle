@@ -12,7 +12,8 @@ A dark side rail holds the Fluffle wordmark and four links: **Overview**,
 runs), and **Profiles** (Provider setup). The rail marks the current view. On
 a phone the rail becomes a top bar with a **Menu** button, the overview
 columns stack, and controls are at least 44 pixels tall. The page follows
-the system light or dark setting.
+the system light or dark setting. **Skip to content** moves focus to the main
+area without leaving the current view.
 
 ## Overview
 
@@ -20,7 +21,8 @@ The overview has three panels on the left and a quota column on the right.
 **Active now** shows running and queued attempts with **Log** and **Stop**.
 **Quota this hour** shows each profile's slots used against its local
 hourly target, the next slot when the target is reached, running reviews,
-and mapped repositories. After **Check CodeRabbit sign-in**, the profile
+and mapped repositories. An expanded repository list stays open when the page
+refreshes. After **Check CodeRabbit sign-in**, the profile
 also shows whether its sign-in was confirmed. Long repository names are
 shortened with an ellipsis; hovering shows the full name, and the saved
 request page shows it in full. The queue position is approximate and ranks reviews

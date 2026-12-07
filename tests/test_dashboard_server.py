@@ -6306,7 +6306,7 @@ class OverviewLayoutTests(unittest.TestCase):
             '<a href="#group-panel" id="nav-history">History</a>',
             '<a href="#setup-panel" id="setup-link" hidden>Profiles</a>',
             'aria-expanded="false" aria-controls="nav-links">Menu</button>',
-            '<a class="skip-link" href="#main">Skip to content</a>',
+            '<a class="skip-link" id="skip-link" href="#main">Skip to content</a>',
             '<h2 id="active-heading">Active now</h2>',
             '<h2 id="attention-heading">Needs attention</h2>',
             '<h2 id="recent-heading">Recent requests</h2>',
@@ -6506,6 +6506,78 @@ assert.equal(elements["nav-toggle"].attrs["aria-expanded"], "false");
 assert.equal(elements.rail.className, "");
 """
         self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_skip_link_focuses_main_without_changing_the_route(self) -> None:
+        code = self.section('$("skip-link").addEventListener("click"', '$("overview").addEventListener("click"')
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {"skip-link": new Element("a"), main: new Element("main")};
+const calls = [];
+elements.main.focus = (options) => calls.push(["focus", options]);
+elements.main.scrollIntoView = (options) => calls.push(["scroll", options]);
+const $ = (id) => elements[id];
+const location = {hash: "#request/req-1"};
+"""
+        )
+        assertions = r"""
+let prevented = false;
+elements["skip-link"].onclick({preventDefault() { prevented = true; }});
+assert.equal(prevented, true, "the link does not navigate to #main");
+assert.equal(location.hash, "#request/req-1", "the saved request route is kept");
+assert.deepEqual(calls, [["focus", {preventScroll: true}], ["scroll", {block: "start"}]]);
+"""
+        self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_expanded_repository_list_stays_open_across_refreshes(self) -> None:
+        code = self.section("function quotaMeter(p) {", "function filteredRuns()")
+        identity = self.section("function focusIdentity(target) {", "function restoreRenderedFocus")
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {profiles: new Element("div")};
+const $ = (id) => elements[id];
+const CSS = {escape: (value) => value};
+function providerName() { return "CodeRabbit"; }
+function attemptPill(status, count) { return node("span", "pill " + status, count + " " + status); }
+const profile = (name) => ({name, provider: "coderabbit", limit: 5, used: 0, running: 0, next_slot: null,
+  repos: ["projects/app"]});
+let DATA = {profiles: [profile("alice-example"), profile("bob-example")]};
+const disclosure = (name) => elements.profiles.children.find((row) => row.children[0].textContent === name)
+  .children[2].children[1];
+"""
+        )
+        assertions = r"""
+renderProfiles();
+assert.equal(disclosure("alice-example").open, false, "repository lists start closed");
+disclosure("alice-example").open = true;
+disclosure("alice-example").ontoggle();
+renderProfiles();
+assert.equal(disclosure("alice-example").open, true, "an expanded list stays open after a refresh");
+assert.equal(disclosure("bob-example").open, false);
+DATA = {profiles: [profile("alice-example"), profile("bob-example"), profile("carol-example")]};
+renderProfiles();
+assert.equal(disclosure("alice-example").open, true);
+assert.equal(disclosure("carol-example").open, false, "a new profile's list starts closed");
+disclosure("alice-example").open = false;
+disclosure("alice-example").ontoggle();
+renderProfiles();
+assert.equal(disclosure("alice-example").open, false, "a collapsed list stays closed");
+disclosure("bob-example").open = true;
+disclosure("bob-example").ontoggle();
+DATA = {profiles: [profile("alice-example")]};
+renderProfiles();
+DATA = {profiles: [profile("alice-example"), profile("bob-example")]};
+renderProfiles();
+assert.equal(disclosure("bob-example").open, false, "a profile that returns starts closed");
+const summary = disclosure("alice-example").children[0];
+assert.equal(summary.dataset.profileRepos, "alice-example");
+summary.matches = (selector) => selector === "summary[data-profile-repos]";
+assert.equal(focusIdentity(summary), 'summary[data-profile-repos="alice-example"]');
+"""
+        self.node(harness + code + identity + assertions)
 
     def test_sign_in_check_updates_the_quota_panel(self) -> None:
         handler = dashboard._TEMPLATE.split('$("setup-auth-check").addEventListener("click"', 1)[1].split(

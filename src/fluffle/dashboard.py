@@ -1815,7 +1815,7 @@ __PCT_CSS__
 </style>
 </head>
 <body>
-<a class="skip-link" href="#main">Skip to content</a>
+<a class="skip-link" id="skip-link" href="#main">Skip to content</a>
 <div class="shell">
 <nav class="rail" id="rail" aria-label="Main">
   <div class="rail-top">
@@ -2171,9 +2171,13 @@ function quotaText(p) {
     + (p.next_slot ? " · next slot " + p.next_slot : "");
 }
 const signInState = new Map();
+// Repository lists the person expanded, by profile name. Rows are rebuilt on every refresh.
+const openProfileRepos = new Set();
 function renderProfiles() {
   const wrap = $("profiles");
   wrap.replaceChildren();
+  const names = new Set(DATA.profiles.map((p) => p.name));
+  for (const name of openProfileRepos) if (!names.has(name)) openProfileRepos.delete(name);
   if (!DATA.profiles.length) wrap.append(node("p", "muted small", "No profiles configured."));
   for (const p of DATA.profiles) {
     const row = node("article", "quota-row");
@@ -2187,7 +2191,14 @@ function renderProfiles() {
     if (signInState.get(p.name) === false) detail.append(node("span", "pill warn", "Sign-in not confirmed"));
     else if (signInState.get(p.name) === true) detail.append(node("span", "pill ok", "Signed in"));
     const repos = node("details", "quota-repos");
-    repos.append(node("summary", "", p.repos.length === 1 ? "1 repository mapped" : p.repos.length + " repositories mapped"));
+    repos.open = openProfileRepos.has(p.name);
+    repos.addEventListener("toggle", () => {
+      if (repos.open) openProfileRepos.add(p.name);
+      else openProfileRepos.delete(p.name);
+    });
+    const summary = node("summary", "", p.repos.length === 1 ? "1 repository mapped" : p.repos.length + " repositories mapped");
+    summary.dataset.profileRepos = p.name;
+    repos.append(summary);
     const list = node("ul", "repos");
     for (const r of p.repos) list.append(node("li", "", r));
     repos.append(list);
@@ -2308,6 +2319,9 @@ function focusIdentity(target) {
   }
   if (target.matches && target.matches('summary[data-evidence-run]')) {
     return 'summary[data-evidence-run="' + CSS.escape(target.dataset.evidenceRun) + '"]';
+  }
+  if (target.matches && target.matches('summary[data-profile-repos]')) {
+    return 'summary[data-profile-repos="' + CSS.escape(target.dataset.profileRepos) + '"]';
   }
   return null;
 }
@@ -2886,6 +2900,13 @@ function openSavedRequest(requestId, runId) {
   target.focus({preventScroll: true});
 }
 window.addEventListener("hashchange", renderLocation);
+// Changing the hash would leave a saved request view, so move focus without navigating.
+$("skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  const main = $("main");
+  main.focus({preventScroll: true});
+  main.scrollIntoView({block: "start"});
+});
 $("overview").addEventListener("click", (event) => {
   const link = event.target.closest("button[data-open-request]");
   if (link) {
