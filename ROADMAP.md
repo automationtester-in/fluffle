@@ -34,23 +34,17 @@ multiple provider accounts and a traceable result for each run.
 1. **Frozen input and request storage implemented locally.** A request saves
    Git objects, resolved base and head, and a checksummed patch for local
    edits. Each attempt has its own run ID. Legacy report lookup still works.
-2. **Grouped CLI and dashboard implemented (draft PR #8).** They share one
-   coordinator for start, add, retry, and stop. The dashboard shows each
-   attempt's provider and profile, and a request allows one active attempt per
-   profile. Recovery checks the worker's PID and process start time, and
-   confirms container cleanup on the daemon the attempt used. `fluffle setup`,
-   CodeRabbit plan-limit handling, and remote-less `--uncommitted` reviews are
-   included. The full gate passed 633 tests at 100% branch coverage at
-   `b46fcbe`. CodeRabbit reviewed the branch through Fluffle in five rounds;
-   verified findings were fixed and the rest were refuted against the code.
-3. **Complete grouped acceptance.** Get CodeRabbit to zero verified findings,
-   get the required CI green on PR #8, and run one live two-profile request.
-   The review of `d4b7c31` recorded zero findings. A repository-scoped
-   Linux runner completed the PII check and exposed commit metadata that
-   needs cleanup. Hosted billing still blocks jobs that need hosted capacity. The
-   second profile reviews this private repository on CodeRabbit's free
-   allowance, so its findings only confirm Fluffle's mechanics. Then merge to
-   main.
+2. **Grouped CLI and dashboard are on main.** They share one coordinator for
+   start, add, retry, and stop. The dashboard shows each attempt's provider
+   and profile, and a request allows one active attempt per profile. Recovery
+   checks the worker's PID and process start time, and confirms container
+   cleanup on the daemon the attempt used. `fluffle setup`, CodeRabbit
+   plan-limit handling, and remote-less `--uncommitted` reviews are included.
+   All grouped-request work from the private development history is on main;
+   the temporary Linux runner override from that history was removed.
+3. **Complete grouped acceptance.** Get the required CI green on main, get a
+   CodeRabbit review of main to zero verified findings, and run one live
+   two-profile request.
 4. **Add a second provider through the same flow.** Promote PR-Agent after the
    pilot acceptance checks pass. Show which context each provider received,
    whether the run completed, available coverage, and whether the result was
@@ -68,19 +62,12 @@ multiple provider accounts and a traceable result for each run.
   mapping, grouped reviewer selection, searchable request history, and inline
   original reports. Wire in a second provider after it passes the pilot.
   Keep automated synthesis out of this milestone.
-- Dashboard review follow-up in `dashboard-overview` is still in progress. At
-  `f3147df`, the branch is 64 commits ahead of private `main`. The full gate
-  passes 971 tests at 100% branch coverage, Ruff, PII, Gitleaks tree/history,
-  ShellCheck, and Bandit; two long-path tests skip on this platform. The commit
-  fixes eight verified review findings: relogin option normalization, NUL path
-  handling, stale-settings regression tests, recovery-test cleanup, hard-link
-  portability, and async harness completion/timeout behavior. A completed
-  review of this HEAD is still required. The attempt
-  `20261206T215906Z-10004-04fe444523535662747f9bc487d2c16e` was refused before
-  analysis because CodeRabbit review capacity was exhausted; it used no Fluffle
-  slot. A retry after the provider reset is in progress. Public release remains
-  gated separately on zero review findings, fresh green hosted checks, live
-  two-profile acceptance, and owner approval.
+- The dashboard review follow-up is on main, with the redesign on top. That
+  includes the eight verified review fixes: relogin option normalization, NUL
+  path handling, stale-settings regression tests, recovery-test cleanup,
+  hard-link portability, and async harness completion and timeout behavior.
+  Public release remains gated on zero review findings, fresh green hosted
+  checks, live two-profile acceptance, and owner approval.
 
 - The installed wheel passed synthetic CLI and dashboard checks with two
   profiles, frozen local input, retries, cancellation, quota expiry, provider
