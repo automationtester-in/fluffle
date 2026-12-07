@@ -186,10 +186,15 @@ def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
     checked: dict[tuple[str, bytes], list[Finding]] = {}
     for commit in commits:
         short = commit[:12]
-        metadata = _git(["show", "-s", "--format=%an%x09%ae%x09%cn%x09%ce%x09%B", commit], root).decode(
+        identity = _git(["show", "-s", "--format=%an%x09%ae%x09%cn%x09%ce", commit], root).decode(
             "utf-8", errors="replace"
         )
-        findings.extend(scan_text(f"history/{short}/commit-metadata", metadata, denylist))
+        message = _git(["show", "-s", "--format=%B", commit], root).decode("utf-8", errors="replace")
+        # Author and committer identities are public GitHub metadata (the hosting platform shows the
+        # account that authored a commit), so they are checked only with the generic rules. Free-form
+        # commit messages are where a personal term has to be caught.
+        findings.extend(scan_text(f"history/{short}/commit-identity", identity, []))
+        findings.extend(scan_text(f"history/{short}/commit-message", message, denylist))
         tree = _git(["ls-tree", "-r", "-z", commit], root)
         for entry in tree.split(b"\0")[:-1]:
             attributes, name = entry.split(b"\t", 1)

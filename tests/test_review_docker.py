@@ -71,7 +71,7 @@ class Fixture:
         self.state = State(self.base / "state")
         self.source = self.base / "source"
         self.source.mkdir()
-        (self.source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+        (self.source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8", newline="\n")
 
 
 class SelectionTests(unittest.TestCase):
@@ -110,8 +110,10 @@ class SelectionTests(unittest.TestCase):
     def test_worktree_style_git_file_is_accepted(self) -> None:
         wt = self.fx.code / "projects" / "wt"
         wt.mkdir(parents=True)
-        (wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
-        self.fx.conf.write_text(f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n", encoding="utf-8")
+        (wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8", newline="\n")
+        self.fx.conf.write_text(
+            f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n", encoding="utf-8", newline="\n"
+        )
         config = parse_config(self.fx.conf)
         self.assertEqual(review.select_repo(config, str(wt)).profile, "team-a")
 
@@ -300,7 +302,7 @@ class RunReviewTests(unittest.TestCase):
 
     def test_successful_run_is_recorded_with_relative_report_path(self) -> None:
         def fake_run(cmd: list[str], log_path: object = None, on_abort: object = None) -> int:
-            (self.fx.state.review_dir("team-a") / "FIXED.txt").write_text("report", encoding="utf-8")
+            (self.fx.state.review_dir("team-a") / "FIXED.txt").write_text("report", encoding="utf-8", newline="\n")
             return 0
 
         with (
@@ -333,8 +335,18 @@ class RunReviewTests(unittest.TestCase):
     def test_unconfirmed_stop_warning_uses_the_pinned_context(self) -> None:
         target = docker.DockerTarget(Path("/private/docker-config"), "fluffle-run")
         warning = review._unconfirmed_stop_warning(target, "run-id")
-        self.assertIn("--config /private/docker-config --context fluffle-run", warning)
+        expected = review.format_command(
+            ["docker", "--config", str(target.config_dir), "--context", target.context, "stop", "fluffle-run-id"]
+        )
+        self.assertIn(f"Stop it with: {expected}", warning)
         self.assertIn("stop fluffle-run-id", warning)
+
+    def test_unconfirmed_stop_warning_uses_the_context_name_without_a_target(self) -> None:
+        warning = review._unconfirmed_stop_warning("colima-x", "run-id")
+        self.assertIn(
+            f"Stop it with: {review.format_command(['docker', '--context', 'colima-x', 'stop', 'fluffle-run-id'])}",
+            warning,
+        )
 
     def test_frozen_selection_mounts_saved_checkout_and_keeps_original_identity(self) -> None:
         frozen = self.fx.repo

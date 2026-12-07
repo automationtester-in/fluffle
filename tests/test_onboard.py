@@ -125,7 +125,7 @@ class ConfigWriteTests(unittest.TestCase):
         (self.root / "app" / ".git").mkdir(parents=True)
         (self.root / "other" / ".git").mkdir(parents=True)
         self.conf = self.base / "profiles.conf"
-        self.conf.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        self.conf.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8", newline="\n")
 
     def test_non_utf8_settings_are_a_config_error_not_a_traceback(self) -> None:
         self.conf.write_bytes(f"root {self.root}\n".encode() + b"profile \xff 2\n")
@@ -136,7 +136,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_profile_publish_hook_refuses_a_setting_changed_during_the_write(self) -> None:
         original = self.conf.read_text(encoding="utf-8") + "context ctx-a\n"
-        self.conf.write_text(original, encoding="utf-8")
+        self.conf.write_text(original, encoding="utf-8", newline="\n")
         changed = original.replace("context ctx-a", "context ctx-b")
         seen: list[str | None] = []
 
@@ -145,7 +145,7 @@ class ConfigWriteTests(unittest.TestCase):
             if len(seen) == 1:
                 # The first hook runs before the backup is staged. Editing the file here makes the
                 # write refuse before publication, whichever check sees the edit first.
-                self.conf.write_text(changed, encoding="utf-8")
+                self.conf.write_text(changed, encoding="utf-8", newline="\n")
             if current.docker_context != "ctx-a":
                 raise ConfigError("the Docker context changed in profiles.conf")
 
@@ -174,7 +174,7 @@ class ConfigWriteTests(unittest.TestCase):
         original = self.conf.read_text(encoding="utf-8")
 
         def create_unrelated_backup_then_fail() -> None:
-            backup.write_text("operator backup\n", encoding="utf-8")
+            backup.write_text("operator backup\n", encoding="utf-8", newline="\n")
             raise ConfigError("settings target changed")
 
         with self.assertRaisesRegex(ConfigError, "settings target changed"):
@@ -190,7 +190,7 @@ class ConfigWriteTests(unittest.TestCase):
     def require_hard_links(self) -> None:
         source = self.base / ".hard-link-probe-source"
         destination = self.base / ".hard-link-probe-destination"
-        source.write_text("probe", encoding="utf-8")
+        source.write_text("probe", encoding="utf-8", newline="\n")
         try:
             os.link(source, destination)
         except OSError as exc:
@@ -270,7 +270,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_atomic_cleanup_failure_does_not_mask_config_validation_error(self) -> None:
         fresh = self.base / "changed-before-write.conf"
-        fresh.write_text("competing settings\n", encoding="utf-8")
+        fresh.write_text("competing settings\n", encoding="utf-8", newline="\n")
         real_unlink = Path.unlink
         staged = []
 
@@ -358,7 +358,7 @@ class ConfigWriteTests(unittest.TestCase):
         missing = self.base / "first-run-race.conf"
 
         def create_before_fallback(_source, destination):
-            Path(destination).write_text("root /different\n", encoding="utf-8")
+            Path(destination).write_text("root /different\n", encoding="utf-8", newline="\n")
             raise OSError("hard links unavailable")
 
         with (
@@ -372,8 +372,8 @@ class ConfigWriteTests(unittest.TestCase):
     def test_rename_no_replace_refuses_an_existing_destination(self) -> None:
         source = self.base / "staged.conf"
         destination = self.base / "existing.conf"
-        source.write_text("root /staged\n", encoding="utf-8")
-        destination.write_text("root /existing\n", encoding="utf-8")
+        source.write_text("root /staged\n", encoding="utf-8", newline="\n")
+        destination.write_text("root /existing\n", encoding="utf-8", newline="\n")
         try:
             onboard._rename_no_replace(source, destination)
         except FileExistsError:
@@ -389,6 +389,21 @@ class ConfigWriteTests(unittest.TestCase):
             self.fail("no-replace rename unexpectedly replaced an existing destination")
         self.assertEqual(destination.read_text(encoding="utf-8"), "root /existing\n")
         self.assertEqual(source.read_text(encoding="utf-8"), "root /staged\n")
+
+    @unittest.skipIf(os.name == "nt", "macOS uses the Darwin rename helper")
+    def test_rename_no_replace_uses_macos_renamex_np(self) -> None:
+        import ctypes
+
+        source = self.base / "mac-staged.conf"
+        destination = self.base / "mac-config.conf"
+        rename_exclusive = mock.Mock(return_value=0)
+        libc = mock.Mock(renamex_np=rename_exclusive)
+        with (
+            mock.patch.object(onboard.sys, "platform", "darwin"),
+            mock.patch.object(ctypes, "CDLL", return_value=libc),
+        ):
+            onboard._rename_no_replace(source, destination)
+        rename_exclusive.assert_called_once()
 
     @unittest.skipIf(os.name == "nt", "Windows uses its native no-replace rename path")
     def test_rename_no_replace_uses_linux_renameat2(self) -> None:
@@ -599,7 +614,7 @@ class ConfigWriteTests(unittest.TestCase):
         spaced = self.root / "my app"
         (spaced / ".git").mkdir(parents=True)
         original = f"# keep this\nroot {self.root}\nprofile team 2\nprofile other 3\nrepo app team\nrepo my app team\n"
-        self.conf.write_text(original, encoding="utf-8")
+        self.conf.write_text(original, encoding="utf-8", newline="\n")
         result = onboard.set_mapping(self.conf, "my app", "other", "team")
         self.assertEqual(result.repos["my app"].profile, "other")
         self.assertEqual(
@@ -654,7 +669,7 @@ class ConfigWriteTests(unittest.TestCase):
             (self.base / name / "app" / ".git").mkdir(parents=True)
         current = self.base / "current"
         current.symlink_to(self.base / "A", target_is_directory=True)
-        self.conf.write_text(f"root {current}\nprofile team 2\n", encoding="utf-8")
+        self.conf.write_text(f"root {current}\nprofile team 2\n", encoding="utf-8", newline="\n")
         expected = str((current / "app").resolve())
         before = self.conf.read_text(encoding="utf-8")
         real_write_atomic = onboard._write_atomic
@@ -678,7 +693,7 @@ class ConfigWriteTests(unittest.TestCase):
         new_root = self.root / "app"
         checkout = new_root / "nested"
         (checkout / ".git").mkdir(parents=True)
-        self.conf.write_text(f"root {new_root}\nprofile team 2\n", encoding="utf-8")
+        self.conf.write_text(f"root {new_root}\nprofile team 2\n", encoding="utf-8", newline="\n")
         with self.assertRaisesRegex(ConfigError, "repository key changed"):
             onboard.set_mapping(
                 self.conf,
@@ -739,7 +754,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_mapping_update_preserves_unicode_line_separator(self) -> None:
         original = f"root {self.root}\nprofile team 2\nprofile other 3\nrepo app team\u2028# next record\n"
-        self.conf.write_text(original, encoding="utf-8")
+        self.conf.write_text(original, encoding="utf-8", newline="\n")
         onboard.set_mapping(self.conf, "app", "other", "team")
         self.assertEqual(
             self.conf.read_text(encoding="utf-8"),
@@ -762,7 +777,7 @@ class ConfigWriteTests(unittest.TestCase):
         literal.mkdir()
         decoded.mkdir()
         conf = self.base / "literal-root.conf"
-        conf.write_text('root "work"\n', encoding="utf-8")
+        conf.write_text('root "work"\n', encoding="utf-8", newline="\n")
         self.assertEqual(parse_config(conf).root, literal.resolve())
 
     @unittest.skipIf(os.name == "nt", "Windows strips trailing spaces from directory names")
@@ -814,7 +829,7 @@ class ConfigWriteTests(unittest.TestCase):
 
         def publish_then_edit(path: Path, text: str, **kwargs) -> None:
             real_write(path, text, **kwargs)
-            path.write_text("root /external-edit\n", encoding="utf-8")
+            path.write_text("root /external-edit\n", encoding="utf-8", newline="\n")
 
         with mock.patch.object(onboard, "_write_atomic", side_effect=publish_then_edit):
             result = onboard.ensure_config_root(fresh, self.root)
@@ -848,7 +863,7 @@ class ConfigWriteTests(unittest.TestCase):
 
         def create_competing_file(path: Path, text: str, **kwargs) -> None:
             if path == fresh:
-                fresh.write_text(competing, encoding="utf-8")
+                fresh.write_text(competing, encoding="utf-8", newline="\n")
             real_write(path, text, **kwargs)
 
         with mock.patch.object(onboard, "_write_atomic", side_effect=create_competing_file):
@@ -884,7 +899,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_set_mapping_refuses_a_config_changed_between_parse_and_rewrite(self) -> None:
         original = self.conf.read_text(encoding="utf-8") + "repo app team\n"
-        self.conf.write_text(original, encoding="utf-8")
+        self.conf.write_text(original, encoding="utf-8", newline="\n")
         onboard.add_profile(self.conf, "other", 2)
         original = self.conf.read_text(encoding="utf-8")
         changed = original.replace("repo app team", "repo app other")
@@ -895,7 +910,7 @@ class ConfigWriteTests(unittest.TestCase):
             nonlocal calls
             calls += 1
             if calls == 2:
-                self.conf.write_text(changed, encoding="utf-8")
+                self.conf.write_text(changed, encoding="utf-8", newline="\n")
             return real_read(path)
 
         with mock.patch.object(onboard, "_read_config_text", side_effect=read_with_competing_edit):
@@ -908,13 +923,13 @@ class ConfigWriteTests(unittest.TestCase):
         competing = original + "# manual edit\n"
         backup = self.conf.with_name("profiles.conf.bak")
         previous_backup = "previous backup\n"
-        backup.write_text(previous_backup, encoding="utf-8")
+        backup.write_text(previous_backup, encoding="utf-8", newline="\n")
         real_write = onboard._write_atomic
 
         def competing_edit(path: Path, text: str, **kwargs) -> None:
             real_write(path, text, **kwargs)
             if path != self.conf and path.name.startswith(".profiles.conf.bak."):
-                self.conf.write_text(competing, encoding="utf-8")
+                self.conf.write_text(competing, encoding="utf-8", newline="\n")
 
         with mock.patch.object(onboard, "_write_atomic", side_effect=competing_edit):
             with self.assertRaisesRegex(ConfigError, "configuration changed"):
@@ -944,7 +959,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_warns_when_published_settings_leave_a_previous_backup_stage(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_unlink = Path.unlink
         staged = []
 
@@ -981,7 +996,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_keeps_backup_error_when_staged_cleanup_fails(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_unlink = Path.unlink
         real_replace = onboard.os.replace
         staged = []
@@ -1038,7 +1053,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_restores_previous_backup_when_replacement_fails_before_publish(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_replace = onboard.os.replace
 
         def fail_config_publish(source: Path, destination: Path) -> None:
@@ -1081,7 +1096,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_restores_previous_backup_when_backup_replace_is_interrupted(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_replace = onboard.os.replace
         interrupted = False
 
@@ -1101,7 +1116,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_restores_previous_backup_when_interrupted_after_backup_replace(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_write_atomic = onboard._write_atomic
         backup_during_publish: list[str] = []
 
@@ -1122,7 +1137,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_reports_backup_recovery_path_when_restore_fails(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_replace = onboard.os.replace
         interrupted = False
 
@@ -1144,7 +1159,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_keeps_staged_backup_when_publication_check_cannot_decode_settings(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_replace = onboard.os.replace
 
         def corrupt_settings_then_fail_publication(source: Path, destination: Path) -> None:
@@ -1205,7 +1220,7 @@ class ConfigWriteTests(unittest.TestCase):
         original = self.conf.read_text(encoding="utf-8")
         updated = original + "profile other 2\n"
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_replace = onboard.os.replace
         real_unlink = Path.unlink
         staged = []
@@ -1238,12 +1253,12 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_retains_previous_backup_when_publication_result_is_unknown(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_replace = onboard.os.replace
 
         def publish_competing_then_fail(source: Path, destination: Path) -> None:
             if destination == self.conf:
-                self.conf.write_text(original + "# competing edit\n", encoding="utf-8")
+                self.conf.write_text(original + "# competing edit\n", encoding="utf-8", newline="\n")
                 raise OSError("replacement result unknown")
             real_replace(source, destination)
 
@@ -1257,7 +1272,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_retains_backup_when_publication_state_cannot_be_read(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_read = onboard._read_config_text
         replacement_attempted = False
         real_replace = onboard.os.replace
@@ -1287,7 +1302,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_retains_backup_when_publication_state_cannot_be_decoded(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_read = onboard._read_config_text
         replacement_attempted = False
         real_replace = onboard.os.replace
@@ -1346,7 +1361,7 @@ class ConfigWriteTests(unittest.TestCase):
 
         def publish_competing_then_fail(source: Path, destination: Path) -> None:
             if destination == self.conf:
-                self.conf.write_text(original + "# competing edit\n", encoding="utf-8")
+                self.conf.write_text(original + "# competing edit\n", encoding="utf-8", newline="\n")
                 raise OSError("replacement result unknown")
             real_replace(source, destination)
 
@@ -1363,7 +1378,7 @@ class ConfigWriteTests(unittest.TestCase):
         def competing_edit(path: Path, text: str, **kwargs) -> None:
             real_write(path, text, **kwargs)
             if path != self.conf and path.name.startswith(".profiles.conf.bak."):
-                self.conf.write_text(competing, encoding="utf-8")
+                self.conf.write_text(competing, encoding="utf-8", newline="\n")
 
         with mock.patch.object(onboard, "_write_atomic", side_effect=competing_edit):
             with self.assertRaisesRegex(ConfigError, "configuration changed"):
@@ -1392,13 +1407,13 @@ class ConfigWriteTests(unittest.TestCase):
         original = self.conf.read_text(encoding="utf-8")
         competing = original + "# manual edit\n"
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_write = onboard._write_atomic
         real_replace = onboard.os.replace
 
         def competing_edit(path: Path, text: str, **kwargs) -> None:
             if path == self.conf:
-                self.conf.write_text(competing, encoding="utf-8")
+                self.conf.write_text(competing, encoding="utf-8", newline="\n")
             real_write(path, text, **kwargs)
 
         def fail_restore(source: Path, destination: Path) -> None:
@@ -1424,7 +1439,7 @@ class ConfigWriteTests(unittest.TestCase):
 
         def competing_edit(path: Path, text: str, **kwargs) -> None:
             if path == self.conf:
-                self.conf.write_text(competing, encoding="utf-8")
+                self.conf.write_text(competing, encoding="utf-8", newline="\n")
             real_write(path, text, **kwargs)
 
         def fail_backup_unlink(path: Path, *args, **kwargs) -> None:
@@ -1444,7 +1459,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_ignores_an_already_removed_staged_previous_backup(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8")
+        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
         real_unlink = Path.unlink
         removed_staged_backup = False
 
@@ -1472,7 +1487,7 @@ class ConfigWriteTests(unittest.TestCase):
 
         def edit_after_check(source: Path, destination: Path) -> None:
             if destination == self.conf:
-                self.conf.write_text(competing, encoding="utf-8")
+                self.conf.write_text(competing, encoding="utf-8", newline="\n")
             real_replace(source, destination)
 
         with mock.patch.object(onboard.os, "replace", side_effect=edit_after_check):
@@ -1489,7 +1504,7 @@ class ConfigWriteTests(unittest.TestCase):
         competing = original + "profile editor-added 2\n"
 
         def editor_write_then_fail(_path: Path, *, text: str) -> None:
-            self.conf.write_text(competing, encoding="utf-8")
+            self.conf.write_text(competing, encoding="utf-8", newline="\n")
             raise ConfigError("invalid generated version")
 
         with mock.patch.object(onboard, "parse_config", side_effect=editor_write_then_fail):
@@ -1503,11 +1518,11 @@ class ConfigWriteTests(unittest.TestCase):
         competing = original + "# editor version\n"
         backup = self.conf.with_name(self.conf.name + ".bak")
         previous_backup = "previous backup\n"
-        backup.write_text(previous_backup, encoding="utf-8")
+        backup.write_text(previous_backup, encoding="utf-8", newline="\n")
 
         def validate_then_edit(_path: Path, *, text: str):
             config = parse_config(self.conf, text=text)
-            self.conf.write_text(competing, encoding="utf-8")
+            self.conf.write_text(competing, encoding="utf-8", newline="\n")
             return config
 
         with mock.patch.object(onboard, "parse_config", side_effect=validate_then_edit):
@@ -1527,7 +1542,9 @@ class ConfigWriteTests(unittest.TestCase):
         (self.root / "existing-not-git").mkdir()
         with self.assertRaisesRegex(ConfigError, "not a Git repository"):
             onboard.set_mapping(self.conf, "existing-not-git", "team", None)
-        self.conf.write_text(f"root {self.root}\nprofile team 2\nprofile other 2\nrepo app/. team\n", encoding="utf-8")
+        self.conf.write_text(
+            f"root {self.root}\nprofile team 2\nprofile other 2\nrepo app/. team\n", encoding="utf-8", newline="\n"
+        )
         result = onboard.set_mapping(self.conf, "app", "other", "team")
         self.assertEqual(result.repos["app"].profile, "other")
 
@@ -1618,7 +1635,7 @@ class AddCommandTests(unittest.TestCase):
         self.root = self.base / "code"
         (self.root / "app" / ".git").mkdir(parents=True)
         self.conf = self.base / "profiles.conf"
-        self.conf.write_text(f"root {self.root}\nprofile alice 3\n", encoding="utf-8")
+        self.conf.write_text(f"root {self.root}\nprofile alice 3\n", encoding="utf-8", newline="\n")
 
     def run_add(self, *extra: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -1733,7 +1750,11 @@ class SettingsRecordTests(unittest.TestCase):
             base = Path(tmp)
             (base / "code").mkdir()
             conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\nstate state-dir\ncontext colima-x\nprofile p 3\n", encoding="utf-8")
+            conf.write_text(
+                f"root {base / 'code'}\nstate state-dir\ncontext colima-x\nprofile p 3\n",
+                encoding="utf-8",
+                newline="\n",
+            )
             config = parse_config(conf)
             self.assertEqual(config.state_dir, (base / "state-dir").resolve())
             self.assertEqual(config.docker_context, "colima-x")
@@ -1745,7 +1766,7 @@ class SettingsRecordTests(unittest.TestCase):
             base = Path(tmp)
             (base / "code").mkdir()
             conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\n", encoding="utf-8")
+            conf.write_text(f"root {base / 'code'}\n", encoding="utf-8", newline="\n")
             config = parse_config(conf)
             self.assertIsNone(config.state_dir)
             self.assertIsNone(config.docker_context)
