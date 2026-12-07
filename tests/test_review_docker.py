@@ -335,16 +335,16 @@ class RunReviewTests(unittest.TestCase):
     def test_unconfirmed_stop_warning_uses_the_pinned_context(self) -> None:
         target = docker.DockerTarget(Path("/private/docker-config"), "fluffle-run")
         warning = review._unconfirmed_stop_warning(target, "run-id")
-        expected = review.format_command(
+        expected = review._stop_command_text(
             ["docker", "--config", str(target.config_dir), "--context", target.context, "stop", "fluffle-run-id"]
         )
         self.assertIn(f"Stop it with: {expected}", warning)
-        self.assertIn("stop fluffle-run-id", warning)
+        self.assertRegex(warning, r"stop\W+fluffle-run-id")
 
     def test_unconfirmed_stop_warning_uses_the_context_name_without_a_target(self) -> None:
         warning = review._unconfirmed_stop_warning("colima-x", "run-id")
         self.assertIn(
-            f"Stop it with: {review.format_command(['docker', '--context', 'colima-x', 'stop', 'fluffle-run-id'])}",
+            f"Stop it with: {review._stop_command_text(['docker', '--context', 'colima-x', 'stop', 'fluffle-run-id'])}",
             warning,
         )
 
