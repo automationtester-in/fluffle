@@ -49,12 +49,19 @@ jobs:
     name: PII and forbidden-file scan
     runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
+      # Scan the pull request's own head, not GitHub's synthetic merge commit. GitHub writes that commit
+      # for every run with the identity of the account that triggered it, and it never reaches main.
+      # Pushes to main scan main itself, so every commit that can land on main is still covered.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Scan the checked-out revision and its ancestry for personal data
+        env:
+          SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           # Fetch the complete ancestry without unrelated branches and their metadata.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+            git fetch --unshallow --no-tags origin "$SCAN_SHA"
           fi
           printf '%s\n' "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/fluffle-pii-denylist"
           FLUFFLE_PII_DENYLIST="$RUNNER_TEMP/fluffle-pii-denylist" python3 scripts/check_pii.py --history
