@@ -1,0 +1,1130 @@
+"""Command-line interface for Fluffle."""
+
+# PYTHON_ARGCOMPLETE_OK
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.metadata
+import json
+import os
+import sys
+import time
+import webbrowser
+from collections.abc import Mapping, Sequence
+from datetime import datetime, tzinfo
+from pathlib import Path
+from threading import Event
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from argcomplete import autocomplete, shellcode
+from rich.console import Console
+from rich.panel import Panel
+from rich.prompt import Confirm
+from rich.table import Table
+from rich.text import Text
+
+from fluffle import __version__, batch, dashboard, docker, grouped, onboard, review, setup
+from fluffle.config import Config, ConfigError, parse_config
+from fluffle.request_store import RequestStore
+from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, utc_iso
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_USAGE = 2
+EXIT_NOT_LOGGED_IN = 78  # same as the container entrypoint
+EXIT_INTERRUPTED = 130
+EXIT_QUOTA = review.EXIT_QUOTA  # a profile has no free slot right now
+
+console = Console()
+
+
+COMPLETION_SHELLS = ("bash", "zsh", "fish", "powershell")
+UPSTREAM_INFO_FLAGS = frozenset({"-h", "--help", "-v", "--version"})
+
+
+class _FullNameParser(argparse.ArgumentParser):
+    """Long options must be spelled in full, so argparse and the login splitter agree on every option."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _FullNameParser(
+        prog="fluffle",
+        description="Run CodeRabbit CLI reviews in disposable Docker containers and track results locally.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  fluffle add ~/code/app
+  fluffle review ~/code/app --dry-run --uncommitted
+  fluffle dash --serve --open
+  fluffle runs --last 5
+
+Run fluffle COMMAND --help for options and examples.
+Put global options before the command. Use fluffle completion --help to enable tab completion.""",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="settings file ($FLUFFLE_CONFIG, ./profiles.conf if present, then ~/.fluffle/profiles.conf)",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        help="state directory ($FLUFFLE_STATE_DIR, config state record, then ~/.fluffle/state)",
+    )
+    parser.add_argument(
+        "--docker-context",
+        help="Docker context ($FLUFFLE_DOCKER_CONTEXT, config context record, then the active context)",
+    )
+    # Set only by a dashboard that started with no Docker context; its workers refuse a context record added later.
+    parser.add_argument("--started-without-context", action="store_true", help=argparse.SUPPRESS)
+    sub = parser.add_subparsers(dest="command", required=False, metavar="COMMAND", parser_class=_FullNameParser)
+
+    p = sub.add_parser(
+        "add",
+        help="onboard a repository; your GitHub account picks the profile",
+        description="Onboard a repository. If its GitHub owner is your account (or an organization you belong to), "
+        "it is mapped to a profile named after that owner. Pass --profile NAME to choose an existing or new "
+        "CodeRabbit profile explicitly.",
+    )
+    p.add_argument("repo", help="repository folder (absolute, or relative to the current folder or the root)")
+    p.add_argument("--profile", help="existing or new profile to map to this repository")
+    p.add_argument("--limit", type=int, default=20, help="hourly target for a new profile (default: %(default)s)")
+    p.add_argument("-y", "--yes", action="store_true", help="do not ask questions")
+
+    p = sub.add_parser("stop", help="stop a review in progress")
+    p.add_argument("request_id", metavar="ID", help="request ID shown by fluffle runs or the dashboard")
+
+    p = sub.add_parser("logs", help="show a review's output (running or finished)")
+    p.add_argument("request_id", metavar="ID", help="request ID shown by fluffle runs or the dashboard")
+
+    requests = sub.add_parser("request", help="manage grouped reviews against one frozen repository snapshot")
+    request_sub = requests.add_subparsers(
+        dest="request_action", required=True, metavar="start|show|add|retry|stop|list"
+    )
+    p = request_sub.add_parser("start", help="freeze a repository and start reviews for profiles")
+    p.add_argument("repo", metavar="REPO")
+    p.add_argument("--base", required=True, metavar="REF")
+    p.add_argument("--profile", action="append", required=True, metavar="NAME")
+    p.add_argument("--uncommitted", action="store_true", help="review only uncommitted tracked changes")
+    p.add_argument("--include-untracked", action="store_true", help="include untracked files with --uncommitted")
+    p.add_argument("--wait", action="store_true", help="wait for each profile's next available slot")
+    for action, help_text in (
+        ("show", "show a grouped request"),
+        ("add", "add a profile run"),
+        ("retry", "retry a run"),
+        ("stop", "stop grouped runs"),
+        ("list", "list grouped requests"),
+    ):
+        p = request_sub.add_parser(action, help=help_text)
+        if action != "list":
+            p.add_argument("request_id", metavar="ID")
+        if action == "add":
+            p.add_argument("--profile", required=True, metavar="NAME")
+        elif action == "retry":
+            p.add_argument("run_id", metavar="RUN_ID")
+        elif action == "stop":
+            p.add_argument("run_id", nargs="?", metavar="RUN_ID")
+        if action in {"add", "retry"}:
+            p.add_argument("--wait", action="store_true", help="wait for an available slot")
+
+    worker = request_sub.add_parser("_execute")
+    worker.add_argument("request_id")
+    worker.add_argument("run_ids", nargs="+")
+    worker.add_argument("--wait", action="store_true")
+    worker.add_argument("--await-launch", action="store_true", help=argparse.SUPPRESS)
+
+    p = sub.add_parser("login", help="sign a profile in to CodeRabbit (interactive)")
+    p.add_argument("--relogin", action="store_true", help="sign out of the saved session before signing in again")
+    p.add_argument("profile", help="profile name from profiles.conf")
+    p.add_argument("login_args", nargs=argparse.REMAINDER, help="extra flags for 'coderabbit auth login'")
+
+    p = sub.add_parser("status", help="show whether profiles are signed in")
+    p.add_argument("profile", nargs="?", help="profile to check (default: all profiles)")
+    p.add_argument(
+        "--show-account",
+        action="store_true",
+        help="also print the account identity (may be an email address)",
+    )
+
+    p = sub.add_parser("usage", help="show CodeRabbit's review allowance for a profile")
+    p.add_argument("profile", help="profile name from profiles.conf")
+    p.add_argument("--agent", action="store_true", help="write CodeRabbit's machine-readable usage output")
+
+    p = sub.add_parser(
+        "upstream",
+        help="run a CodeRabbit command and stream its response",
+        usage="fluffle upstream [--repo REPO] [--write-repo] [--persist-home] PROFILE -- COMMAND [ARG ...]",
+    )
+    p.add_argument("--repo", help="mount a repository under the configured root as /repo")
+    p.add_argument("--write-repo", action="store_true", help="allow writes to the mounted repository")
+    p.add_argument("--persist-home", action="store_true", help="save changes in this profile's private CodeRabbit home")
+    p.add_argument("profile", help="profile name from profiles.conf")
+    p.add_argument(
+        "upstream_args", nargs=argparse.REMAINDER, metavar="COMMAND", help="CodeRabbit command and arguments"
+    )
+
+    p = sub.add_parser("list", help="show profiles, sign-in state, hourly use, and repositories")
+    p.add_argument("--no-auth-check", action="store_true", help="skip the (slower) sign-in check")
+    p.add_argument("--json", action="store_true", help="write JSON instead of a table")
+
+    p = sub.add_parser("history", aliases=["runs"], help="show the run index")
+    p.add_argument("-n", "--last", type=int, help="only the newest N runs")
+    p.add_argument("--wide", action="store_true", help="also show the branch")
+    p.add_argument("--json", action="store_true", help="write JSON instead of a table")
+
+    p = sub.add_parser(
+        "review",
+        help="review one repository (options for the review go after the repo path)",
+        description="Run one CodeRabbit review with the repository's mapped profile or an explicit override.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  fluffle review ~/code/app --uncommitted
+  fluffle review ~/code/app --dry-run --base main --dir src
+  fluffle review --profile team-a --wait ~/code/app --uncommitted
+
+Fluffle options work on either side of REPO. Put a literal -- before any
+options that must go directly to CodeRabbit.""",
+    )
+    p.add_argument("--profile", help="use this profile for this run only (the mapping is unchanged)")
+    p.add_argument("--wait", action="store_true", help="wait for a slot under the local hourly target")
+    p.add_argument(
+        "--preflight",
+        action="store_true",
+        help="refuse to start when the repository has no commits (default: run and record any failure)",
+    )
+    p.add_argument("--dry-run", action="store_true", help="print the container command and exit")
+    p.add_argument(
+        "--max-files",
+        type=int,
+        default=review.DEFAULT_MAX_FILES,
+        help="warn when the scope has more files than this (default: %(default)s)",
+    )
+    p.add_argument("repo", metavar="REPO", help="repository folder (absolute or relative to the configured root)")
+    p.add_argument("review_args", nargs=argparse.REMAINDER, help="flags passed to 'coderabbit review'")
+
+    p = sub.add_parser("batch", help="run many reviews at once; one job per line in the jobs file")
+    p.add_argument("jobs_file", type=Path, metavar="FILE", help="one repository and its review options per line")
+    p.add_argument("--jobs", type=int, default=4, help="most reviews to launch at once (default: %(default)s)")
+    p.add_argument(
+        "--wait",
+        action="store_true",
+        help="wait for slots under the local hourly target (default: send reviews without waiting)",
+    )
+
+    p = sub.add_parser("dashboard", aliases=["dash"], help="build or serve the local review dashboard")
+    p.add_argument("--serve", action="store_true", help="serve on 127.0.0.1 with live refresh")
+    p.add_argument("--port", type=int, default=8765, help="local server port (default: %(default)s)")
+    p.add_argument("--open", action="store_true", help="open the page in a browser")
+    p.add_argument("--tz", help="IANA time zone for display, e.g. Asia/Kolkata (default: this computer's zone)")
+
+    sub.add_parser("coderabbit-version", help="print the CodeRabbit CLI version in the runner image")
+    sub.add_parser("doctor", help="check Python, Docker, configuration, and permissions")
+    setup_parser = sub.add_parser(
+        "setup", help="prepare this machine: settings folder, Git, Docker runtime, and the runner image"
+    )
+    setup_parser.add_argument("-y", "--yes", action="store_true", help="run suggested install and start commands")
+    setup_parser.add_argument("--check", action="store_true", help="report what is missing without changing anything")
+    sub.add_parser("check-config", aliases=["check"], help="validate profiles.conf and print its mappings")
+    p = sub.add_parser(
+        "completion",
+        help="print a shell script that enables tab completion",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Load the generated script in your shell:
+  Bash         eval "$(fluffle completion bash)"
+  Zsh          autoload -Uz compinit && compinit
+               eval "$(fluffle completion zsh)"
+  Fish         fluffle completion fish | source
+  PowerShell   fluffle completion powershell | Out-String | Invoke-Expression""",
+    )
+    p.add_argument("shell", choices=COMPLETION_SHELLS, help="shell to generate the script for")
+    return parser
+
+
+def split_review_args(args: argparse.Namespace) -> None:
+    """Take runner-owned flags out of the pass-through list, wherever they appear.
+
+    argparse hands everything after the repository path to CodeRabbit, so ``review REPO --dry-run``
+    would otherwise start a real review with ``--dry-run`` inside it. Runner flags are pulled out
+    here. A literal ``--`` ends the runner's options; everything after it goes to CodeRabbit as-is.
+    """
+    tokens = list(args.review_args)
+    remaining: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            remaining.extend(tokens[i:])
+            break
+        # --api-key is passed through untouched, like any CodeRabbit option. Dry-run output redacts it.
+        if tok == "--preflight":
+            args.preflight = True
+        elif tok == "--wait":
+            args.wait = True
+        elif tok == "--dry-run":
+            args.dry_run = True
+        elif tok in ("--profile", "--max-files"):
+            if i + 1 >= len(tokens):
+                raise ConfigError(f"{tok} needs a value")
+            value = tokens[i + 1]
+            i += 1
+            if tok == "--profile":
+                args.profile = value
+            else:
+                try:
+                    args.max_files = int(value)
+                except ValueError:
+                    raise ConfigError("--max-files needs a whole number") from None
+        elif tok.startswith("--profile=") or tok.startswith("--max-files="):
+            key, _, value = tok.partition("=")
+            if key == "--profile":
+                args.profile = value
+            else:
+                try:
+                    args.max_files = int(value)
+                except ValueError:
+                    raise ConfigError("--max-files needs a whole number") from None
+        else:
+            remaining.append(tok)
+        i += 1
+    args.review_args = remaining
+
+
+def _resolve_tz(name: str | None) -> tzinfo:
+    if not name:
+        return datetime.now().astimezone().tzinfo or ZoneInfo("UTC")
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ConfigError(f"unknown time zone '{name}' (use an IANA name such as UTC or Asia/Kolkata)") from None
+
+
+def _load(args: argparse.Namespace) -> tuple[Config, State]:
+    config_path = _config_path(args)
+    args.settings_loaded = config_path.is_file()
+    if args.settings_loaded:
+        config = parse_config(config_path)
+    elif args.command == "dashboard" and args.serve and not config_path.exists():
+        config = Config(config_path.resolve(), Path.cwd(), {}, {}, source_path=config_path.absolute())
+    else:
+        raise ConfigError(f"no settings yet at {config_path}. Onboard a repository first: fluffle add <repo>")
+    state_dir = (
+        args.state_dir
+        or (Path(os.environ["FLUFFLE_STATE_DIR"]) if os.environ.get("FLUFFLE_STATE_DIR") else None)
+        or config.state_dir
+        or user_state_dir()
+    )
+    return config, State(Path(state_dir).expanduser().resolve())
+
+
+def user_state_dir(platform: str = os.name, env: Mapping[str, str] = os.environ) -> Path:
+    """Where reviews, reports and the quota ledger live when profiles.conf names no 'state' folder."""
+    return user_config_dir(platform, env) / "state"
+
+
+def _docker_context(args: argparse.Namespace) -> str | None:
+    return args.docker_context or os.environ.get("FLUFFLE_DOCKER_CONTEXT") or None
+
+
+def _source_dir() -> Path:
+    """The folder the image is built from: the Dockerfile and entrypoint shipped inside this package."""
+    if os.environ.get("FLUFFLE_SOURCE"):
+        return Path(os.environ["FLUFFLE_SOURCE"]).expanduser().resolve()
+    return Path(__file__).resolve().parent / "image"
+
+
+def _selected_profiles(config: Config, name: str | None) -> list[str]:
+    if name:
+        config.profile(name)
+        return [name]
+    return list(config.profiles)
+
+
+def _logged_in(context: str | None, state: State, profile: str) -> tuple[bool, str | None]:
+    state.ensure_profile(profile)
+    return docker.probe_status(context, docker.IMAGE_TAG, state.auth_home(profile))
+
+
+def cmd_login(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    config.profile(args.profile)
+    state.ensure_profile(args.profile)
+    docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+    ok, _ = docker.probe_status(context, docker.IMAGE_TAG, state.auth_home(args.profile))
+    if getattr(args, "relogin", False) and ok:
+        print(f"Signing out the saved CodeRabbit session for profile '{args.profile}'.")
+        logout = docker.upstream_command(
+            context=context,
+            image=docker.IMAGE_TAG,
+            auth_home=state.auth_home(args.profile),
+            repo=None,
+            write_repo=False,
+            writable_home=True,
+            upstream_args=["auth", "logout"],
+            common_dir=None,
+        )
+        if docker.run_container(logout) != 0:
+            print(f"Could not complete sign-out for profile '{args.profile}'; stopping before a new login.")
+            return EXIT_NOT_LOGGED_IN
+        ok, _ = docker.probe_status(context, docker.IMAGE_TAG, state.auth_home(args.profile))
+        if ok:
+            print(f"Could not clear the saved session for profile '{args.profile}'.")
+            return EXIT_NOT_LOGGED_IN
+    if ok:
+        print(f"Profile '{args.profile}' is already signed in; reusing the saved credentials.")
+        return EXIT_OK
+    extra = args.login_args
+    print(f"Starting CodeRabbit sign-in for profile '{args.profile}'. Complete the browser flow.")
+    cmd = docker.login_command(context, docker.IMAGE_TAG, state.auth_home(args.profile), extra)
+    rc = docker.run_container(cmd)
+    ok, _ = docker.probe_status(context, docker.IMAGE_TAG, state.auth_home(args.profile))
+    print(f"Profile '{args.profile}': {'signed in' if ok else 'NOT signed in'}.")
+    return EXIT_OK if ok and rc == 0 else EXIT_NOT_LOGGED_IN
+
+
+def cmd_status(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+    for name in _selected_profiles(config, args.profile):
+        ok, account = _logged_in(context, state, name)
+        if not ok:
+            console.print(Text.assemble(("✗ ", "red"), (name, "bold"), " not signed in"))
+        elif args.show_account and account:
+            console.print(Text.assemble(("✓ ", "green"), (name, "bold"), f" signed in ({account})"))
+        else:
+            console.print(Text.assemble(("✓ ", "green"), (name, "bold"), " signed in"))
+    return EXIT_OK
+
+
+def cmd_usage(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    config.profile(args.profile)
+    state.ensure_profile(args.profile)
+    docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+    command = docker.usage_command(context, docker.IMAGE_TAG, state.auth_home(args.profile), agent=args.agent)
+    return docker.run_container(command)
+
+
+def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    upstream_args = review.strip_separator(args.upstream_args)
+    if not upstream_args:
+        raise ConfigError("Pass a CodeRabbit command after --. Run fluffle upstream --help for usage.")
+    name = upstream_args[0]
+    if name == "review":
+        raise ConfigError("Use fluffle review REPO -- [CodeRabbit arguments] so the review uses the profile quota.")
+    if name == "update":
+        raise ConfigError("Update the runner's CodeRabbit version pin and rebuild the image. See docs/CODERABBIT.md.")
+    if name not in docker.UPSTREAM_COMMANDS and not (name in UPSTREAM_INFO_FLAGS and len(upstream_args) == 1):
+        raise ConfigError("Pass an explicit CodeRabbit command. Run fluffle upstream PROFILE -- help to list commands.")
+    if args.write_repo and args.repo is None:
+        raise ConfigError("--write-repo requires --repo REPO.")
+    config.profile(args.profile)
+    repo = _resolve_repo(config, args.repo) if args.repo is not None else None
+    state.ensure_profile(args.profile)
+    writable_home = args.persist_home or upstream_args[:2] in (
+        ["auth", "login"],
+        ["auth", "logout"],
+        ["auth", "org"],
+    )
+    docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+    cmd = docker.upstream_command(
+        context=context,
+        image=docker.IMAGE_TAG,
+        auth_home=state.auth_home(args.profile),
+        repo=repo,
+        write_repo=args.write_repo,
+        writable_home=writable_home,
+        upstream_args=upstream_args,
+        common_dir=review.git_common_dir(repo) if repo is not None else None,
+    )
+    return docker.run_container(cmd)
+
+
+def cmd_list(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if not args.no_auth_check:
+        docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+    rows = []
+    now = time.time()
+    for name, prof in config.profiles.items():
+        used = len(state.window_stamps(name, now))
+        if args.no_auth_check:
+            auth = "unchecked"
+        else:
+            auth = "signed in" if _logged_in(context, state, name)[0] else "not signed in"
+        repos = sorted(r.path for r in config.repos.values() if r.profile == name)
+        reset_at = (state.provider_limit(name) or {}).get("reset_at")
+        reset_check_time = time.time()
+        provider_reset = (
+            utc_iso(reset_at) if isinstance(reset_at, (int, float)) and reset_at > reset_check_time else None
+        )
+        rows.append(
+            {
+                "profile": name,
+                "auth": auth,
+                "used": used,
+                "limit": prof.limit,
+                "coderabbit_limit_resets_at": provider_reset,
+                "repositories": repos,
+            }
+        )
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return EXIT_OK
+    table = Table(title="CodeRabbit profiles", title_justify="left", header_style="bold")
+    table.add_column("Profile", style="bold", no_wrap=True)
+    table.add_column("Sign-in", no_wrap=True)
+    table.add_column("This hour", justify="right", no_wrap=True)
+    table.add_column("Repositories", overflow="fold")
+    for row in rows:
+        if row["auth"] == "signed in":
+            auth = Text("signed in", style="green")
+        elif row["auth"] == "not signed in":
+            auth = Text("not signed in", style="red")
+        else:
+            auth = Text(row["auth"], style="dim")
+        used_style = "red" if row["used"] >= row["limit"] else "green"
+        repos = Text("\n".join(row["repositories"]) or "(none)", style="" if row["repositories"] else "dim")
+        hour = Text(f"{row['used']}/{row['limit']}", style=used_style)
+        if row["coderabbit_limit_resets_at"]:
+            reset = datetime.fromisoformat(row["coderabbit_limit_resets_at"].replace("Z", "+00:00")).astimezone()
+            hour.append(f"\nCodeRabbit limit until {reset:%H:%M}", style="yellow")
+        table.add_row(Text(row["profile"]), auth, hour, repos)
+    console.print(table)
+    return EXIT_OK
+
+
+def cmd_history(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    runs = state.read_runs()
+    if args.last is not None:
+        if args.last < 1:
+            raise ConfigError("-n must be a positive integer")
+        runs = runs[-args.last :]
+    if args.json:
+        records = [{**row, "evidence": state.read_evidence(row.get("request_id", ""))} for row in runs]
+        print(json.dumps(records, indent=2))
+        return EXIT_OK
+    if not runs:
+        console.print("[dim]No reviews have run yet. Start one with:[/] fluffle review <repo>")
+        return EXIT_OK
+    table = Table(title="Review runs", title_justify="left", header_style="bold")
+    table.add_column("When", no_wrap=True)
+    table.add_column("Profile", no_wrap=True, max_width=20)
+    table.add_column("Repository", overflow="ellipsis", max_width=40)
+    if args.wide:
+        table.add_column("Branch", overflow="ellipsis", max_width=20)
+    table.add_column("Result", no_wrap=True)
+    table.add_column("ID", style="dim", no_wrap=True)
+    styles = {"success": "green", "failure": "red", "blocked": "red", "incomplete": "yellow", "interrupted": "yellow"}
+    for run in runs:
+        result = run.get("result", "")
+        cells = [
+            Text(_local_time(run.get("started_at_utc", ""))),
+            Text(run.get("profile", "")),
+            Text(run.get("repository", "")),
+        ]
+        if args.wide:
+            cells.append(Text(run.get("branch", "")))
+        cells += [Text(result, style=styles.get(result, "")), Text(run.get("request_id", ""))]
+        table.add_row(*cells)
+    console.print(table)
+    console.print("[dim]Use the ID with fluffle logs <id> or fluffle stop <id>. --wide adds branches.[/]")
+    return EXIT_OK
+
+
+def _local_time(stamp: str) -> str:
+    """'2026-12-01T12:08:15Z' -> '01 Dec 12:08' in this computer's time zone."""
+    try:
+        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return stamp
+    return moment.astimezone().strftime("%d %b %H:%M")
+
+
+def cmd_review(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    return review.run_review(
+        config,
+        state,
+        repo_arg=args.repo,
+        profile_override=args.profile,
+        wait=args.wait,
+        dry_run=args.dry_run,
+        max_files=args.max_files,
+        review_args=args.review_args,
+        docker_context=context,
+        source_dir=_source_dir(),
+        preflight=args.preflight,
+        request_id=os.environ.get(DASHBOARD_REQUEST_ID_ENV),
+    )
+
+
+def cmd_request(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.request_action not in {"list", "show"}:
+        # Record the daemon an attempt starts on; a later `docker context use` must not hide its container.
+        context = docker.active_context(context)
+        if context is None and not os.environ.get("DOCKER_HOST"):
+            # Recovery must later reach the same daemon, so an attempt never starts on an unnamed one.
+            raise ConfigError("Could not determine the active Docker context. Start Docker or pass --docker-context.")
+    manager = grouped.GroupedReviews(config, state, context, _source_dir())
+    if args.request_action == "start":
+        request, runs = manager.create(
+            str(_resolve_repo(config, args.repo)),
+            args.profile,
+            base=args.base,
+            local=args.uncommitted,
+            include_untracked=args.include_untracked,
+        )
+        print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
+        return manager.execute(request["id"], runs, wait=args.wait)
+    if args.request_action == "_execute":
+        manager.store.read(args.request_id)
+        expected = set(args.run_ids)
+        runs = [run for run in manager.store.runs(args.request_id) if run["id"] in expected]
+        if len(runs) != len(expected):
+            raise ConfigError("One or more attempts do not belong to this request.")
+        return manager.execute(args.request_id, runs, wait=args.wait)
+    if args.request_action == "list":
+        print(json.dumps(manager.store.list(), sort_keys=True))
+        return EXIT_OK
+    if args.request_action == "show":
+        request = manager.store.read(args.request_id)
+        print(json.dumps({"request": request, "runs": manager.store.runs(args.request_id)}, sort_keys=True))
+    elif args.request_action == "add":
+        runs = manager.add(args.request_id, args.profile)
+        print(json.dumps(runs, sort_keys=True))
+        return manager.execute(args.request_id, runs, wait=args.wait)
+    elif args.request_action == "retry":
+        runs = manager.retry(args.request_id, args.run_id)
+        print(json.dumps(runs, sort_keys=True))
+        return manager.execute(args.request_id, runs, wait=args.wait)
+    else:
+        print(json.dumps(manager.stop(args.request_id, args.run_id), sort_keys=True))
+    return EXIT_OK
+
+
+def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    tz = _resolve_tz(args.tz)
+    if not args.serve:
+        path = dashboard.write_snapshot(config, state, tz, state.root / "dashboard.html")
+        print(f"Wrote {path}")
+        if args.open:
+            webbrowser.open(path.as_uri())
+        return EXIT_OK
+    # The dashboard's start button runs the same command line, so it uses the same config, state and context.
+    prefix = [
+        sys.executable,
+        "-m",
+        "fluffle",
+        "--config",
+        str(config.source_path or config.config_file),
+        "--state-dir",
+        str(state.root),
+    ]
+    if context:
+        prefix += ["--docker-context", context]
+    else:
+        # Without a flag the worker would read the settings record, which may have changed since startup.
+        prefix.append("--started-without-context")
+    server = dashboard.serve(
+        config,
+        state,
+        tz,
+        args.port,
+        docker_context=context,
+        command_prefix=prefix,
+        grouped=grouped.GroupedReviews(config, state, context, _source_dir()),
+        state_dir_override=Path(args.state_dir or os.environ["FLUFFLE_STATE_DIR"])
+        if args.state_dir or os.environ.get("FLUFFLE_STATE_DIR")
+        else None,
+        settings_loaded=getattr(args, "settings_loaded", False),
+        docker_context_override=bool(_docker_context(args)),
+    )
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
+    if args.open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return EXIT_OK
+
+
+def cmd_batch(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.jobs < 1:
+        raise ConfigError("--jobs must be a positive integer")
+    jobs = batch.parse_jobs(args.jobs_file.read_text(encoding="utf-8"))
+    if not jobs:
+        raise ConfigError("the jobs file has no jobs")
+    # Resolve every job's profile before starting anything, so a bad line fails the whole batch early.
+    profiles = {job: review.select_repo(config, job.repo, job.profile_override).profile for job in jobs}
+    source = _source_dir()
+
+    cancellation = Event()
+
+    def run_one(job: batch.Job) -> int:
+        try:
+            return review.run_review(
+                config,
+                state,
+                repo_arg=job.repo,
+                profile_override=job.profile_override,
+                wait=args.wait,
+                dry_run=False,
+                max_files=review.DEFAULT_MAX_FILES,
+                review_args=list(job.review_args),
+                docker_context=context,
+                source_dir=source,
+                cancellation=cancellation,
+            )
+        except Exception as exc:
+            print(f"error: {job.repo}: {exc}", file=sys.stderr)
+            return EXIT_USAGE if isinstance(exc, ConfigError) else EXIT_FAIL
+
+    results = batch.run_batch(
+        jobs,
+        profile_of=lambda job: profiles[job],
+        limit_of=lambda name: config.profile(name).limit,
+        run_one=run_one,
+        max_workers=args.jobs,
+        cancellation=cancellation,
+    )
+    console.print("\n[bold]Batch summary[/]")
+    for job, rc in results:
+        style = "green" if rc == EXIT_OK else "red"
+        console.print(Text.assemble((f"  exit {rc:<3} ", style), f"{profiles[job]:<20} {job.repo}"))
+    if cancellation.is_set():
+        return EXIT_INTERRUPTED
+    return max((rc for _, rc in results if rc != EXIT_OK), default=EXIT_OK)
+
+
+def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | None, context: str | None) -> int:
+    failures = 0
+
+    def report(level: str, message: str) -> None:
+        nonlocal failures
+        if level == "FAIL":
+            failures += 1
+        print(f"[{level}] {message}")
+
+    # requires-python is >=3.11, so pip refuses to install on older interpreters; report the version.
+    report("PASS", f"Python {sys.version_info.major}.{sys.version_info.minor}")
+    report(
+        "PASS" if os.name in ("posix", "nt") else "WARN", f"platform: {sys.platform}"
+    )  # pragma: no cover - Windows branch, exercised by the Windows CI job
+
+    for module in ("argcomplete", "rich"):
+        try:
+            importlib.import_module(module)
+        except ImportError:
+            report("FAIL", f"runtime dependency '{module}' is missing; reinstall with: uv tool install --force fluffle")
+    origin = _install_origin()
+    if origin is not None:
+        report("WARN", f"fluffle runs from an editable checkout ({origin}); reinstall from a release for daily use")
+    ok, detail = docker.check_daemon(context)
+    report("PASS" if ok else "FAIL", f"Docker daemon: {detail}")
+
+    if config is None:
+        report("FAIL", "profiles.conf could not be loaded (see check-config)")
+    else:
+        report("PASS", f"profiles.conf: {len(config.profiles)} profile(s), {len(config.repos)} repo mapping(s)")
+        if state is not None and os.name == "posix" and state.root.exists():
+            perms = state.root.stat().st_mode & 0o777
+            if perms & 0o077:
+                report("WARN", f"state directory is readable by others ({oct(perms)}); run: chmod 700 {state.root}")
+            else:
+                report("PASS", f"state directory permissions: {oct(perms)}")
+    if os.name != "posix":  # pragma: no cover - Windows branch, exercised by the Windows CI job
+        report("WARN", "this OS has no POSIX permission bits; keep the state directory on an encrypted, private disk")
+    if not (Path(_source_dir()) / "Dockerfile").is_file():
+        report("FAIL", f"Dockerfile not found in {_source_dir()}; set FLUFFLE_SOURCE")
+    else:
+        report("PASS", "Dockerfile present")
+    return EXIT_FAIL if failures else EXIT_OK
+
+
+def _install_origin() -> str | None:
+    """The source folder of an editable install, which can drift from its dependencies; None otherwise."""
+    try:
+        raw = importlib.metadata.distribution("fluffle").read_text("direct_url.json")
+        record = json.loads(raw or "{}")
+    except (importlib.metadata.PackageNotFoundError, ValueError):
+        return None
+    if isinstance(record, dict) and isinstance(record.get("dir_info"), dict) and record["dir_info"].get("editable"):
+        return str(record.get("url", "")).removeprefix("file://")
+    return None
+
+
+def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
+    settings = _config_path(args)
+    if settings.is_file():
+        try:
+            context = context or parse_config(settings).docker_context
+        except ConfigError as exc:
+            print(f"[WARN] {exc}")
+    ready = setup.run_setup(
+        home=user_config_dir(),
+        context=context,
+        source_dir=_source_dir(),
+        image=docker.IMAGE_TAG,
+        check_only=args.check,
+        ask=lambda question: args.yes or Confirm.ask(question, default=True, console=console),
+    )
+    print("Fluffle is ready." if ready else "Fix the items above, then run `fluffle setup` again.")
+    return EXIT_OK if ready else EXIT_FAIL
+
+
+def cmd_check_config(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    print(f"OK: {config.config_file}")
+    print(f"root: {config.root}")
+    for prof in config.profiles.values():
+        repos = [r.path for r in config.repos.values() if r.profile == prof.name]
+        print(f"profile {prof.name}: {prof.limit}/hour, {len(repos)} repo(s)")
+        included = (state.provider_limit(prof.name) or {}).get("included")
+        if isinstance(included, int) and prof.limit > included:
+            print(
+                f"warning: CodeRabbit last reported {included} included reviews for {prof.name}, below its "
+                f"limit of {prof.limit}. Lower the limit, or check that the repository is connected to your "
+                "CodeRabbit organization (unmatched repositories use the free allowance)."
+            )
+    return EXIT_OK
+
+
+def _resolve_repo(config: Config, arg: str) -> Path:
+    """A repository folder inside the root. A relative path is taken from here first, then from the root."""
+    return onboard.resolve_repo(config.root, arg, Path.cwd())
+
+
+def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
+    """The profile to use, and a sentence saying why. Uses GitHub when no --profile is given."""
+    if args.profile:
+        return args.profile, "chosen with --profile"
+    slug = onboard.origin_slug(repo)
+    if slug is None:
+        raise ConfigError(
+            "this repository has no GitHub 'origin' remote, so it cannot be matched to an account. Pass --profile NAME."
+        )
+    owner = slug[0]
+    try:
+        identity = onboard.gh_identity()
+    except onboard.GhError as exc:
+        raise ConfigError(f"{exc} Or pass --profile NAME.") from None
+    relation = onboard.owner_relation(owner, identity)
+    if relation is None:
+        raise ConfigError(
+            f"the repository belongs to '{owner}', which is neither your GitHub account ('{identity.login}') "
+            "nor an organization you belong to. Pass --profile NAME to choose."
+        )
+    return owner, f"GitHub owner '{owner}' is {relation}"
+
+
+def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    repo = _resolve_repo(config, args.repo)
+    rel = repo.relative_to(config.root).as_posix()
+    existing = config.repos.get(rel)
+    if existing is not None and args.profile in (None, existing.profile):
+        console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{existing.profile}[/].")
+        return EXIT_OK
+    profile, reason = _choose_profile(args, repo)
+    limit = config.profiles[profile].limit if profile in config.profiles else args.limit
+
+    table = Table(title="Onboard repository", title_justify="left", show_header=False, box=None)
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column(overflow="fold")
+    table.add_row("Repository", Text(rel, style="bold"))
+    table.add_row("Why this profile", reason)
+    table.add_row("Profile", Text(profile, style="bold"))
+    table.add_row("Reviews per hour", str(limit) + (" (existing profile)" if profile in config.profiles else " (new)"))
+    console.print(table)
+    if not args.yes and not Confirm.ask("Add this repository?", default=True, console=console):
+        console.print("[yellow]Cancelled. Nothing changed.[/]")
+        return EXIT_OK
+
+    onboard.add_mapping(config.config_file, profile, limit, rel)
+    config = parse_config(config.config_file)
+    console.print(f"[green]Onboarded.[/] {rel} → {profile}. A backup is at {config.config_file.name}.bak")
+    login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
+    if context:
+        login_args += ["--docker-context", context]
+    login_command = Text(review.format_command([*login_args, "login", "--", profile]), style="bold")
+
+    try:
+        signed_in, _ = _logged_in(context, state, profile)
+    except (docker.DockerError, OSError) as exc:
+        console.print(
+            Text(f"Could not check the sign-in ({exc}). Start Docker, then run:", style="yellow"),
+            login_command,
+            soft_wrap=True,
+        )
+        return EXIT_OK
+    if signed_in:
+        console.print(f"CodeRabbit is already signed in for [bold]{profile}[/]. You can review now.")
+        return EXIT_OK
+    if args.yes:
+        console.print("Next step:", login_command, soft_wrap=True)
+        return EXIT_OK
+    console.print(
+        f"CodeRabbit needs a sign-in for profile [bold]{profile}[/]. A browser window opens. "
+        "Sign in with the CodeRabbit account you want to use for this profile."
+    )
+    if Confirm.ask("Sign in to CodeRabbit now?", default=True, console=console):
+        return cmd_login(argparse.Namespace(profile=profile, login_args=[]), config, state, context)
+    console.print("Later, run:", login_command, soft_wrap=True)
+    return EXIT_OK
+
+
+def cmd_stop(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    request_id = args.request_id
+    info = state.running_info(request_id) if REQUEST_ID_RE.match(request_id) else None
+    if info is None:
+        console.print(f"[yellow]No review with id {request_id} is in progress.[/] See: fluffle status or fluffle dash")
+        return EXIT_FAIL
+    if info.get("status") == "waiting" and state.stop_queued(request_id):
+        # The waiting runner checks for this marker and cleans up itself, on every platform.
+        console.print("Cancel requested for the queued review. Its runner drops it at its next check.")
+        return EXIT_OK
+    if not review.stop_running(state, context, request_id):
+        console.print(f"[yellow]Docker has not confirmed the stop of {request_id} yet.[/] Try again in a moment.")
+        return EXIT_FAIL
+    console.print(f"Stop sent to review {request_id}. Check finished runs for its result.")
+    return EXIT_OK
+
+
+def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    request_id = args.request_id
+    if not REQUEST_ID_RE.match(request_id):
+        console.print("[red]That is not a review id.[/]")
+        return EXIT_USAGE
+    live = state.running_log(request_id)
+    if live.is_file():
+        sys.stdout.write(live.read_text(encoding="utf-8", errors="replace"))
+        return EXIT_OK
+    if state.running_info(request_id) is not None:
+        data = docker.container_logs(context, f"fluffle-{request_id}")
+        if data is not None:
+            sys.stdout.write(data.decode("utf-8", errors="replace"))
+            return EXIT_OK
+    row = next((r for r in state.read_runs() if r.get("request_id") == request_id), None)
+    report = state.report_file(row.get("output_path") if row else None)
+    if report is not None and report.is_file():
+        sys.stdout.write(report.read_text(encoding="utf-8", errors="replace"))
+        return EXIT_OK
+    console.print(f"[yellow]No output is stored for {request_id}.[/]")
+    return EXIT_FAIL
+
+
+def cmd_home(context: str | None) -> int:
+    """'fluffle' with no arguments: what it does and what to run next."""
+    console.print(Panel.fit("[bold]fluffle[/]  CodeRabbit reviews for your local repositories", border_style="cyan"))
+    rows = [
+        ("fluffle add <repo>", "onboard a repository (your GitHub account picks the profile)"),
+        ("fluffle review <repo>", "review it now"),
+        ("fluffle request --help", "review one saved change with several profiles"),
+        ("fluffle status", "profile sign-in status"),
+        ("fluffle upstream PROFILE -- help", "list commands from the installed CodeRabbit CLI"),
+        ("fluffle runs", "recent reviews"),
+        ("fluffle dash --serve --open", "live dashboard in your browser"),
+        ("fluffle stop <id>", "stop a review in progress"),
+        ("fluffle logs <id>", "a review's output or report"),
+        ("fluffle doctor", "check Docker, Python and the setup"),
+        ("fluffle completion --help", "enable shell tab completion"),
+        ("fluffle --help", "all commands and global options"),
+    ]
+    table = Table(show_header=False, box=None, padding=(0, 2))
+    table.add_column(style="bold cyan", no_wrap=True)
+    table.add_column()
+    for command, text in rows:
+        table.add_row(command, text)
+    console.print(table)
+    return EXIT_OK
+
+
+COMMAND_ALIASES = {"runs": "history", "dash": "dashboard", "check": "check-config"}
+
+COMMANDS = {
+    "add": cmd_add,
+    "stop": cmd_stop,
+    "logs": cmd_logs,
+    "request": cmd_request,
+    "login": cmd_login,
+    "status": cmd_status,
+    "list": cmd_list,
+    "usage": cmd_usage,
+    "upstream": cmd_upstream,
+    "history": cmd_history,
+    "review": cmd_review,
+    "dashboard": cmd_dashboard,
+    "check-config": cmd_check_config,
+    "batch": cmd_batch,
+}
+
+
+def parse_argv(argv: Sequence[str]) -> argparse.Namespace:
+    """Parse the command line. For 'review', anything after a '--' goes to CodeRabbit verbatim."""
+    argv = list(argv)
+    tail: list[str] = []
+    parser = build_parser()
+    autocomplete(parser)
+    args = parser.parse_args(argv)
+    if args.command == "review" and "--" in argv[argv.index("review") + 1 :]:
+        cut = argv.index("--", argv.index("review") + 1)
+        args, tail = parser.parse_args(argv[:cut]), argv[cut + 1 :]
+    if args.command is not None:
+        args.command = COMMAND_ALIASES.get(args.command, args.command)
+    if args.command == "review":
+        if {"-h", "--help"}.intersection(args.review_args):
+            parser.parse_args(["review", "--help"])
+        split_review_args(args)
+        args.review_args = [*args.review_args, *tail]
+    if args.command == "login":
+        head, relogin, upstream = _split_login(argv)
+        if {"-h", "--help"}.intersection(head):
+            parser.parse_args(["login", "--help"])
+        args = parser.parse_args(head)
+        args.relogin = args.relogin or relogin
+        args.login_args = [*args.login_args, *upstream]
+    return args
+
+
+_GLOBAL_VALUE_OPTIONS = {"--config", "--state-dir", "--docker-context"}
+
+
+def _split_login(argv: list[str]) -> tuple[list[str], bool, list[str]]:
+    """Split a 'login' command line into (argparse head, --relogin seen, upstream arguments).
+
+    A '--' before the profile is kept in the head for argparse, and the token after it is the profile verbatim
+    (so '--relogin' there is a profile name, not a flag). Profile names never start with '-', so the first '--'
+    after the profile is the wrapper separator and is dropped; every later '--' is kept. When other tokens sit
+    between the profile and that separator, they reach CodeRabbit before the upstream arguments, so the separator
+    is kept as well and the upstream arguments stay protected from option parsing.
+    """
+    start = (
+        next(i for i, tok in enumerate(argv) if tok == "login" and (i == 0 or argv[i - 1] not in _GLOBAL_VALUE_OPTIONS))
+        + 1
+    )
+    head, relogin, profile_seen, verbatim, extras = argv[:start], False, False, False, False
+    for i in range(start, len(argv)):
+        tok = argv[i]
+        if verbatim:
+            verbatim, profile_seen = False, True
+            head.append(tok)
+            continue
+        if tok == "--":
+            if profile_seen:
+                return head, relogin, argv[i:] if extras else argv[i + 1 :]
+            verbatim = True
+            head.append(tok)
+            continue
+        if tok == "--relogin":
+            relogin = True
+        else:
+            extras = extras or profile_seen
+            profile_seen = profile_seen or not tok.startswith("-")
+            head.append(tok)
+    return head, relogin, []
+
+
+def user_config_dir(platform: str = os.name, env: Mapping[str, str] = os.environ) -> Path:
+    """The shared per-user settings root: ~/.fluffle on macOS, Linux and Windows."""
+    return Path.home() / ".fluffle"
+
+
+def _config_path(args: argparse.Namespace) -> Path:
+    """--config, then $FLUFFLE_CONFIG, then ./profiles.conf if it exists, then the user config folder."""
+    if args.config:
+        return Path(args.config).expanduser()
+    if os.environ.get("FLUFFLE_CONFIG"):
+        return Path(os.environ["FLUFFLE_CONFIG"]).expanduser()
+    local = Path("profiles.conf")
+    if local.is_file():
+        return local
+    return user_config_dir() / "profiles.conf"
+
+
+def _first_run_repo(repo_arg: str) -> Path:
+    """The repository a first 'fluffle add' names. Checked before any settings file is written."""
+    repo = Path(repo_arg).expanduser()
+    repo = (repo if repo.is_absolute() else Path.cwd() / repo).resolve()
+    if not (repo / ".git").exists():
+        raise ConfigError(f"not a Git repository: {repo}. No settings were written.")
+    return repo
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        args = parse_argv(sys.argv[1:] if argv is None else argv)
+        if args.command == "completion":
+            # shellcode renders a template for the selected shell. It does not execute it.
+            script = shellcode(["fluffle"], shell=args.shell)  # nosec B604
+            print(script, end="")
+            return EXIT_OK
+        if args.command == "request" and args.request_action == "_execute":
+            if args.await_launch and sys.stdin.read(1) != "1":
+                raise ConfigError("The dashboard closed before handing off the review. Retry the attempt.")
+        context = _docker_context(args)
+        if args.command is None:
+            return cmd_home(context)
+        if args.command == "coderabbit-version":
+            settings = _config_path(args)
+            if settings.is_file():
+                context = context or parse_config(settings).docker_context
+            docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+            print(docker.coderabbit_version(context, docker.IMAGE_TAG))
+            return EXIT_OK
+        if args.command == "add" and not _config_path(args).is_file():
+            # First run: settings are written only after the repository is checked and the person agrees.
+            config_file = _config_path(args)
+            repo = _first_run_repo(args.repo)
+            if not args.yes and not Confirm.ask(
+                f"No settings yet. Create {config_file} with root {repo.parent} and add this repository?",
+                default=True,
+                console=console,
+            ):
+                console.print("[yellow]Cancelled. Nothing changed.[/]")
+                return EXIT_OK
+            onboard.create_config(config_file, repo.parent, private_parent=config_file.parent == user_config_dir())
+            console.print(f"Created {config_file.resolve()} with root {repo.parent}.")
+        if args.command == "setup":
+            return cmd_setup(args, context)
+        if args.command == "doctor":
+            try:
+                config, state = _load(args)
+                context = context or config.docker_context
+            except ConfigError as exc:
+                print(f"[FAIL] {exc}")
+                config, state = None, None
+            return cmd_doctor(args, config, state, context)
+        try:
+            config, state = _load(args)
+            if args.started_without_context and config.docker_context is not None:
+                raise ConfigError("the Docker context changed in profiles.conf; restart the dashboard to apply it")
+        except ConfigError as exc:
+            # Dashboard workers receive the state directory explicitly and can record a
+            # settings error even if the dashboard closed after spawning the worker.
+            if args.command == "request" and args.request_action == "_execute" and args.state_dir is not None:
+                state = State(args.state_dir)
+                store = RequestStore(state)
+                with state.transition():
+                    for run in store.runs(args.request_id):
+                        if run["id"] in args.run_ids and run["status"] == "pending":
+                            store.update_run(args.request_id, run["id"], status="failure", reason=str(exc))
+            raise
+        context = context or config.docker_context
+        return COMMANDS[args.command](args, config, state, context)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    except (docker.DockerError, TimeoutError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_FAIL
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

@@ -1,0 +1,51 @@
+# Local configuration and state (never commit)
+profiles.conf
+profiles.conf.lock
+.fluffle/
+.secrets/
+.data/
+.env
+.env.*
+.pii-denylist
+*.local.toml
+
+# Credentials and keys
+*.pem
+*.key
+*.p12
+*.pfx
+*.kdbx
+id_rsa*
+id_ed25519*
+
+# Review output and logs
+*.log
+*.txt.bak
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.coverage
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.bak
+*.orig
+
+# coverage data
+.coverage
+htmlcov/

@@ -1,0 +1,471 @@
+"""Host-side state: per-profile credential homes, review output, the hourly ledger and the run index.
+
+Layout under the state directory (default: ``~/.fluffle/state``):
+
+    secrets/<profile>/home/   CodeRabbit login for one profile (never printed or logged)
+    data/<profile>/.ledger    epoch-seconds stamp and reservation ID per review, written by the container
+    data/<profile>/<id>.txt   plain-text output of one review
+    data/runs.csv             run index: one row per container run
+    data/evidence/<id>.json   structured review evidence for new runs
+"""
+
+from __future__ import annotations
+
+import csv
+import errno
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+WINDOW_SECONDS = 3600
+RUNS_HEADER = [
+    "request_id",
+    "started_at_utc",
+    "finished_at_utc",
+    "profile",
+    "repository",
+    "branch",
+    "output_path",
+    "exit_code",
+    "result",
+]
+RUNNING_STALE_SECONDS = 6 * 3600
+DASHBOARD_REQUEST_ID_ENV = "FLUFFLE_DASHBOARD_REQUEST_ID"
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+def utc_iso(epoch: float | None = None) -> str:
+    moment = datetime.fromtimestamp(time.time() if epoch is None else epoch, UTC)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_utc_iso(value: str | None) -> datetime | None:
+    try:
+        return datetime.strptime(value or "", "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except ValueError:
+        return None
+
+
+def make_request_id() -> str:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return f"{stamp}-{os.getpid()}-{secrets.token_hex(16)}"
+
+
+def _windows_pid_alive(pid: int) -> bool:  # pragma: no cover - Win32 process handles are Windows only
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return ctypes.get_last_error() != 87  # ERROR_INVALID_PARAMETER (PID absent)
+    try:
+        return kernel.WaitForSingleObject(handle, 0) != 0  # WAIT_OBJECT_0 (process exited)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _windows_process_started(pid: int) -> str | None:  # pragma: no cover - Win32 process handles are Windows only
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    times = [wintypes.FILETIME() for _ in range(4)]
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        if not kernel.GetProcessTimes(handle, *(ctypes.byref(item) for item in times)):
+            return None
+        created = times[0]
+        return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _linux_stat_fields(pid: int, proc: Path) -> list[str] | None:
+    try:
+        stat = (proc / str(pid) / "stat").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+    # The command name may contain spaces and parentheses, so fields start after the last ')'.
+    fields = stat.rpartition(")")[2].split()
+    return fields or None
+
+
+def _linux_process_started(pid: int, proc: Path) -> str | None:
+    """Boot ID plus start ticks since boot: unlike wall-clock start times, a clock change cannot alter it."""
+    try:
+        boot = (proc / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    except OSError:
+        return None
+    fields = _linux_stat_fields(pid, proc)
+    if fields is None or fields[0] in {"Z", "X", "x"}:
+        return None
+    return f"{boot}:{fields[19]}" if len(fields) > 19 else None
+
+
+def process_started(pid: int, proc: Path = Path("/proc")) -> str | None:
+    """A marker of when this process started, so a reused PID is not mistaken for it. None when unknown."""
+    if os.name == "nt":  # pragma: no cover - Win32 process handles are Windows only
+        return _windows_process_started(pid)
+    if (proc / "self" / "stat").exists():
+        return _linux_process_started(pid, proc)
+    try:
+        proc = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    started = proc.stdout.strip()
+    return started if proc.returncode == 0 and started else None
+
+
+def pid_alive(pid: int, proc: Path = Path("/proc")) -> bool:
+    """True when a process with this ID exists or its liveness cannot be determined."""
+    if os.name == "nt":  # pragma: no cover - Win32 process handles are Windows only
+        return _windows_pid_alive(pid)
+    if os.name != "posix":
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if (proc / "self" / "stat").exists():
+        fields = _linux_stat_fields(pid, proc)
+        if fields and fields[0] in {"Z", "X", "x"}:
+            return False
+    return True
+
+
+def restrict(path: Path, mode: int) -> None:
+    """Apply owner-only permissions. Windows has no POSIX mode bits, so this is a no-op there."""
+    if os.name == "posix" and path.exists():  # pragma: no cover - Windows branch, exercised by the Windows CI job
+        os.chmod(path, mode)
+
+
+def _lock_file_descriptor(fd: int) -> None:
+    if os.name == "nt":  # pragma: no cover - Windows locks use a byte range
+        import msvcrt
+
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@contextmanager
+def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
+    """Hold an exclusive OS lock on a stable file until its descriptor closes."""
+    deadline = time.monotonic() + timeout
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        while True:
+            try:
+                _lock_file_descriptor(fd)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"timed out waiting for lock {path.name}") from None
+                time.sleep(0.1)
+        yield
+    finally:
+        os.close(fd)
+
+
+# How long a finished review's live log is kept for the dashboard: seven days.
+RETAINED_LOG_SECONDS = 7 * 24 * 60 * 60
+
+
+def _remove_quietly(path: Path) -> None:
+    """Delete a file that is no longer needed. A failure is reported and never stops the caller."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"warning: could not remove {path.name}: {exc}", file=sys.stderr)
+
+
+class State:
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.data_dir = self.root / "data"
+        self.secrets_dir = self.root / "secrets"
+        self.runs_csv = self.data_dir / "runs.csv"
+
+    def auth_home(self, profile: str) -> Path:
+        return self.secrets_dir / profile / "home"
+
+    def review_dir(self, profile: str) -> Path:
+        return self.data_dir / profile
+
+    def provider_limit_path(self, profile: str) -> Path:
+        return self.review_dir(profile) / ".coderabbit-limit.json"
+
+    def record_provider_limit(self, profile: str, reset_at: float | None, included: int | None) -> None:
+        """Remember CodeRabbit's own plan limit and when it resets, as CodeRabbit last reported them."""
+        path = self.provider_limit_path(profile)
+        tmp = path.with_suffix(".tmp")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump({"reset_at": reset_at, "included": included, "seen_at": time.time()}, stream)
+            os.replace(tmp, path)
+        except OSError as exc:
+            _remove_quietly(tmp)
+            print(f"warning: could not save CodeRabbit's limit for {profile}: {exc}", file=sys.stderr)
+
+    def provider_limit(self, profile: str) -> dict | None:
+        try:
+            value = json.loads(self.provider_limit_path(profile).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    def ensure_profile(self, profile: str) -> None:
+        """Create the profile's directories with owner-only permissions."""
+        for directory in (self.root, self.secrets_dir, self.data_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+        for directory in (
+            self.secrets_dir / profile,
+            self.auth_home(profile),
+            self.review_dir(profile),
+        ):
+            directory.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":  # pragma: no cover - Windows branch, exercised by the Windows CI job
+            for directory in (
+                self.root,
+                self.secrets_dir,
+                self.secrets_dir / profile,
+                self.auth_home(profile),
+                self.data_dir,
+                self.review_dir(profile),
+            ):
+                restrict(directory, 0o700)
+
+    def ledger_stamps(self, profile: str) -> list[int]:
+        try:
+            text = (self.review_dir(profile) / ".ledger").read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        stamps = []
+        for line in text.splitlines():
+            fields = line.split()
+            if fields:
+                try:
+                    stamps.append(int(fields[0]))
+                except ValueError:
+                    continue
+        return sorted(stamps)
+
+    def window_stamps(self, profile: str, now: float | None = None) -> list[int]:
+        now = time.time() if now is None else now
+        cutoff = now - WINDOW_SECONDS
+        return [stamp for stamp in self.ledger_stamps(profile) if stamp > cutoff]
+
+    def next_slot(self, profile: str, limit: int, now: float | None = None) -> int | None:
+        """Epoch second when the next review slot opens, or None if a slot is free now."""
+        window = self.window_stamps(profile, now)
+        if len(window) < limit:
+            return None
+        # Drop the (len - limit)-th oldest stamp to get back under the limit.
+        return window[len(window) - limit] + WINDOW_SECONDS
+
+    def read_runs(self) -> list[dict[str, str]]:
+        if not self.runs_csv.exists():
+            return []
+        with self.runs_csv.open("r", encoding="utf-8", newline="") as fh:
+            return list(csv.DictReader(fh))
+
+    def append_run(self, row: dict[str, str]) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with file_lock(self.data_dir / ".runs.lock"):
+            with self.runs_csv.open("a", encoding="utf-8", newline="") as fh:
+                writer = csv.DictWriter(fh, fieldnames=RUNS_HEADER)
+                if fh.tell() == 0:
+                    writer.writeheader()
+                writer.writerow({key: row.get(key, "") for key in RUNS_HEADER})
+            restrict(self.runs_csv, 0o600)
+
+    def write_evidence(self, request_id: str, evidence: dict) -> None:
+        path = self.data_dir / "evidence" / f"{request_id}.json"
+        tmp = path.with_suffix(".tmp")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(evidence, stream)
+            os.replace(tmp, path)
+        except OSError as exc:
+            _remove_quietly(tmp)
+            print(f"warning: could not save review evidence for {request_id}: {exc}", file=sys.stderr)
+
+    def read_evidence(self, request_id: str) -> dict | None:
+        if not REQUEST_ID_RE.fullmatch(request_id):
+            return None
+        path = self.data_dir / "evidence" / f"{request_id}.json"
+        try:
+            evidence = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return evidence if isinstance(evidence, dict) else None
+
+    # Live state: one small JSON file per review in progress, written by the host runner.
+    # Entries whose process has exited are removed on read, so a crash never shows as "running".
+    def running_dir(self) -> Path:
+        return self.root / "running"
+
+    def mark_running(self, request_id: str, info: dict) -> None:
+        directory = self.running_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"{request_id}.json"
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps({**info, "request_id": request_id}), encoding="utf-8")
+        restrict(tmp, 0o600)
+        os.replace(tmp, target)
+
+    def running_log(self, request_id: str) -> Path:
+        return self.running_dir() / f"{request_id}.log"
+
+    def running_info(self, request_id: str) -> dict | None:
+        """The live entry for one review, or None if it is not in progress."""
+        try:
+            info = json.loads((self.running_dir() / f"{request_id}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return info if isinstance(info, dict) else None
+
+    def logs_dir(self) -> Path:
+        """Output of finished reviews, kept for a while so the dashboard can read the last bytes."""
+        return self.root / "logs"
+
+    def retained_log(self, request_id: str) -> Path:
+        return self.logs_dir() / f"{request_id}.log"
+
+    def cancel_marker(self, request_id: str) -> Path:
+        return self.running_dir() / f"{request_id}.cancel"
+
+    @contextmanager
+    def transition(self) -> Iterator[None]:
+        """Serialise a queued review's start with a Stop request, so one of them always wins.
+
+        The runner holds this while it checks for a cancel and marks the review running. A Stop
+        takes it too, through stop_queued, so a cancel is either seen before the start or refused
+        because the review has already started.
+        """
+        with file_lock(self.running_dir() / ".transition.lock"):
+            yield
+
+    def stop_queued(self, request_id: str) -> bool:
+        """Cancel a review only while it is still queued. False once it has started (or ended)."""
+        with self.transition():
+            info = self.running_info(request_id)
+            if info is None or info.get("status") != "waiting":
+                return False
+            self.request_cancel(request_id)
+            return True
+
+    def request_cancel(self, request_id: str) -> None:
+        """Ask a queued review to stop. The waiting runner checks for this and cleans up itself.
+
+        A file is used instead of a signal: on Windows a signal ends the process without its cleanup.
+        """
+        self.running_dir().mkdir(parents=True, exist_ok=True)
+        self.cancel_marker(request_id).touch()
+
+    def cancel_requested(self, request_id: str) -> bool:
+        return self.cancel_marker(request_id).exists()
+
+    def clear_running(self, request_id: str) -> None:
+        """Remove a review's live entry. Its log is kept under logs/ and pruned after RETAINED_LOG_SECONDS.
+
+        Keeping the log is for the dashboard only, so a failure there is reported and never raised:
+        the caller still has to record the review's history row.
+        """
+        _remove_quietly(self.running_dir() / f"{request_id}.json")
+        _remove_quietly(self.cancel_marker(request_id))
+        try:
+            if self.running_log(request_id).is_file():
+                self._keep_log(request_id)
+        except OSError as exc:
+            print(f"warning: could not keep the output of {request_id}: {exc}", file=sys.stderr)
+
+    def _keep_log(self, request_id: str) -> None:
+        self.logs_dir().mkdir(parents=True, exist_ok=True)
+        self.running_log(request_id).replace(self.retained_log(request_id))
+        cutoff = time.time() - RETAINED_LOG_SECONDS
+        for path in self.logs_dir().glob("*.log"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
+            except FileNotFoundError:
+                continue  # another review finishing at the same moment pruned it first
+
+    def list_running(self, now: float | None = None, *, prune_dead: bool = True) -> list[dict]:
+        now = time.time() if now is None else now
+        found: list[dict] = []
+        if not self.running_dir().is_dir():
+            return found
+        for path in self.running_dir().glob("*.json"):
+            try:
+                info = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            pid = info.get("pid")
+            if isinstance(pid, int) and not pid_alive(pid):
+                if prune_dead:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+                continue
+            started = parse_utc_iso(info.get("started_at_utc"))
+            if started is None:
+                continue
+            last_seen = parse_utc_iso(info.get("heartbeat_at_utc")) or started
+            if now - last_seen.timestamp() > RUNNING_STALE_SECONDS:
+                continue
+            info["started_epoch"] = started.timestamp()
+            found.append(info)
+        return sorted(found, key=lambda item: item["started_epoch"])
+
+    def report_file(self, relative: str | None) -> Path | None:
+        """Resolve a report path recorded in runs.csv, refusing anything outside data/."""
+        if not relative:
+            return None
+        candidate = (self.root / relative).resolve()
+        try:
+            candidate.relative_to(self.data_dir.resolve())
+        except ValueError:
+            return None
+        return candidate if candidate.is_file() else None

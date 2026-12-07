@@ -1,0 +1,1476 @@
+"""Every command through main(), with Docker, GitHub and the network replaced by fakes."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from concurrent.futures import Future
+from pathlib import Path
+from threading import Event
+from unittest import mock
+
+from fluffle import cli, dashboard, docker, onboard, review
+from fluffle.config import ConfigError
+from fluffle.state import State, utc_iso
+from tests.support import Workspace
+
+NO_DOCKER = {
+    "build_image": mock.patch.object(docker, "build_image", return_value=None),
+    "check_daemon": mock.patch.object(docker, "check_daemon", return_value=(True, "29.0")),
+}
+
+
+class Captured:
+    def __init__(self) -> None:
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    @property
+    def text(self) -> str:
+        return self.out.getvalue()
+
+    @property
+    def errtext(self) -> str:
+        return self.err.getvalue()
+
+
+def run(argv: list[str]) -> tuple[int, Captured]:
+    cap = Captured()
+    with contextlib.redirect_stdout(cap.out), contextlib.redirect_stderr(cap.err):
+        rc = cli.main(argv)
+    return rc, cap
+
+
+class RequestParsingTests(unittest.TestCase):
+    def test_grouped_request_start_flags_parse(self) -> None:
+        args = cli.parse_argv(
+            [
+                "request",
+                "start",
+                "projects/app",
+                "--base",
+                "main",
+                "--profile",
+                "team-a",
+                "--profile",
+                "team-b",
+                "--uncommitted",
+                "--include-untracked",
+                "--wait",
+            ]
+        )
+        self.assertEqual(args.request_action, "start")
+        self.assertEqual(args.profile, ["team-a", "team-b"])
+        self.assertTrue(args.include_untracked)
+        self.assertTrue(args.wait)
+
+    def test_grouped_request_action_arguments_parse(self) -> None:
+        self.assertEqual(cli.parse_argv(["request", "show", "req-1"]).request_id, "req-1")
+        self.assertEqual(cli.parse_argv(["request", "add", "req-1", "--profile", "team-a"]).profile, "team-a")
+        retry = cli.parse_argv(["request", "retry", "req-1", "run-1"])
+        self.assertEqual((retry.request_id, retry.run_id), ("req-1", "run-1"))
+        stop = cli.parse_argv(["request", "stop", "req-1"])
+        self.assertIsNone(stop.run_id)
+        self.assertEqual(cli.parse_argv(["request", "list"]).request_action, "list")
+
+
+class RequestCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.object(cli.docker, "active_context", side_effect=lambda context: context or "active-ctx")
+        self.active_context = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_detached_worker_requires_launch_permit_when_requested(self) -> None:
+        ws = Workspace(self)
+        argv = ws.argv("request", "_execute", "req-saved", "run-attempt", "--await-launch")
+        with mock.patch.object(cli.sys.stdin, "read", return_value=""):
+            rc, output = run(argv)
+            self.assertEqual(rc, 2)
+            self.assertIn("closed before handing off", output.errtext)
+        with (
+            mock.patch.object(cli.sys.stdin, "read", return_value="1"),
+            mock.patch.object(cli.grouped, "GroupedReviews") as factory,
+        ):
+            factory.return_value.store.runs.return_value = [{"id": "run-attempt"}]
+            factory.return_value.execute.return_value = 0
+            self.assertEqual(run(argv)[0], 0)
+
+    def test_detached_worker_persists_a_configuration_error(self) -> None:
+        ws = Workspace(self)
+        ws.conf.unlink()
+        with mock.patch.object(cli, "RequestStore") as store:
+            store.return_value.runs.return_value = [
+                {"id": "run-pending", "status": "pending"},
+                {"id": "run-complete", "status": "complete"},
+                {"id": "run-unrelated", "status": "pending"},
+            ]
+            argv = ws.argv("request", "_execute", "req-saved", "run-pending", "run-complete")
+            self.assertEqual(run(argv)[0], 2)
+            store.return_value.update_run.assert_called_once()
+            self.assertEqual(store.return_value.update_run.call_args.args, ("req-saved", "run-pending"))
+            self.assertEqual(store.return_value.update_run.call_args.kwargs["status"], "failure")
+            self.assertIn("no settings yet", store.return_value.update_run.call_args.kwargs["reason"])
+
+    def test_detached_worker_without_state_directory_prints_configuration_error(self) -> None:
+        ws = Workspace(self)
+        ws.conf.unlink()
+        argv = ["--config", str(ws.conf), "request", "_execute", "req-saved", "run-pending"]
+        with mock.patch.object(cli, "RequestStore") as store:
+            self.assertEqual(run(argv)[0], 2)
+            self.assertEqual(run(ws.argv("request", "show", "req-saved"))[0], 2)
+            store.assert_not_called()
+
+    def test_request_refuses_an_unidentified_docker_daemon(self) -> None:
+        ws = Workspace(self)
+        self.active_context.side_effect = lambda context: None
+        with (
+            mock.patch.dict(cli.os.environ) as env,
+            mock.patch.object(cli.grouped, "GroupedReviews") as factory,
+        ):
+            env.pop("DOCKER_HOST", None)
+            self.assertEqual(
+                run(ws.argv("request", "start", "projects/app", "--base", "HEAD", "--profile", "team-a"))[0],
+                2,
+            )
+        factory.assert_not_called()
+
+    def test_request_list_and_show_do_not_resolve_docker(self) -> None:
+        ws = Workspace(self)
+        request = {"id": "req-saved"}
+        with (
+            mock.patch.object(cli.docker, "active_context", side_effect=AssertionError("Docker must not be probed")),
+            mock.patch.object(cli.grouped, "GroupedReviews") as factory,
+        ):
+            factory.return_value.store.list.return_value = [request]
+            factory.return_value.store.read.return_value = request
+            factory.return_value.store.runs.return_value = []
+            self.assertEqual(run(ws.argv("request", "list"))[0], 0)
+            self.assertEqual(run(ws.argv("request", "show", "req-saved"))[0], 0)
+
+    def test_request_actions_use_shared_coordinator(self) -> None:
+        ws = Workspace(self)
+        request = {"id": "req-saved"}
+        attempts = [{"id": "run-attempt"}]
+        with mock.patch.object(cli.grouped, "GroupedReviews") as factory:
+            manager = factory.return_value
+            manager.create.return_value = (request, attempts)
+            manager.store.list.return_value = [request]
+            manager.store.read.return_value = request
+            manager.store.runs.return_value = attempts
+            manager.add.return_value = attempts
+            manager.retry.return_value = attempts
+            manager.execute.return_value = 0
+            manager.stop.return_value = {"run-attempt": True}
+            for args in (
+                ["start", "projects/app", "--base", "HEAD", "--profile", "team-a", "--wait"],
+                ["list"],
+                ["_execute", "req-saved", "run-attempt"],
+                ["show", "req-saved"],
+                ["add", "req-saved", "--profile", "team-a", "--wait"],
+                ["retry", "req-saved", "run-attempt", "--wait"],
+                ["stop", "req-saved", "run-attempt"],
+            ):
+                with self.subTest(args=args):
+                    rc, _ = run(ws.argv("request", *args))
+                    self.assertEqual(rc, 0)
+            self.assertEqual(factory.call_args.args[2], "active-ctx")
+            manager.create.assert_called_once_with(
+                str((ws.root / "projects/app").resolve()), ["team-a"], base="HEAD", local=False, include_untracked=False
+            )
+            with mock.patch.object(cli.Path, "cwd", return_value=ws.root / "projects/app"):
+                self.assertEqual(run(ws.argv("request", "start", ".", "--base", "HEAD", "--profile", "team-a"))[0], 0)
+            self.assertEqual(manager.create.call_args.args[0], str((ws.root / "projects/app").resolve()))
+            self.assertEqual(manager.execute.call_count, 5)
+            self.assertEqual(run(ws.argv("request", "_execute", "req-saved", "wrong-run"))[0], 2)
+            self.assertEqual(manager.execute.call_args_list.count(mock.call("req-saved", attempts, wait=True)), 3)
+            manager.stop.assert_called_once_with("req-saved", "run-attempt")
+
+
+class ParsingTests(unittest.TestCase):
+    def test_no_arguments_shows_the_front_page(self) -> None:
+        with mock.patch.object(cli, "console"):
+            self.assertEqual(cli.cmd_home(None), 0)
+
+    def test_short_names_are_aliases(self) -> None:
+        self.assertEqual(cli.parse_argv(["runs"]).command, "history")
+        self.assertEqual(cli.parse_argv(["dash"]).command, "dashboard")
+        self.assertEqual(cli.parse_argv(["check"]).command, "check-config")
+
+    def test_help_lists_completion_and_usage_examples(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exc:
+            cli.main(["--help"])
+        self.assertEqual(exc.exception.code, 0)
+        self.assertIn("completion", output.getvalue())
+        self.assertIn("fluffle dash --serve --open", output.getvalue())
+
+    def test_coderabbit_version_uses_the_runner_and_configured_context(self) -> None:
+        ws = Workspace(self)
+        config_file = ws.config().config_file
+        config_file.write_text(
+            config_file.read_text(encoding="utf-8") + "\ncontext example-context\n", encoding="utf-8"
+        )
+        args = ["--config", str(config_file), "coderabbit-version"]
+        with (
+            mock.patch.object(docker, "build_image") as build,
+            mock.patch.object(docker, "coderabbit_version", return_value="0.9.7") as version,
+        ):
+            rc, output = run(args)
+        self.assertEqual(rc, 0)
+        self.assertEqual(output.text.strip(), "0.9.7")
+        build.assert_called_once_with("example-context", docker.IMAGE_TAG, cli._source_dir())
+        version.assert_called_once_with("example-context", docker.IMAGE_TAG)
+
+    def test_coderabbit_version_can_use_an_explicit_context_without_settings(self) -> None:
+        ws = Workspace(self)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "coderabbit_version", return_value="0.9.7") as version,
+        ):
+            rc, _ = run(
+                ["--config", str(ws.base / "missing.conf"), "--docker-context", "example-context", "coderabbit-version"]
+            )
+        self.assertEqual(rc, 0)
+        version.assert_called_once_with("example-context", docker.IMAGE_TAG)
+
+    def test_usage_forwards_both_output_modes_without_a_review_mount(self) -> None:
+        ws = Workspace(self)
+        home = ws.state.auth_home("team-a")
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run_container,
+        ):
+            for flags in ([], ["--agent"]):
+                self.assertEqual(run(ws.argv("usage", "team-a", *flags))[0], 0)
+                (command,) = run_container.call_args.args
+                self.assertEqual(command[-(1 + len(flags)) :], ["usage", *flags])
+                self.assertIn(f"type=bind,source={home},target=/auth-home,readonly", command)
+                self.assertFalse(any("/reviews" in part for part in command))
+
+    def test_upstream_passes_arguments_and_exit_status_without_wrapper_output(self) -> None:
+        ws = Workspace(self)
+        upstream = ["code", "show", "task-example", "--", "review", "--help", "argument with spaces"]
+        with (
+            mock.patch.object(docker, "build_image") as build,
+            mock.patch.object(docker, "run_container", return_value=31) as launch,
+        ):
+            rc, output = run(ws.argv("upstream", "--repo", "projects/app", "team-a", "--", *upstream))
+        self.assertEqual(rc, 31)
+        self.assertEqual((output.text, output.errtext), ("", ""))
+        build.assert_called_once()
+        (command,) = launch.call_args.args
+        self.assertEqual(command[-len(upstream) - 1 :], ["upstream", *upstream])
+        self.assertIn(f"type=bind,source={ws.root / 'projects/app'},target=/repo,readonly", command)
+        self.assertIn(f"type=bind,source={ws.state.auth_home('team-a')},target=/auth-home,readonly", command)
+
+    def test_upstream_explicit_writes_and_auth_changes(self) -> None:
+        ws = Workspace(self)
+        for options, upstream in [
+            (["--repo", "projects/app", "--write-repo", "--persist-home"], ["config", "--agent"]),
+            ([], ["auth", "login"]),
+            ([], ["auth", "logout"]),
+            ([], ["auth", "org"]),
+        ]:
+            with (
+                self.subTest(upstream=upstream),
+                mock.patch.object(docker, "build_image"),
+                mock.patch.object(docker, "run_container", return_value=0) as launch,
+            ):
+                self.assertEqual(run(ws.argv("upstream", *options, "team-a", "--", *upstream))[0], 0)
+                (command,) = launch.call_args.args
+                self.assertIn("FLUFFLE_UPSTREAM_WRITABLE_HOME=1", command)
+                self.assertIn(f"type=bind,source={ws.state.auth_home('team-a')},target=/auth-home", command)
+                if options:
+                    self.assertIn(f"type=bind,source={ws.root / 'projects/app'},target=/repo", command)
+
+    def test_upstream_rejects_implicit_reviews_bad_flags_and_image_updates(self) -> None:
+        ws = Workspace(self)
+        cases = [
+            (["team-a"], "Pass a CodeRabbit command"),
+            (["team-a", "--", "review", "--agent"], "Use fluffle review"),
+            (["team-a", "--", "--agent"], "explicit CodeRabbit command"),
+            (["team-a", "--", "--help", "review"], "explicit CodeRabbit command"),
+            (["team-a", "--", "unknown-command"], "explicit CodeRabbit command"),
+            (["team-a", "--", "update"], "version pin"),
+            (["--write-repo", "team-a", "--", "config"], "--write-repo requires"),
+        ]
+        with mock.patch.object(docker, "build_image") as build:
+            for tail, warning in cases:
+                with self.subTest(tail=tail):
+                    rc, output = run(ws.argv("upstream", *tail))
+                    self.assertEqual(rc, cli.EXIT_USAGE)
+                    self.assertIn(warning, output.errtext)
+            build.assert_not_called()
+
+    def test_upstream_accepts_top_level_help_and_version_flags(self) -> None:
+        ws = Workspace(self)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as launch,
+        ):
+            for flag in ("--help", "--version"):
+                self.assertEqual(run(ws.argv("upstream", "team-a", "--", flag))[0], 0)
+                self.assertEqual(launch.call_args.args[0][-2:], ["upstream", flag])
+
+    def test_help_after_a_positional_does_not_load_profile_settings(self) -> None:
+        for argv in (["review", "repo", "--help"], ["login", "team-a", "-h"]):
+            with self.subTest(argv=argv), mock.patch.object(cli, "_load") as load:
+                with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exc:
+                    cli.main(argv)
+                self.assertEqual(exc.exception.code, 0)
+                self.assertIn(f"usage: fluffle {argv[0]}", output.getvalue())
+                load.assert_not_called()
+
+    def test_login_separator_preserves_help_for_coderabbit(self) -> None:
+        args = cli.parse_argv(["login", "team-a", "--", "--help"])
+        self.assertEqual(args.login_args[-1:], ["--help"])
+
+    def test_login_relogin_option_is_local_before_or_after_the_profile(self) -> None:
+        for argv in (
+            ["login", "--relogin", "team-a"],
+            ["login", "team-a", "--relogin"],
+            ["login", "team-a", "--relogin", "--", "--flag"],
+            ["--config", "login", "login", "team-a", "--relogin"],
+        ):
+            with self.subTest(argv=argv):
+                args = cli.parse_argv(argv)
+                self.assertTrue(args.relogin)
+                self.assertEqual(args.profile, "team-a")
+                if "--" in argv:
+                    self.assertEqual(args.login_args, ["--flag"])
+
+        for argv, forwarded in (
+            (["login", "team-a", "--relogin", "--", "--relogin"], ["--relogin"]),
+            (["login", "team-a", "--relogin", "--", "--", "x"], ["--", "x"]),
+        ):
+            with self.subTest(argv=argv):
+                args = cli.parse_argv(argv)
+                self.assertTrue(args.relogin)
+                self.assertEqual(args.login_args, forwarded)
+
+    def test_login_removes_every_local_relogin_before_the_separator(self) -> None:
+        args = cli.parse_argv(["login", "--relogin", "team-a", "--relogin", "--", "--flag"])
+        self.assertTrue(args.relogin)
+        self.assertEqual(args.profile, "team-a")
+        self.assertEqual(args.login_args, ["--flag"])
+
+    def test_login_forwards_relogin_after_the_separator(self) -> None:
+        args = cli.parse_argv(["login", "team-a", "--relogin", "--", "--relogin"])
+        self.assertTrue(args.relogin)
+        self.assertEqual(args.login_args, ["--relogin"])
+
+    def test_login_accepts_a_separator_before_a_normal_profile(self) -> None:
+        args = cli.parse_argv(["login", "--", "team-a", "--", "--help"])
+        self.assertEqual(args.profile, "team-a")
+        self.assertEqual(args.login_args, ["--help"])
+
+    def test_login_keeps_a_literal_separator_after_the_profile(self) -> None:
+        args = cli.parse_argv(["login", "team-a", "--", "--", "x"])
+        self.assertEqual(args.profile, "team-a")
+        self.assertEqual(args.login_args, ["--", "x"])
+
+    def test_login_separator_rules_for_forwarded_arguments(self) -> None:
+        cases = (
+            (["login", "team-a", "--", "--flag"], False, ["--flag"]),
+            (["login", "team-a", "--", "--", "x"], False, ["--", "x"]),
+            (["login", "team-a", "--", "x"], False, ["x"]),
+            (["login", "--relogin", "team-a", "--relogin", "--", "--flag"], True, ["--flag"]),
+            (["login", "--", "team-a", "--", "x"], False, ["x"]),
+        )
+        for argv, relogin, forwarded in cases:
+            with self.subTest(argv=argv):
+                args = cli.parse_argv(argv)
+                self.assertEqual(args.relogin, relogin)
+                self.assertEqual(args.login_args, forwarded)
+
+    def test_login_keeps_the_separator_when_tokens_precede_the_forwarded_arguments(self) -> None:
+        args = cli.parse_argv(["login", "team-a", "--flag", "--", "-value"])
+        self.assertEqual(args.profile, "team-a")
+        self.assertEqual(args.login_args, ["--flag", "--", "-value"])
+        args = cli.parse_argv(["login", "team-a", "--flag", "--", "--", "x"])
+        self.assertEqual(args.login_args, ["--flag", "--", "--", "x"])
+
+    def test_login_separator_makes_relogin_a_profile_name_not_a_flag(self) -> None:
+        args = cli.parse_argv(["login", "--", "--relogin", "team-a"])
+        self.assertFalse(args.relogin)
+        self.assertEqual(args.profile, "--relogin")
+        self.assertEqual(args.login_args, ["team-a"])
+
+    def test_long_options_must_be_spelled_in_full(self) -> None:
+        for argv in (["--conf", "x", "login", "team-a"], ["login", "--relog", "team-a"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as exc:
+                    cli.parse_argv(argv)
+                self.assertEqual(exc.exception.code, 2)
+
+    def test_full_config_name_takes_login_as_its_value(self) -> None:
+        args = cli.parse_argv(["--config", "login", "login", "--", "team-a"])
+        self.assertEqual(args.command, "login")
+        self.assertEqual(args.config, Path("login"))
+        self.assertEqual(args.profile, "team-a")
+
+    def test_completion_scripts_do_not_load_configuration(self) -> None:
+        signatures = {
+            "bash": "complete ",
+            "zsh": "#compdef fluffle",
+            "fish": "complete --command fluffle",
+            "powershell": "Register-ArgumentCompleter",
+        }
+        with mock.patch.object(cli, "_load") as load:
+            for shell, signature in signatures.items():
+                with self.subTest(shell=shell):
+                    rc, output = run(["completion", shell])
+                    self.assertEqual(rc, 0)
+                    self.assertIn(signature, output.text)
+            load.assert_not_called()
+
+    def test_invalid_review_option_reports_a_usage_error(self) -> None:
+        rc, output = run(["review", "repo", "--max-files", "invalid"])
+        self.assertEqual(rc, cli.EXIT_USAGE)
+        self.assertIn("--max-files needs a whole number", output.errtext)
+
+    def test_review_options_after_the_repo_go_to_coderabbit(self) -> None:
+        args = cli.parse_argv(["review", "repo", "--dry-run", "--base", "main"])
+        self.assertTrue(args.dry_run)
+        self.assertIn("--base", args.review_args)
+
+    def test_review_separator_preserves_help_for_coderabbit(self) -> None:
+        args = cli.parse_argv(["review", "repo", "--", "--help"])
+        self.assertEqual(args.review_args, ["--help"])
+
+    def test_review_tail_after_double_dash_is_passed_verbatim(self) -> None:
+        args = cli.parse_argv(["review", "repo", "--", "--dry-run", "--weird"])
+        self.assertFalse(args.dry_run)
+        self.assertEqual(args.review_args[-2:], ["--dry-run", "--weird"])
+
+    def test_timezone_names_are_checked(self) -> None:
+        self.assertEqual(cli._resolve_tz("UTC").utcoffset(None).total_seconds(), 0)
+        self.assertIsNotNone(cli._resolve_tz(None))
+        with self.assertRaises(ConfigError):
+            cli._resolve_tz("Not/AZone")
+
+    def test_split_review_args_moves_runner_flags_out(self) -> None:
+        import argparse
+
+        ns = argparse.Namespace(
+            review_args=["--dry-run", "--wait", "--profile", "x", "--max-files", "9", "--base", "main"],
+            profile=None,
+            wait=False,
+            dry_run=False,
+            preflight=False,
+            max_files=150,
+        )
+        cli.split_review_args(ns)
+        self.assertTrue(ns.dry_run)
+        self.assertTrue(ns.wait)
+        self.assertEqual(ns.profile, "x")
+        self.assertEqual(ns.max_files, 9)
+        self.assertEqual(ns.review_args, ["--base", "main"])
+
+
+class SettingsLookupTests(unittest.TestCase):
+    def test_config_path_order(self) -> None:
+        import argparse
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=False):
+            explicit = Path(tmp) / "explicit.conf"
+            self.assertEqual(cli._config_path(argparse.Namespace(config=explicit)), explicit)
+            with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(Path(tmp) / "env.conf")}):
+                self.assertEqual(cli._config_path(argparse.Namespace(config=None)).name, "env.conf")
+            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(cli.Path, "is_file", return_value=True):
+                self.assertEqual(cli._config_path(argparse.Namespace(config=None)), Path("profiles.conf"))
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(cli.Path, "is_file", return_value=False),
+                mock.patch.object(cli.Path, "home", return_value=Path(tmp)),
+            ):
+                self.assertEqual(
+                    cli._config_path(argparse.Namespace(config=None)), Path(tmp) / ".fluffle" / "profiles.conf"
+                )
+
+    def test_user_config_and_state_share_the_home_folder_on_every_platform(self) -> None:
+        root = Path.home() / ".fluffle"
+        self.assertEqual(cli.user_config_dir("posix", {"XDG_CONFIG_HOME": "/xdg/config"}), root)
+        self.assertEqual(cli.user_state_dir("posix", {"XDG_STATE_HOME": "/xdg/state"}), root / "state")
+        windows = {"APPDATA": "C:/AppData", "LOCALAPPDATA": "C:/Local"}
+        self.assertEqual(cli.user_config_dir("nt", windows), root)
+        self.assertEqual(cli.user_state_dir("nt", windows), root / "state")
+        self.assertEqual(cli.user_config_dir("nt", {}), root)
+
+    def test_source_dir_is_the_packaged_image_unless_overridden(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(cli._source_dir().name, "image")
+        with mock.patch.dict(os.environ, {"FLUFFLE_SOURCE": "/some/where"}):
+            self.assertEqual(cli._source_dir(), Path("/some/where").resolve())
+
+    def test_docker_context_from_flag_or_environment(self) -> None:
+        import argparse
+
+        self.assertEqual(cli._docker_context(argparse.Namespace(docker_context="flag")), "flag")
+        with mock.patch.dict(os.environ, {"FLUFFLE_DOCKER_CONTEXT": "env"}):
+            self.assertEqual(cli._docker_context(argparse.Namespace(docker_context=None)), "env")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(cli._docker_context(argparse.Namespace(docker_context=None)))
+
+
+class StatusAndListTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_list_shows_profiles_and_repositories(self) -> None:
+        rc, cap = run(self.ws.argv("list", "--no-auth-check"))
+        self.assertEqual(rc, 0)
+        self.assertIn("team-a", cap.text)
+        self.assertIn("projects/app", cap.text)
+
+    def test_list_json_with_auth_check(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(True, None)),
+        ):
+            rc, cap = run(self.ws.argv("list", "--json"))
+        rows = json.loads(cap.text)
+        self.assertEqual(rc, 0)
+        self.assertEqual(rows[0]["auth"], "signed in")
+        self.assertEqual(rows[0]["repositories"], ["projects/app"])
+
+    def test_list_shows_not_signed_in_and_full_profiles(self) -> None:
+        self.ws.stamp("team-a", 2)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(False, None)),
+        ):
+            rc, cap = run(self.ws.argv("list"))
+        self.assertEqual(rc, 0)
+        self.assertIn("not signed in", cap.text)
+
+    def test_status_per_profile_with_and_without_account(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(True, "Account: a@b")),
+        ):
+            rc, cap = run(self.ws.argv("status", "--show-account"))
+            self.assertIn("signed in (Account: a@b)", cap.text)
+            rc2, cap2 = run(self.ws.argv("status", "team-a"))
+        self.assertEqual((rc, rc2), (0, 0))
+        self.assertIn("signed in", cap2.text)
+        self.assertNotIn("(Account", cap2.text)
+
+    def test_status_shows_not_signed_in(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(False, None)),
+        ):
+            _, cap = run(self.ws.argv("status"))
+        self.assertIn("not signed in", cap.text)
+
+    def test_status_show_account_without_an_account_line(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(True, None)),
+        ):
+            _, cap = run(self.ws.argv("status", "--show-account"))
+        self.assertIn("signed in", cap.text)
+        self.assertNotIn("(", cap.text)
+
+    def test_unknown_profile_is_a_usage_error(self) -> None:
+        with mock.patch.object(docker, "build_image"):
+            rc, cap = run(self.ws.argv("status", "nope"))
+        self.assertEqual(rc, 2)
+        self.assertIn("Unknown profile", cap.errtext)
+
+
+class HistoryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_empty_history_points_at_review(self) -> None:
+        rc, cap = run(self.ws.argv("history"))
+        self.assertEqual(rc, 0)
+        self.assertIn("No reviews have run yet", cap.text)
+
+    def test_history_table_and_json(self) -> None:
+        self.ws.state.append_run(
+            {
+                "request_id": "20261201T120000Z-1-1",
+                "started_at_utc": "2026-12-01T12:00:00Z",
+                "finished_at_utc": "2026-12-01T12:05:00Z",
+                "profile": "team-a",
+                "repository": "projects/app",
+                "branch": "main",
+                "output_path": "",
+                "exit_code": "0",
+                "result": "success",
+            }
+        )
+        self.ws.state.append_run(
+            {
+                "request_id": "20261201T130000Z-2-2",
+                "started_at_utc": "not-a-time",
+                "profile": "team-a",
+                "repository": "projects/app",
+                "branch": "x",
+                "exit_code": "1",
+                "result": "failure",
+            }
+        )
+        rc, cap = run(self.ws.argv("runs", "--wide", "-n", "5"))
+        self.assertEqual(rc, 0)
+        self.assertIn("20261201T120000Z-1-1", cap.text)
+        self.assertIn("not-a-time", cap.text)
+        rc, cap = run(self.ws.argv("history", "--json"))
+        self.assertEqual(len(json.loads(cap.text)), 2)
+
+    def test_history_rejects_a_non_positive_count(self) -> None:
+        rc, _ = run(self.ws.argv("history", "-n", "0"))
+        self.assertEqual(rc, 2)
+
+    def test_local_time_falls_back_to_the_raw_text(self) -> None:
+        self.assertEqual(cli._local_time("bad"), "bad")
+        self.assertTrue(cli._local_time("2026-12-01T12:00:00Z").startswith("01 Dec"))
+
+
+class CheckConfigAndDoctorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_check_config_lists_mappings(self) -> None:
+        rc, cap = run(self.ws.argv("check-config"))
+        self.assertEqual(rc, 0)
+        self.assertIn("profile team-a: 2/hour, 1 repo(s)", cap.text)
+
+    def test_doctor_passes_on_a_good_setup(self) -> None:
+        with mock.patch.object(docker, "check_daemon", return_value=(True, "29")):
+            rc, cap = run(self.ws.argv("doctor"))
+        self.assertIn("[PASS] Docker daemon", cap.text)
+        self.assertIn("Dockerfile present", cap.text)
+        self.assertIn(rc, (0, 1))
+
+    def test_doctor_does_not_warn_about_a_release_install(self) -> None:
+        with (
+            mock.patch.object(docker, "check_daemon", return_value=(True, "29")),
+            mock.patch.object(cli, "_install_origin", return_value=None),
+        ):
+            _, cap = run(self.ws.argv("doctor"))
+        self.assertNotIn("editable checkout", cap.text)
+        self.assertIn("[PASS] Docker daemon", cap.text)
+
+    def test_doctor_fails_without_docker_and_reports_a_bad_config(self) -> None:
+        with mock.patch.object(docker, "check_daemon", return_value=(False, "down")):
+            rc, cap = run(["--config", str(self.ws.base / "missing.conf"), "doctor"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[FAIL] Docker daemon: down", cap.text)
+        self.assertIn("[FAIL]", cap.text)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX permission bits cannot be set on Windows")
+    def test_doctor_with_a_loaded_config_checks_state_permissions(self) -> None:
+        self.ws.state_dir.mkdir(exist_ok=True)
+        os.chmod(self.ws.state_dir, 0o755)
+        posix_os = types.SimpleNamespace(name="posix", environ=os.environ, path=os.path, kill=os.kill)
+        with (
+            mock.patch.object(docker, "check_daemon", return_value=(True, "29")),
+            mock.patch.object(cli, "os", posix_os),
+        ):
+            _, cap = run(self.ws.argv("doctor"))
+        self.assertIn("readable by others", cap.text)
+        os.chmod(self.ws.state_dir, 0o700)
+        with mock.patch.object(docker, "check_daemon", return_value=(True, "29")):
+            _, cap = run(self.ws.argv("doctor"))
+        self.assertIn("state directory permissions", cap.text)
+
+    def test_doctor_warns_on_non_posix_and_missing_dockerfile(self) -> None:
+        windows_os = types.SimpleNamespace(name="nt", environ=os.environ, path=os.path, kill=os.kill)
+        with (
+            mock.patch.object(docker, "check_daemon", return_value=(True, "29")),
+            mock.patch.object(cli, "os", windows_os),
+            mock.patch.dict(os.environ, {"FLUFFLE_SOURCE": "/nonexistent-dir"}),
+        ):
+            rc, cap = run(self.ws.argv("doctor"))
+        self.assertIn("no POSIX permission bits", cap.text)
+        self.assertIn("Dockerfile not found", cap.text)
+        self.assertEqual(rc, 1)
+
+
+class LoginTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_already_signed_in_is_reused(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(True, None)),
+        ):
+            rc, cap = run(self.ws.argv("login", "team-a"))
+        self.assertEqual(rc, 0)
+        self.assertIn("already signed in", cap.text)
+
+    def test_relogin_logs_out_before_starting_a_new_browser_login(self) -> None:
+        statuses = iter([(True, None), (False, None), (True, None)])
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", side_effect=lambda *a: next(statuses)),
+            mock.patch.object(docker, "upstream_command", return_value=["docker", "logout"]) as logout,
+            mock.patch.object(docker, "login_command", return_value=["docker", "login"]) as login,
+            mock.patch.object(docker, "run_container", side_effect=[0, 0]) as run_container_mock,
+        ):
+            rc, cap = run(self.ws.argv("login", "team-a", "--relogin"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Signing out the saved CodeRabbit session", cap.text)
+        self.assertIn("signed in.", cap.text)
+        self.assertEqual(
+            run_container_mock.call_args_list,
+            [mock.call(["docker", "logout"]), mock.call(["docker", "login"])],
+        )
+        self.assertEqual(logout.call_args.kwargs["upstream_args"], ["auth", "logout"])
+        self.assertFalse(logout.call_args.kwargs["write_repo"])
+        self.assertTrue(logout.call_args.kwargs["writable_home"])
+        login.assert_called_once()
+
+    def test_relogin_stops_if_saved_session_cannot_be_cleared(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(True, None)),
+            mock.patch.object(docker, "upstream_command", return_value=["docker", "logout"]),
+            mock.patch.object(docker, "run_container", return_value=0),
+            mock.patch.object(docker, "login_command") as login,
+        ):
+            rc, cap = run(self.ws.argv("login", "team-a", "--relogin"))
+        self.assertEqual(rc, cli.EXIT_NOT_LOGGED_IN)
+        self.assertIn("Could not clear the saved session", cap.text)
+        login.assert_not_called()
+
+    def test_relogin_stops_if_logout_command_fails(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(True, None)),
+            mock.patch.object(docker, "upstream_command", return_value=["docker", "logout"]),
+            mock.patch.object(docker, "run_container", return_value=1),
+            mock.patch.object(docker, "login_command") as login,
+        ):
+            rc, cap = run(self.ws.argv("login", "team-a", "--relogin"))
+        self.assertEqual(rc, cli.EXIT_NOT_LOGGED_IN)
+        self.assertIn("stopping before a new login", cap.text)
+        login.assert_not_called()
+
+    def test_login_flow_runs_the_browser_container(self) -> None:
+        statuses = iter([(False, None), (True, None)])
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", side_effect=lambda *a: next(statuses)),
+            mock.patch.object(docker, "login_command", return_value=["docker", "login"]) as cmd,
+            mock.patch.object(docker, "run_container", return_value=0),
+        ):
+            rc, cap = run(self.ws.argv("login", "team-a", "--", "--flag"))
+        self.assertEqual(rc, 0)
+        self.assertIn("signed in.", cap.text)
+        self.assertEqual(cmd.call_args.args[-1], ["--flag"])
+
+    def test_login_forwards_a_literal_second_separator(self) -> None:
+        statuses = iter([(True, None), (False, None), (True, None)])
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", side_effect=lambda *a: next(statuses)),
+            mock.patch.object(docker, "login_command", return_value=["docker", "login"]) as cmd,
+            mock.patch.object(docker, "run_container", return_value=0),
+        ):
+            rc, _ = run(self.ws.argv("login", "team-a", "--relogin", "--", "--", "x"))
+        self.assertEqual(rc, 0)
+        self.assertEqual(cmd.call_args.args[-1], ["--", "x"])
+
+    def test_login_that_does_not_complete_is_reported(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "probe_status", return_value=(False, None)),
+            mock.patch.object(docker, "login_command", return_value=["docker"]),
+            mock.patch.object(docker, "run_container", return_value=1),
+        ):
+            rc, cap = run(self.ws.argv("login", "team-a"))
+        self.assertEqual(rc, cli.EXIT_NOT_LOGGED_IN)
+        self.assertIn("NOT signed in", cap.text)
+
+    def test_login_for_unknown_profile(self) -> None:
+        rc, _ = run(self.ws.argv("login", "nobody"))
+        self.assertEqual(rc, 2)
+
+
+class ReviewCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_dry_run_prints_the_container_command_and_spends_nothing(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run_container,
+        ):
+            rc, cap = run(self.ws.argv("review", str(self.ws.root / "projects/app"), "--dry-run"))
+        self.assertEqual(rc, 0)
+        self.assertIn("docker", cap.out.getvalue() + cap.text)
+        run_container.assert_not_called()
+        self.assertEqual(len(self.ws.state.window_stamps("team-a")), 0)
+
+    def test_full_review_records_the_run(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            rc, _ = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self.ws.state.read_runs()), 1)
+
+    def test_review_of_an_unknown_path_is_a_usage_error(self) -> None:
+        rc, cap = run(self.ws.argv("review", str(self.ws.root / "nope")))
+        self.assertEqual(rc, 2)
+        self.assertIn("does not exist", cap.errtext)
+
+    def test_docker_errors_are_reported_as_failures(self) -> None:
+        with mock.patch.object(docker, "build_image", side_effect=docker.DockerError("no docker")):
+            rc, cap = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, 1)
+        self.assertIn("no docker", cap.errtext)
+
+    def test_keyboard_interrupt_is_reported(self) -> None:
+        with mock.patch.dict(cli.COMMANDS, {"review": mock.Mock(side_effect=KeyboardInterrupt)}):
+            rc, cap = run(self.ws.argv("review", "x"))
+        self.assertEqual(rc, cli.EXIT_INTERRUPTED)
+        self.assertIn("interrupted", cap.errtext)
+
+    def test_os_errors_are_reported(self) -> None:
+        with mock.patch.dict(cli.COMMANDS, {"review": mock.Mock(side_effect=OSError("disk"))}):
+            rc, cap = run(self.ws.argv("review", "x"))
+        self.assertEqual(rc, 1)
+        self.assertIn("disk", cap.errtext)
+
+
+class BatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self, limit=2)
+        self.ws.add_repo("projects/second")
+        self.ws.add_repo("projects/third")
+        self.conf_text = (
+            self.ws.conf.read_text(encoding="utf-8") + "repo projects/second team-a\nrepo projects/third team-a\n"
+        )
+        self.ws.conf.write_text(self.conf_text, encoding="utf-8")
+        self.jobs = self.ws.base / "jobs.txt"
+        self.jobs.write_text(
+            f"{self.ws.root / 'projects/app'}\n{self.ws.root / 'projects/second'}\n{self.ws.root / 'projects/third'}\n",
+            encoding="utf-8",
+        )
+
+    def test_by_default_jobs_over_target_are_sent_without_waiting(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "run_review", return_value=0) as run_review,
+        ):
+            rc, _ = run(self.ws.argv("batch", str(self.jobs)))
+        self.assertEqual(run_review.call_count, 3)
+        self.assertEqual(rc, 0)
+        self.assertFalse(run_review.call_args.kwargs["wait"])
+
+    def test_with_wait_every_job_is_queued(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "run_review", return_value=0) as run_review,
+        ):
+            rc, _ = run(self.ws.argv("batch", str(self.jobs), "--wait", "--jobs", "2"))
+        self.assertEqual(run_review.call_count, 3)
+        self.assertTrue(run_review.call_args.kwargs["wait"])
+        self.assertEqual(rc, 0)
+
+    def test_failures_set_the_exit_code(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(review, "run_review", return_value=1):
+            rc, cap = run(self.ws.argv("batch", str(self.jobs), "--wait"))
+        self.assertEqual(rc, 1)
+        self.assertIn("exit 1", cap.text)
+
+    def test_invalid_batch_flags_are_rejected_before_reviews_start(self) -> None:
+        for flag in ("--dry-run", "--wait", "--profile=team-b", "--max-files=5", "--preflight", "--jobs"):
+            with self.subTest(flag=flag), mock.patch.object(review, "run_review") as run_review:
+                self.jobs.write_text(f"{self.ws.root / 'projects/app'} --agent {flag}\n", encoding="utf-8")
+                rc, cap = run(self.ws.argv("batch", str(self.jobs)))
+                self.assertEqual(rc, 2)
+                self.assertIn("jobs line 1", cap.errtext)
+                run_review.assert_not_called()
+        rc, cap = run(self.ws.argv("batch", str(self.jobs), "--jobs", "0"))
+        self.assertEqual(rc, 2)
+        self.assertIn("positive", cap.errtext)
+
+    def test_one_failed_job_keeps_other_results(self) -> None:
+        with mock.patch.object(
+            review, "run_review", side_effect=[ConfigError("bad base"), docker.DockerError("offline"), 0]
+        ):
+            rc, cap = run(self.ws.argv("batch", str(self.jobs), "--wait", "--jobs", "1"))
+        self.assertEqual(rc, 2)
+        self.assertIn("bad base", cap.errtext)
+        self.assertIn("offline", cap.errtext)
+        self.assertIn("exit 0", cap.text)
+        self.assertIn("exit 1", cap.text)
+        self.assertIn("exit 2", cap.text)
+
+    def test_batch_interrupt_cancels_active_waiting_and_unstarted_jobs(self) -> None:
+        self.ws.state.ensure_profile("team-b")
+
+        self.ws.stamp("team-b", 2)
+        self.jobs.write_text(
+            f"{self.ws.root / 'projects/app'}\n"
+            f"{self.ws.root / 'projects/second'} --profile team-b\n"
+            f"{self.ws.root / 'projects/third'}\n",
+            encoding="utf-8",
+        )
+        started = Event()
+        waiting = Event()
+        result = Future.result
+        mark_running = State.mark_running
+
+        def mark(state, request_id, info):
+            mark_running(state, request_id, info)
+            if info["status"] == "waiting":
+                waiting.set()
+
+        first = True
+
+        def interrupt(future):
+            nonlocal first
+            if first:
+                first = False
+                self.assertTrue(started.wait(5))
+                self.assertTrue(waiting.wait(5))
+                raise KeyboardInterrupt
+            return result(future, timeout=5)
+
+        def run_container(_cmd, *, log_path, on_abort, cancellation):
+            started.set()
+            self.assertTrue(cancellation.wait(5))
+            on_abort()
+            return 143
+
+        with (
+            mock.patch.object(Future, "result", interrupt),
+            mock.patch.object(State, "mark_running", mark),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=run_container) as container,
+            mock.patch.object(docker, "stop_container", return_value=True) as stop,
+        ):
+            rc, cap = run(self.ws.argv("batch", str(self.jobs), "--wait", "--jobs", "2"))
+        self.assertEqual(rc, 130)
+        self.assertEqual(sum(line.lstrip().startswith("exit 130") for line in cap.text.splitlines()), 3)
+        container.assert_called_once()
+        stop.assert_called_once()
+        self.assertEqual(self.ws.state.list_running(), [])
+        self.assertEqual([row["result"] for row in self.ws.state.read_runs()], ["interrupted"])
+
+    def test_batch_reports_provider_refusal_for_a_full_profile(self) -> None:
+        self.ws.stamp("team-a", 2)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "run_review", return_value=review.EXIT_RATE_LIMITED) as run_review,
+        ):
+            rc, cap = run(self.ws.argv("batch", str(self.jobs)))
+        self.assertEqual(run_review.call_count, 3)
+        self.assertEqual(rc, review.EXIT_RATE_LIMITED)
+        self.assertIn("exit 76", cap.text)
+
+    def test_an_empty_jobs_file_is_an_error(self) -> None:
+        self.jobs.write_text("# nothing\n", encoding="utf-8")
+        rc, cap = run(self.ws.argv("batch", str(self.jobs)))
+        self.assertEqual(rc, 2)
+        self.assertIn("no jobs", cap.errtext)
+
+    def test_a_success_when_all_jobs_run(self) -> None:
+        self.ws.stamp("team-a", 0)
+        self.jobs.write_text(f"{self.ws.root / 'projects/app'}\n", encoding="utf-8")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(review, "run_review", return_value=0):
+            rc, _ = run(self.ws.argv("batch", str(self.jobs)))
+        self.assertEqual(rc, 0)
+
+
+class DashboardCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_snapshot_is_written_and_optionally_opened(self) -> None:
+        state_dir = self.ws.base / "snapshot-state"
+        with mock.patch.object(cli.webbrowser, "open") as opened:
+            rc, _cap = run(["--config", str(self.ws.conf), "--state-dir", str(state_dir), "dashboard", "--open"])
+        self.assertEqual(rc, 0)
+        self.assertTrue((state_dir / "dashboard.html").is_file())
+        opened.assert_called_once()
+
+    def test_serve_runs_until_interrupted(self) -> None:
+        fake = mock.Mock()
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.object(dashboard, "serve", return_value=fake) as serve,
+            mock.patch.object(cli.webbrowser, "open") as opened,
+        ):
+            rc, cap = run(self.ws.argv("dashboard", "--serve", "--port", "9999", "--open"))
+        self.assertEqual(rc, 0)
+        self.assertIn("127.0.0.1:9999", cap.text)
+        self.assertEqual(serve.call_args.args[3], 9999)
+        opened.assert_called_once()
+        fake.server_close.assert_called_once()
+
+    def test_serve_passes_the_launch_command_and_context(self) -> None:
+        fake = mock.Mock()
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with mock.patch.object(dashboard, "serve", return_value=fake) as serve:
+            run(self.ws.argv("--docker-context", "ctx", "dashboard", "--serve", "--port", "9998"))
+        prefix = serve.call_args.kwargs["command_prefix"]
+        self.assertIn("--docker-context", prefix)
+        self.assertEqual(serve.call_args.kwargs["docker_context"], "ctx")
+        self.assertIs(serve.call_args.kwargs["settings_loaded"], True)
+
+    def test_serve_marks_a_docker_context_flag_as_an_override(self) -> None:
+        fake = mock.Mock()
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch.object(dashboard, "serve", return_value=fake) as serve,
+        ):
+            os.environ.pop("FLUFFLE_DOCKER_CONTEXT", None)
+            run(self.ws.argv("--docker-context", "ctx", "dashboard", "--serve", "--port", "9997"))
+        self.assertIs(serve.call_args.kwargs["docker_context_override"], True)
+
+    def test_serve_marks_a_docker_context_environment_variable_as_an_override(self) -> None:
+        fake = mock.Mock()
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.dict(os.environ, {"FLUFFLE_DOCKER_CONTEXT": "env"}),
+            mock.patch.object(dashboard, "serve", return_value=fake) as serve,
+        ):
+            run(self.ws.argv("dashboard", "--serve", "--port", "9996"))
+        self.assertIs(serve.call_args.kwargs["docker_context_override"], True)
+
+    def test_serve_does_not_mark_the_profile_context_as_an_override(self) -> None:
+        fake = mock.Mock()
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch.object(dashboard, "serve", return_value=fake) as serve,
+        ):
+            os.environ.pop("FLUFFLE_DOCKER_CONTEXT", None)
+            run(self.ws.argv("dashboard", "--serve", "--port", "9995"))
+        self.assertIs(serve.call_args.kwargs["docker_context_override"], False)
+
+    def test_serve_marks_a_dashboard_that_started_without_a_context_for_its_workers(self) -> None:
+        fake = mock.Mock()
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch.object(dashboard, "serve", return_value=fake) as serve,
+        ):
+            os.environ.pop("FLUFFLE_DOCKER_CONTEXT", None)
+            run(self.ws.argv("dashboard", "--serve", "--port", "9994"))
+        self.assertIn("--started-without-context", serve.call_args.kwargs["command_prefix"])
+
+    def test_worker_refuses_a_context_record_added_after_its_dashboard_started(self) -> None:
+        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context other\n", encoding="utf-8")
+        with mock.patch.object(docker, "active_context") as active:
+            rc, cap = run(
+                self.ws.argv(
+                    "--started-without-context",
+                    "request",
+                    "start",
+                    "projects/app",
+                    "--profile",
+                    "team-a",
+                    "--base",
+                    "HEAD",
+                )
+            )
+        self.assertEqual(rc, cli.EXIT_USAGE)
+        self.assertIn("the Docker context changed in profiles.conf", cap.errtext)
+        active.assert_not_called()
+
+    def test_worker_keeps_the_active_context_default_while_the_record_is_unchanged(self) -> None:
+        rc, _cap = run(self.ws.argv("--started-without-context", "request", "list"))
+        self.assertEqual(rc, 0)
+
+
+class ReviewLifecycleTests(unittest.TestCase):
+    """stop, logs and the front page."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def running(self, request_id: str, **extra) -> None:
+        info = {
+            "profile": "team-a",
+            "repository": "projects/app",
+            "branch": "main",
+            "started_at_utc": utc_iso(),
+            "pid": os.getpid(),
+            "request_id": request_id,
+        }
+        info.update(extra)
+        self.ws.state.mark_running(request_id, info)
+
+    def test_stop_unknown_review(self) -> None:
+        rc, cap = run(self.ws.argv("stop", "20261201T120000Z-1-1"))
+        self.assertEqual(rc, 1)
+        self.assertIn("is in progress", cap.text)
+
+    def test_stop_running_container(self) -> None:
+        rid = "20261201T120000Z-2-2"
+        self.running(rid)
+        with mock.patch.object(docker, "stop_container") as stop:
+            rc, cap = run(self.ws.argv("stop", rid))
+        self.assertEqual(rc, 0)
+        stop.assert_called_once()
+        self.assertIn("Check finished runs", cap.text)
+
+    def test_stop_that_docker_does_not_confirm_is_not_reported_as_sent(self) -> None:
+        rid = "20261201T120000Z-2-9"
+        self.running(rid)
+        with mock.patch.object(docker, "stop_container", return_value=False):
+            rc, cap = run(self.ws.argv("stop", rid))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Stop sent", cap.text)
+        self.assertIn("not confirmed", cap.text)
+
+    def test_stop_queued_review_writes_a_cancel_marker_for_its_runner(self) -> None:
+        rid = "20261201T120000Z-3-3"
+        self.running(rid, status="waiting")
+        rc, cap = run(self.ws.argv("stop", rid))
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.ws.state.cancel_requested(rid))
+        self.assertIn("Cancel requested", cap.text)
+
+    def test_stop_rejects_a_bad_id(self) -> None:
+        rc, _cap = run(self.ws.argv("stop", "../../etc"))
+        self.assertEqual(rc, 1)
+
+    def test_logs_bad_id(self) -> None:
+        rc, _cap = run(self.ws.argv("logs", "bad id"))
+        self.assertEqual(rc, 2)
+
+    def test_logs_of_a_running_review_come_from_the_live_file(self) -> None:
+        rid = "20261201T120000Z-5-5"
+        self.running(rid)
+        self.ws.state.running_log(rid).write_text("live line\n", encoding="utf-8")
+        rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 0)
+        self.assertIn("live line", cap.text)
+
+    def test_logs_of_a_running_review_without_a_file_use_docker_logs(self) -> None:
+        rid = "20261201T120000Z-6-6"
+        self.running(rid)
+        with mock.patch.object(docker, "container_logs", return_value=b"from docker\n"):
+            rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 0)
+        self.assertIn("from docker", cap.text)
+
+    def test_logs_of_a_running_review_when_docker_has_nothing(self) -> None:
+        rid = "20261201T120000Z-7-7"
+        self.running(rid)
+        with mock.patch.object(docker, "container_logs", return_value=None):
+            rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 1)
+        self.assertIn("No output is stored", cap.text)
+
+    def test_logs_of_a_finished_review_come_from_its_report(self) -> None:
+        rid = "20261201T120000Z-8-8"
+        report = self.ws.state.review_dir("team-a") / f"{rid}.txt"
+        report.write_text("Review complete\nNo findings\n", encoding="utf-8")
+        self.ws.state.append_run(
+            {
+                "request_id": rid,
+                "started_at_utc": utc_iso(),
+                "profile": "team-a",
+                "repository": "projects/app",
+                "branch": "main",
+                "output_path": report.relative_to(self.ws.state.root).as_posix(),
+                "exit_code": "0",
+                "result": "success",
+            }
+        )
+        rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 0)
+        self.assertIn("No findings", cap.text)
+
+    def test_logs_of_a_finished_review_without_output(self) -> None:
+        rc, _cap = run(self.ws.argv("logs", "20261201T120000Z-9-9"))
+        self.assertEqual(rc, 1)
+
+    def test_logs_with_a_report_row_but_no_file(self) -> None:
+        rid = "20261201T120000Z-10-10"
+        self.ws.state.append_run(
+            {
+                "request_id": rid,
+                "started_at_utc": utc_iso(),
+                "profile": "team-a",
+                "repository": "projects/app",
+                "branch": "main",
+                "output_path": "data/team-a/missing.txt",
+                "exit_code": "1",
+                "result": "failure",
+            }
+        )
+        rc, _ = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 1)
+
+
+class AddCommandTests(unittest.TestCase):
+    """fluffle add in the first-run, already-onboarded and confirmation paths."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.new_repo = self.ws.add_repo("projects/fresh")
+
+    def test_first_run_creates_settings_next_to_the_repository_parent(self) -> None:
+        home = self.ws.base / "home"
+        home.mkdir()
+        conf = home / "profiles.conf"
+        with (
+            mock.patch.object(onboard, "origin_slug", return_value=("alice-example", "fresh")),
+            mock.patch.object(onboard, "gh_identity", return_value=onboard.GhIdentity(login="alice-example")),
+            mock.patch.object(cli, "_logged_in", return_value=(True, None)),
+        ):
+            rc, cap = run(
+                ["--config", str(conf), "--state-dir", str(self.ws.state_dir), "add", str(self.new_repo), "--yes"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(conf.is_file())
+        self.assertIn("Created", cap.text)
+
+    def test_first_run_with_a_mistyped_path_writes_nothing(self) -> None:
+        home = self.ws.base / "home-typo"
+        home.mkdir()
+        conf = home / "profiles.conf"
+        rc, cap = run(
+            ["--config", str(conf), "--state-dir", str(self.ws.state_dir), "add", str(self.ws.base / "appp"), "--yes"]
+        )
+        self.assertEqual(rc, 2)
+        self.assertFalse(conf.exists())
+        self.assertIn("No settings were written", cap.err.getvalue())
+
+    def test_first_run_that_the_person_cancels_writes_nothing(self) -> None:
+        home = self.ws.base / "home-cancel"
+        home.mkdir()
+        conf = home / "profiles.conf"
+        with mock.patch.object(cli.Confirm, "ask", return_value=False):
+            rc, cap = run(["--config", str(conf), "--state-dir", str(self.ws.state_dir), "add", str(self.new_repo)])
+        self.assertEqual(rc, 0)
+        self.assertFalse(conf.exists())
+        self.assertIn("Cancelled", cap.text)
+
+    def test_already_onboarded_repository_is_reported(self) -> None:
+        rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, 0)
+        self.assertIn("Already onboarded", cap.text)
+
+    def test_an_onboarded_repo_is_not_moved_to_another_profile(self) -> None:
+        rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app"), "--profile", "team-b", "--yes"))
+        self.assertEqual(rc, 2)
+        self.assertIn("already mapped", cap.errtext)
+
+    def test_declining_leaves_the_file_unchanged(self) -> None:
+        before = self.ws.conf.read_text(encoding="utf-8")
+        with (
+            mock.patch.object(onboard, "origin_slug", return_value=("team-a", "fresh")),
+            mock.patch.object(onboard, "gh_identity", return_value=onboard.GhIdentity(login="team-a")),
+            mock.patch.object(cli.Confirm, "ask", return_value=False),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo)))
+        self.assertEqual(rc, 0)
+        self.assertIn("Cancelled", cap.text)
+        self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+
+    def test_onboarding_with_sign_in_offered_and_accepted(self) -> None:
+        with (
+            mock.patch.object(cli, "_logged_in", return_value=(False, None)),
+            mock.patch.object(cli.Confirm, "ask", return_value=True),
+            mock.patch.object(cli, "cmd_login", return_value=0) as login,
+        ):
+            rc, _ = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-b"))
+        self.assertEqual(rc, 0)
+        login.assert_called_once()
+        self.assertEqual(login.call_args.args[0].profile, "team-b")
+
+    def test_onboarding_with_sign_in_declined_gives_the_command(self) -> None:
+        with (
+            mock.patch.object(cli, "_logged_in", return_value=(False, None)),
+            mock.patch.object(cli.Confirm, "ask", side_effect=[True, False]),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-b"))
+        self.assertIn(review.format_command(["fluffle", *self.ws.argv(), "login", "--", "team-b"]), cap.text)
+        self.assertEqual(rc, 0)
+
+    def test_onboarding_with_yes_names_the_next_step_for_sign_in(self) -> None:
+        with mock.patch.object(cli, "_logged_in", return_value=(False, None)):
+            args = ["--docker-context", "test-context", "add", str(self.new_repo), "--profile", "team-b", "--yes"]
+            _rc, cap = run(self.ws.argv(*args))
+        expected = review.format_command(["fluffle", *self.ws.argv(), *args[:2], "login", "--", "team-b"])
+        self.assertIn(expected, cap.text)
+
+    def test_docker_failure_during_the_sign_in_check_is_not_fatal(self) -> None:
+        with mock.patch.object(cli, "_logged_in", side_effect=docker.DockerError("no docker")):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-b", "--yes"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Could not check the sign-in", cap.text)
+
+    def test_repo_outside_the_root_is_refused(self) -> None:
+        outside = self.ws.base / "elsewhere" / "app"
+        (outside / ".git").mkdir(parents=True)
+        rc, cap = run(self.ws.argv("add", str(outside), "--profile", "team-a", "--yes"))
+        self.assertEqual(rc, 2)
+        self.assertIn("outside the root", cap.errtext)
+
+    def test_missing_origin_needs_a_profile(self) -> None:
+        with mock.patch.object(onboard, "origin_slug", return_value=None):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--yes"))
+        self.assertEqual(rc, 2)
+        self.assertIn("no GitHub 'origin'", cap.errtext)
+
+    def test_gh_not_signed_in_needs_a_profile(self) -> None:
+        with (
+            mock.patch.object(onboard, "origin_slug", return_value=("team-a", "fresh")),
+            mock.patch.object(onboard, "gh_identity", side_effect=onboard.GhError("gh is not signed in")),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--yes"))
+        self.assertEqual(rc, 2)
+        self.assertIn("gh is not signed in", cap.errtext)
+
+    def test_unrelated_owner_needs_a_profile(self) -> None:
+        with (
+            mock.patch.object(onboard, "origin_slug", return_value=("stranger", "fresh")),
+            mock.patch.object(onboard, "gh_identity", return_value=onboard.GhIdentity(login="team-a")),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--yes"))
+        self.assertEqual(rc, 2)
+        self.assertIn("neither your GitHub account", cap.errtext)
+
+    def test_existing_profile_keeps_its_limit(self) -> None:
+        with mock.patch.object(cli, "_logged_in", return_value=(True, None)):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-a", "--limit", "9", "--yes"))
+        self.assertEqual(rc, 0)
+        self.assertIn("existing profile", cap.text)
+
+
+class SetupCommandTests(unittest.TestCase):
+    """`fluffle setup` through main(). run_setup is replaced, and the settings folder is a temporary directory."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name).resolve()
+        run_setup = mock.patch.object(cli.setup, "run_setup", return_value=True)
+        self.run_setup = run_setup.start()
+        self.addCleanup(run_setup.stop)
+        home_patch = mock.patch.object(cli, "user_config_dir", return_value=self.home)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+
+    def test_check_when_ready_exits_zero(self) -> None:
+        rc, cap = run(self.ws.argv("setup", "--check"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Fluffle is ready.", cap.text)
+        self.assertTrue(self.run_setup.call_args.kwargs["check_only"])
+        self.assertEqual(self.run_setup.call_args.kwargs["home"], self.home)
+
+    def test_not_ready_exits_one_and_says_what_to_do(self) -> None:
+        self.run_setup.return_value = False
+        rc, cap = run(self.ws.argv("setup", "--check"))
+        self.assertEqual(rc, 1)
+        self.assertIn("Fix the items above, then run `fluffle setup` again.", cap.text)
+        self.assertNotIn("Fluffle is ready.", cap.text)
+
+    def test_without_check_the_setup_is_not_check_only(self) -> None:
+        run(self.ws.argv("setup"))
+        self.assertFalse(self.run_setup.call_args.kwargs["check_only"])
+
+    def test_yes_skips_the_prompt(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", return_value=False) as confirm:
+            run(self.ws.argv("setup", "--yes"))
+            answered = self.run_setup.call_args.kwargs["ask"]("Run `brew install git` now?")
+        confirm.assert_not_called()
+        self.assertTrue(answered)
+
+    def test_without_yes_the_prompt_is_asked(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", return_value=False) as confirm:
+            run(self.ws.argv("setup"))
+            answered = self.run_setup.call_args.kwargs["ask"]("Run `brew install git` now?")
+        confirm.assert_called_once()
+        self.assertEqual(confirm.call_args.args[0], "Run `brew install git` now?")
+        self.assertFalse(answered)
+
+    def test_broken_settings_warn_and_setup_continues(self) -> None:
+        self.ws.conf.write_text("this is not a valid line\n", encoding="utf-8")
+        rc, cap = run(self.ws.argv("setup", "--check"))
+        self.assertIn("[WARN]", cap.text)
+        self.run_setup.assert_called_once()
+        self.assertEqual(rc, 0)
+
+    def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
+        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
+        run(self.ws.argv("setup", "--check"))
+        self.assertEqual(self.run_setup.call_args.kwargs["context"], "from-file")
+
+    def test_docker_context_flag_beats_the_settings_context(self) -> None:
+        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
+        run(self.ws.argv("--docker-context", "from-flag", "setup", "--check"))
+        self.assertEqual(self.run_setup.call_args.kwargs["context"], "from-flag")
+
+    def test_no_settings_file_means_no_context(self) -> None:
+        missing = self.ws.base / "absent.conf"
+        rc, cap = run(["--config", str(missing), "setup", "--check"])
+        self.assertEqual(rc, 0)
+        self.assertNotIn("[WARN]", cap.text)
+        self.assertIsNone(self.run_setup.call_args.kwargs["context"])
+
+
+class DispatchTests(unittest.TestCase):
+    def test_main_without_arguments_prints_the_guide(self) -> None:
+        rc, cap = run([])
+        self.assertEqual(rc, 0)
+        self.assertIn("fluffle add", cap.text)
+
+    def test_missing_settings_are_a_usage_error_with_a_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, cap = run(["--config", str(Path(tmp) / "none.conf"), "list"])
+        self.assertEqual(rc, 2)
+        self.assertIn("fluffle add", cap.errtext)
+
+    def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
+        ws = Workspace(self)
+        ws.conf.write_text(ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
+        cmd = mock.Mock(return_value=0)
+        with mock.patch.dict(cli.COMMANDS, {"list": cmd}):
+            run(ws.argv("list", "--no-auth-check"))
+        self.assertEqual(cmd.call_args.args[3], "from-file")
+
+    def test_every_command_name_is_wired(self) -> None:
+        self.assertEqual(
+            set(cli.COMMANDS),
+            {
+                "add",
+                "stop",
+                "logs",
+                "request",
+                "login",
+                "status",
+                "list",
+                "usage",
+                "upstream",
+                "history",
+                "review",
+                "dashboard",
+                "check-config",
+                "batch",
+            },
+        )
+
+
+class ModuleEntryTests(unittest.TestCase):
+    def test_python_dash_m_runs_the_cli(self) -> None:
+        import runpy
+
+        with mock.patch.object(sys, "argv", ["fluffle", "--version"]), self.assertRaises(SystemExit) as ctx:
+            runpy.run_module("fluffle", run_name="__main__")
+        self.assertEqual(ctx.exception.code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

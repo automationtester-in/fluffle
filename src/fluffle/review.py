@@ -1,0 +1,755 @@
+"""Choose a repository, enforce the hourly allowance, run one review, and record it."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from threading import Event
+
+from fluffle import docker
+from fluffle.config import Config, ConfigError
+from fluffle.request_store import git_checkout_environment
+from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
+
+EXIT_OK = 0
+EXIT_QUOTA = 75  # EX_TEMPFAIL: the profile's hourly allowance is used up
+EXIT_INTERRUPTED = 130
+EXIT_RATE_LIMITED = 76  # CodeRabbit's own plan limit refused the review; no Fluffle slot was used
+
+_WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+DEFAULT_MAX_FILES = 150  # CodeRabbit rejects larger reviews
+
+
+@dataclass(frozen=True)
+class Selection:
+    repo: Path
+    rel: str
+    profile: str
+
+
+def select_repo(config: Config, repo_arg: str, profile_override: str | None = None) -> Selection:
+    repo = Path(repo_arg).expanduser()
+    if not repo.is_dir():
+        raise ConfigError(f"repository path does not exist: {repo_arg}")
+    repo = repo.resolve()
+    dot_git = repo / ".git"
+    if not (dot_git.is_dir() or dot_git.is_file()):
+        raise ConfigError(f"not a Git repository: {repo}")
+    try:
+        rel = repo.relative_to(config.root).as_posix()
+    except ValueError:
+        raise ConfigError(f"repository must be inside the configured root: {config.root}") from None
+    mapping = config.repos.get(rel)
+    if mapping is None and not profile_override:
+        raise ConfigError(
+            f"repository '{rel}' has no profile mapping in {config.config_file}. "
+            "Add a 'repo' line first, or pass --profile NAME for this run."
+        )
+    profile = profile_override or mapping.profile
+    config.profile(profile)  # raises for unknown names
+    return Selection(repo=repo, rel=rel, profile=profile)
+
+
+def git_common_dir(repo: Path) -> Path | None:
+    """For a linked worktree, the main repository's .git directory (read-only metadata); None otherwise."""
+    dot_git = repo / ".git"
+    if not dot_git.is_file():
+        return None
+    try:
+        line = dot_git.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        gitdir = (repo / line.split(":", 1)[1].strip()).resolve()
+        commondir_file = gitdir / "commondir"
+        if commondir_file.is_file():
+            return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+        return gitdir
+    except OSError:
+        return None
+
+
+def _git(repo: Path, *args: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+            env=git_checkout_environment(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip()
+
+
+def current_branch(repo: Path) -> str:
+    return (
+        _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+        or _git(repo, "rev-parse", "--short", "HEAD")
+        or "UNKNOWN"
+    )
+
+
+def strip_separator(args: list[str]) -> list[str]:
+    return args[1:] if args[:1] == ["--"] else args
+
+
+def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
+    """Best-effort count of files in the scope, used only for a warning."""
+    if "--uncommitted" in review_args:
+        out = _git(repo, "status", "--porcelain=v1", "--untracked-files=all")
+        return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
+    for index, arg in enumerate(review_args):
+        base: str | None = None
+        if arg == "--base" and index + 1 < len(review_args):
+            base = review_args[index + 1]
+        elif arg.startswith("--base="):
+            base = arg.split("=", 1)[1]
+        if base:
+            out = _git(repo, "diff", "--name-only", base, "HEAD")
+            return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
+    return None
+
+
+def _flag_value(args: list[str], flag: str) -> str | None:
+    """The value of ``--flag VALUE`` or ``--flag=VALUE`` in a pass-through argument list."""
+    for index, arg in enumerate(args):
+        if arg == flag and index + 1 < len(args):
+            return args[index + 1]
+        if arg.startswith(flag + "="):
+            return arg.split("=", 1)[1]
+    return None
+
+
+def _resolves(repo: Path, ref: str) -> bool:
+    return _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") is not None
+
+
+def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, str | None]:
+    """Resolve --dir using the same /repo-relative rules used by the runner."""
+    directory = _flag_value(review_args, "--dir")
+    if directory is None:
+        return repo, None
+    mount = PurePosixPath("/repo")
+    try:
+        relative = (mount / directory).relative_to(mount)
+        selected = repo.joinpath(*relative.parts).resolve()
+        selected.relative_to(repo)
+    except (OSError, RuntimeError, ValueError):
+        return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
+    if not selected.is_dir():
+        return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
+    return selected, None
+
+
+def pin_uncommitted_base(repo: Path, review_args: list[str]) -> list[str]:
+    """Review local edits in a checkout with no fetched remote against its own HEAD.
+
+    CodeRabbit resolves the base for ``--uncommitted`` from the remote's default branch, so a
+    disposable or local-only copy has none. Pinning ``--base-commit`` to HEAD reviews exactly the
+    working-tree changes. Nothing is written to the repository.
+    """
+    if (
+        "--uncommitted" not in review_args
+        or _flag_value(review_args, "--base") is not None
+        or _flag_value(review_args, "--base-commit") is not None
+    ):
+        return review_args
+    selected, problem = _review_directory(repo, review_args)
+    if problem is not None or selected is None:
+        return review_args
+    if _git(selected, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin/") not in (None, ""):
+        return review_args
+    head = _git(selected, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if not head:
+        return review_args
+    print(f"note: no fetched remote, so local edits are reviewed against HEAD {head[:12]}.", file=sys.stderr)
+    return [*review_args, "--base-commit", head]
+
+
+def base_problem(repo: Path, review_args: list[str]) -> str | None:
+    """Why CodeRabbit cannot resolve a base for this scope, or None when it can.
+
+    CodeRabbit diffs the review against a base. An explicit ``--base-commit`` must be in the
+    clone, an explicit ``--base`` must be a local branch or ``origin/<branch>``, and
+    ``--uncommitted`` needs a fetched remote because CodeRabbit resolves the default branch
+    from the remote. That last case fails only after a slot is spent, so it is checked first.
+    """
+    repo, problem = _review_directory(repo, review_args)
+    if problem is not None:
+        return problem
+    assert repo is not None
+
+    commit = _flag_value(review_args, "--base-commit")
+    if commit is not None:
+        if _git(repo, "cat-file", "-e", f"{commit}^{{commit}}") is None:
+            return (
+                f"base commit '{commit}' is not in this repository. Fetch it first, or pass a commit that exists here."
+            )
+        return None
+    base = _flag_value(review_args, "--base")
+    if base is not None:
+        if _resolves(repo, base) or _resolves(repo, f"origin/{base}"):
+            return None
+        return (
+            f"base branch '{base}' is neither a local branch nor origin/{base}. "
+            "Fetch it first, or pass --base-commit <sha>."
+        )
+    if "--uncommitted" not in review_args:
+        return None
+    if _git(repo, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin/") in (None, ""):
+        return (
+            "this repository has no fetched remote, so CodeRabbit cannot resolve a base for "
+            "--uncommitted. Add a remote and fetch it, or pass --base-commit <sha>."
+        )
+    return None
+
+
+def redact_command(cmd: list[str]) -> list[str]:
+    """Hide the value of --api-key wherever it appears, so dry-run output never shows a key."""
+    out: list[str] = []
+    hide_next = False
+    for tok in cmd:
+        if hide_next:
+            out.append("<redacted>")
+            hide_next = False
+        elif tok == "--api-key":
+            out.append(tok)
+            hide_next = True
+        elif tok.startswith("--api-key="):
+            out.append("--api-key=<redacted>")
+        else:
+            out.append(tok)
+    return out
+
+
+def format_command(cmd: list[str]) -> str:
+    safe = redact_command(cmd)
+    return (
+        shlex.join(safe) if os.name == "posix" else subprocess.list2cmdline(safe)
+    )  # pragma: no cover - Windows branch, exercised by the Windows CI job
+
+
+def _runner_metadata(log_path: Path) -> dict[str, str]:
+    """Read runner metadata emitted before the provider's output."""
+    metadata = {}
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                label, _, value = line.rstrip("\n").partition(": ")
+                if label == "Review CLI version" and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
+                    metadata["cli_version"] = value
+                elif label == "Review head" and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value):
+                    metadata["head_commit"] = value
+                elif label == "Review checkout":
+                    metadata["branch"] = value.strip()
+                    break
+    except OSError:
+        pass
+    return metadata
+
+
+def _agent_events(log_path: Path) -> tuple[dict, dict]:
+    """Read the last context and completion events from the mixed CLI stream."""
+    events = {}
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                if not line.lstrip().startswith("{"):
+                    continue
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                kind = event.get("type")
+                if kind in ("review_context", "complete"):
+                    events[kind] = event
+    except OSError:
+        pass
+    return events.get("review_context", {}), events.get("complete", {})
+
+
+def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
+    requested = {}
+    for flag in ("--base", "--base-commit", "--dir", "--type", "-t"):
+        value = _flag_value(args, flag)
+        if value is not None:
+            requested["type" if flag == "-t" else flag[2:].replace("-", "_")] = value
+    for flag in ("--uncommitted", "--committed", "--include-untracked"):
+        if flag in args:
+            requested[flag[2:].replace("-", "_")] = True
+    selected_repo, problem = _review_directory(repo, args)
+    if problem is None and selected_repo is not None:
+        repo = selected_repo
+    commit = requested.get("base_commit")
+    branch = requested.get("base")
+    if commit:
+        return requested, _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+    if branch:
+        return requested, _git(repo, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}") or _git(
+            repo, "rev-parse", "--verify", "--quiet", f"origin/{branch}^{{commit}}"
+        )
+    return requested, None
+
+
+def _provider_evidence(context: dict, completion: dict) -> dict:
+    evidence = {}
+    for key, field in (("reviewType", "review_type"), ("baseBranch", "reported_base_branch")):
+        value = context.get(key)
+        if isinstance(value, str) and value:
+            evidence[field] = value
+    for key, field in (("status", "completion_status"), ("outcome", "outcome")):
+        value = completion.get(key)
+        if isinstance(value, str):
+            evidence[field] = value
+    reused = completion.get("reused")
+    if isinstance(reused, bool):
+        evidence["reused"] = reused
+    reviewed = completion.get("reviewedFiles")
+    if isinstance(reviewed, list):
+        evidence["reviewed_files"] = len(reviewed)
+    unreviewed = completion.get("unreviewedFileCount")
+    if type(unreviewed) is int:
+        evidence["unreviewed_files"] = unreviewed
+    for field in ("gate", "persistence"):
+        detail = completion.get(field)
+        if isinstance(detail, dict) and isinstance(detail.get("status"), str):
+            evidence[f"{field}_status"] = detail["status"]
+    return evidence
+
+
+def _wait_seconds(text: str) -> int | None:
+    """Seconds in CodeRabbit's wait text, such as '41 minutes' or '1 hour 5 minutes'."""
+    parts = re.findall(r"(\d+)\s*(second|minute|hour|day)s?", text.lower())
+    return sum(int(amount) * _WAIT_UNITS[unit] for amount, unit in parts) if parts else None
+
+
+def rate_limit_details(log_path: Path) -> tuple[int | None, int | None]:
+    """The wait and the plan's included reviews from CodeRabbit's rate-limit output, when present."""
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None, None
+    wait = None
+    for line in text.splitlines():
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        metadata = event.get("metadata") if isinstance(event, dict) else None
+        if event.get("errorType") == "rate_limit" and isinstance(metadata, dict):
+            wait = _wait_seconds(str(metadata.get("waitTime", "")))
+    if wait is None:
+        found = re.search(r"try again in ([^.\n\"]+)", text, re.IGNORECASE)
+        wait = _wait_seconds(found.group(1)) if found else None
+    included = re.search(r"used all (\d+) included reviews", text)
+    return wait, int(included.group(1)) if included else None
+
+
+def _agent_result(completion: dict, exit_code: int) -> str:
+    unreviewed = completion.get("unreviewedFileCount")
+    gate = completion.get("gate")
+    gate_status = gate.get("status") if isinstance(gate, dict) else None
+    if (
+        completion.get("outcome") == "failed"
+        or (isinstance(unreviewed, int) and unreviewed > 0)
+        or gate_status == "incomplete"
+    ):
+        return "incomplete"
+    if gate_status == "blocked":
+        return "blocked"
+    if exit_code:
+        return "failure"
+    if completion.get("status") == "review_skipped":
+        return "skipped"
+    if completion.get("reused") is True:
+        return "reused"
+    return "success" if completion.get("status") == "review_completed" else "incomplete"
+
+
+def _extra_mounts(repo: Path) -> list[Path]:
+    common = git_common_dir(repo)
+    return [common] if common is not None else []
+
+
+WAIT_POLL_SECONDS = 15
+
+
+class WaitCancelledError(Exception):
+    """A queued review was cancelled before it started, from the dashboard or the command line."""
+
+
+def _unconfirmed_stop_warning(docker_context: docker.DockerContext, request_id: str) -> str:
+    """Explain how to stop a container after its runner exits."""
+    if isinstance(docker_context, docker.DockerTarget):
+        context = (
+            f" --config {shlex.quote(str(docker_context.config_dir))} --context {shlex.quote(docker_context.context)}"
+        )
+    else:
+        context = f" --context {shlex.quote(docker_context)}" if docker_context else ""
+    return (
+        f"warning: Docker has not confirmed that {request_id} stopped. The container may still be running. "
+        f"Stop it with: docker{context} stop fluffle-{request_id}"
+    )
+
+
+def _poll_for_slot(cancellation: Event | None) -> None:
+    if cancellation is None:
+        time.sleep(WAIT_POLL_SECONDS)
+    elif cancellation.wait(WAIT_POLL_SECONDS):
+        raise WaitCancelledError()
+
+
+def _wait_for_slot(
+    state: State,
+    profile: str,
+    limit: int,
+    request_id: str,
+    repository: str,
+    branch: str,
+    cancellation: Event | None = None,
+) -> None:
+    """Block on the host until the profile has a free slot, marking the review as waiting meanwhile.
+
+    The container still enforces the limit atomically when it starts, so this only decides
+    when to launch. It is what lets the dashboard show a review that is queued.
+    """
+    announced = False
+    started = utc_iso()
+    try:
+        while len(state.window_stamps(profile)) >= limit:
+            state.mark_running(
+                request_id,
+                {
+                    "profile": profile,
+                    "repository": repository,
+                    "branch": branch,
+                    "started_at_utc": started,
+                    "heartbeat_at_utc": utc_iso(),
+                    "status": "waiting",
+                    "pid": os.getpid(),
+                },
+            )
+            if not announced:
+                print(f"Profile '{profile}' is at its limit. Waiting for a free slot...", file=sys.stderr)
+                announced = True
+            if state.cancel_requested(request_id):
+                raise WaitCancelledError()
+            _poll_for_slot(cancellation)
+        # A slot can open in the same moment a cancel arrives. Honour a cancel that is already there
+        # before the container starts. The window after this check is small; the review is then visible
+        # as running, and Stop still applies.
+        if state.cancel_requested(request_id):
+            raise WaitCancelledError()
+    except BaseException:
+        if announced:
+            state.clear_running(request_id)
+        raise
+
+
+def stop_running(state: State, docker_context: docker.DockerContext, request_id: str) -> bool:
+    """Record stop intent before Docker returns the interrupted process to its runner."""
+    state.request_cancel(request_id)
+    return docker.stop_container(docker_context, f"fluffle-{request_id}")
+
+
+def run_review(
+    config: Config,
+    state: State,
+    *,
+    repo_arg: str,
+    profile_override: str | None,
+    wait: bool,
+    dry_run: bool,
+    max_files: int,
+    review_args: list[str],
+    docker_context: docker.DockerContext,
+    source_dir: Path,
+    image: str = docker.IMAGE_TAG,
+    preflight: bool = False,
+    request_id: str | None = None,
+    cancellation: Event | None = None,
+    selection: Selection | None = None,
+    expected_head: str | None = None,
+    recoverable_container: bool = False,
+    on_create_started: Callable[[], None] | None = None,
+    on_create_process: Callable[[int], None] | None = None,
+    on_create_settled: Callable[[], None] | None = None,
+    start_guard: Callable[[], AbstractContextManager[bool]] | None = None,
+) -> int:
+    if request_id is not None and not REQUEST_ID_RE.fullmatch(request_id):
+        raise ConfigError("Invalid dashboard request ID. Start the review again from the dashboard.")
+    review_args = strip_separator(review_args)
+    original_review_args = list(review_args)
+    automatic_local_base = (
+        "--uncommitted" in original_review_args
+        and _flag_value(original_review_args, "--base") is None
+        and _flag_value(original_review_args, "--base-commit") is None
+    )
+    # Grouped requests supply their frozen checkout and keep the original repository in history.
+    sel = selection or select_repo(config, repo_arg, profile_override)
+    review_args = pin_uncommitted_base(sel.repo, review_args)
+    profile = config.profile(sel.profile)
+    # CodeRabbit resolves the branch from HEAD. By default we still run the review: the attempt
+    # is recorded like any other run, so a failure shows up in history and the dashboard.
+    # --preflight turns this into a refusal that spends no quota.
+    no_commits = _git(sel.repo, "rev-parse", "--verify", "--quiet", "HEAD") is None
+    if no_commits:
+        message = f"repository '{sel.rel}' has no commits, so CodeRabbit may fail to resolve HEAD."
+        if preflight:
+            raise ConfigError(f"{message} --preflight is set, so no review was started.")
+        print(f"warning: {message} Running anyway; a failure is recorded.", file=sys.stderr)
+
+    count = changed_file_count(sel.repo, review_args)
+    if count is not None and count > max_files:
+        print(
+            f"warning: this scope has {count} files; CodeRabbit rejects reviews over "
+            f"{max_files}. Narrow the scope with --base, --dir, or a single commit.",
+            file=sys.stderr,
+        )
+
+    if dry_run:
+        auth_home = state.auth_home(sel.profile)
+        request_id = make_request_id()
+        cmd = docker.review_command(
+            context=docker_context,
+            image=image,
+            auth_home=auth_home,
+            review_dir=state.review_dir(sel.profile),
+            repo=sel.repo,
+            profile=sel.profile,
+            limit=profile.limit,
+            advisory_limit=not wait,
+            wait=False,
+            request_id=request_id,
+            name=f"fluffle-{request_id}",
+            extra_mounts=_extra_mounts(sel.repo),
+            expected_head=expected_head
+            or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
+            review_args=review_args,
+        )
+        print(format_command(cmd))
+        return EXIT_OK
+
+    # A base that cannot resolve is a guaranteed failure inside CodeRabbit, and that failure
+    # would still spend a slot. Refuse here, before the image build or any container exists.
+    problem = base_problem(sel.repo, review_args)
+    if problem is not None:
+        raise ConfigError(f"{problem} No review was started, so no quota was used.")
+
+    state.ensure_profile(sel.profile)
+    docker.build_image(docker_context, image, source_dir)
+    if automatic_local_base:
+        review_args = pin_uncommitted_base(sel.repo, original_review_args)
+        problem = base_problem(sel.repo, review_args)
+        if problem is not None:
+            raise ConfigError(f"{problem} No review was started, so no quota was used.")
+
+    request_id = request_id or make_request_id()
+    branch = current_branch(sel.repo)
+    # The host alone decides when to wait. The container starts with WAIT_FOR_SLOT=0, so it never waits
+    # itself: a slot taken after the host's check is refused there, and the loop below waits again.
+    aborts: list[bool] = []  # one entry per container stop requested after the container started
+
+    def abort_container() -> bool:
+        confirmed = docker.stop_container(docker_context, f"fluffle-{request_id}")
+        aborts.append(confirmed)
+        return confirmed
+
+    while True:
+        if wait:
+            try:
+                _wait_for_slot(state, sel.profile, profile.limit, request_id, sel.rel, branch, cancellation)
+            except (KeyboardInterrupt, WaitCancelledError):
+                state.clear_running(request_id)
+                return EXIT_INTERRUPTED
+            # The checkout may have moved while this review waited; record what the container will see.
+            branch = current_branch(sel.repo)
+            # Resolve an automatic local-only base after waiting so it follows the current HEAD.
+            if automatic_local_base:
+                review_args = pin_uncommitted_base(sel.repo, original_review_args)
+            # The base may have been deleted while this review waited. Refuse before any container starts,
+            # and drop the waiting entry so it does not show as queued.
+            problem = base_problem(sel.repo, review_args)
+            if problem is not None:
+                state.clear_running(request_id)
+                raise ConfigError(f"{problem} No review was started, so no quota was used.")
+        cmd = docker.review_command(
+            context=docker_context,
+            image=image,
+            auth_home=state.auth_home(sel.profile),
+            review_dir=state.review_dir(sel.profile),
+            repo=sel.repo,
+            profile=sel.profile,
+            limit=profile.limit,
+            advisory_limit=not wait,
+            wait=False,
+            request_id=request_id,
+            name=f"fluffle-{request_id}",
+            extra_mounts=_extra_mounts(sel.repo),
+            expected_head=expected_head
+            or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
+            review_args=review_args,
+        )
+        requested_scope, base_commit = _review_scope(sel.repo, review_args)
+        started = utc_iso()
+        with state.transition():
+            # A Stop accepted while the Git checks above ran is honoured here, before Docker is reached.
+            if (cancellation is not None and cancellation.is_set()) or state.cancel_requested(request_id):
+                state.clear_running(request_id)
+                return EXIT_INTERRUPTED
+            state.mark_running(
+                request_id,
+                {
+                    "profile": sel.profile,
+                    "repository": sel.rel,
+                    "branch": branch,
+                    "started_at_utc": started,
+                    "status": "running",
+                    "pid": os.getpid(),
+                },
+            )
+        clock_start = time.monotonic()
+        rc = 1
+        interrupted = False
+        aborts.clear()
+
+        try:
+            options = {"cancellation": cancellation} if cancellation is not None else {}
+            if recoverable_container:
+                options["recoverable_review"] = (docker_context, f"fluffle-{request_id}")
+                if on_create_started is not None:
+                    options["on_create_started"] = on_create_started
+                if on_create_process is not None:
+                    options["on_create_process"] = on_create_process
+                if on_create_settled is not None:
+                    options["on_create_settled"] = on_create_settled
+                if start_guard is not None:
+                    options["start_guard"] = start_guard
+            rc = docker.run_container(cmd, log_path=state.running_log(request_id), on_abort=abort_container, **options)
+            if rc == docker.CANCELLED_BEFORE_START or (
+                rc != 0 and cancellation is not None and cancellation.is_set() and aborts
+            ):
+                # A failure that finished before Stop arrived stays a failure.
+                interrupted = True
+                if aborts and not aborts[-1]:
+                    print(_unconfirmed_stop_warning(docker_context, request_id), file=sys.stderr)
+        except KeyboardInterrupt:
+            interrupted = True
+            rc = EXIT_INTERRUPTED
+            if not (aborts[-1] if aborts else abort_container()):
+                print(_unconfirmed_stop_warning(docker_context, request_id), file=sys.stderr)
+        except OSError as exc:
+            # The live log could not be opened or read. No container is left behind, but the
+            # attempt still belongs in history, so fall through and record it as a failure.
+            print(f"error: could not capture live output: {exc}", file=sys.stderr)
+            if aborts and not aborts[-1]:
+                print(_unconfirmed_stop_warning(docker_context, request_id), file=sys.stderr)
+        except (docker.DockerError, TimeoutError):
+            state.clear_running(request_id)
+            raise
+        if recoverable_container and aborts and not aborts[-1]:
+            state.clear_running(request_id)
+            raise docker.CleanupPendingError("Docker could not confirm container cleanup.")
+        if rc == EXIT_QUOTA and wait and not interrupted:
+            # The container refused: another review took the last slot after the host saw one free.
+            # Nothing ran, so this attempt is not recorded. The live entry stays, back to "waiting", so
+            # Stop and the dashboard log keep working during the pause; it is cleared only at the end.
+            print("Another review took the last slot. Waiting again...", file=sys.stderr)
+            with state.transition():
+                state.mark_running(
+                    request_id,
+                    {
+                        "profile": sel.profile,
+                        "repository": sel.rel,
+                        "branch": branch,
+                        "started_at_utc": started,
+                        "status": "waiting",
+                        "pid": os.getpid(),
+                    },
+                )
+            try:
+                _poll_for_slot(cancellation)
+            except (KeyboardInterrupt, WaitCancelledError):
+                state.clear_running(request_id)
+                return EXIT_INTERRUPTED
+            continue
+        if rc in {137, 143} and state.cancel_requested(request_id):
+            interrupted = True
+        duration = round(time.monotonic() - clock_start, 3)
+        metadata = _runner_metadata(state.running_log(request_id))
+        branch = metadata.pop("branch", branch)
+        state.clear_running(request_id)
+        break
+    finished = utc_iso()
+
+    output = state.review_dir(sel.profile) / f"{request_id}.txt"
+    report_rel = output.relative_to(state.root).as_posix() if output.is_file() else ""
+    agent = (
+        "--agent" in review_args
+        and review_args[:1] != ["findings"]
+        and not {"--usage", "--show-prompts", "--help", "-h"}.intersection(review_args)
+    )
+    context, completion = _agent_events(output if report_rel else state.retained_log(request_id)) if agent else ({}, {})
+    if interrupted:
+        result = "interrupted"
+    elif rc == EXIT_RATE_LIMITED:
+        result = "rate_limited"
+        wait_for, included = rate_limit_details(output if report_rel else state.retained_log(request_id))
+        reset_at = time.time() + wait_for if wait_for else None
+        state.record_provider_limit(sel.profile, reset_at, included)
+        when = f" It resets at {utc_iso(reset_at)}." if reset_at else ""
+        print(
+            f"CodeRabbit's own review limit is reached for {sel.profile}.{when} No Fluffle slot was used.",
+            file=sys.stderr,
+        )
+    elif agent:
+        result = _agent_result(completion, rc)
+        persistence = completion.get("persistence")
+        if isinstance(persistence, dict) and persistence.get("status") == "failed":
+            print("warning: CodeRabbit could not save its local review state. See the review output.", file=sys.stderr)
+    else:
+        result = "failure" if rc else "success"
+
+    evidence = {
+        "provider": "coderabbit",
+        "mode": "agent" if agent else "text",
+        "requested_scope": requested_scope,
+        "duration_seconds": duration,
+        **metadata,
+        **_provider_evidence(context, completion),
+    }
+    if base_commit is not None:
+        evidence["requested_base_commit"] = base_commit
+    state.write_evidence(request_id, evidence)
+
+    state.append_run(
+        {
+            "request_id": request_id,
+            "started_at_utc": started,
+            "finished_at_utc": finished,
+            "profile": sel.profile,
+            "repository": sel.rel,
+            "branch": branch,
+            "output_path": report_rel,
+            "exit_code": str(rc),
+            "result": result,
+        }
+    )
+    if report_rel:
+        print(f"Saved review: {output}")
+    command_exit = EXIT_INTERRUPTED if interrupted else rc or int(result in {"incomplete", "blocked"})
+    print(f"Review {result} (exit {command_exit}). Request id: {request_id}")
+    return command_exit

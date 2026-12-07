@@ -1,0 +1,109 @@
+# Fluffle dashboard
+
+Use `fluffle dashboard --serve` for the live dashboard at `http://127.0.0.1:8765/`.
+Use `fluffle dashboard` to write a read-only HTML snapshot to the state folder.
+The live dashboard can start and stop reviews, stream logs, and open reports.
+[Current user journeys](USER-JOURNEYS.md#fluffle-001)
+
+## Overview
+
+Active reviews show running and queued attempts next to each profile's
+rolling-hour target. The queue position is approximate and ranks reviews
+waiting on the same profile by start time. Reaching the local hourly target
+does not stop a review from being submitted when waiting is off, and
+CodeRabbit can still refuse a submitted review.
+
+Recent requests shows the five newest saved requests. Needs attention
+links to each reviewer's latest failed, blocked, incomplete, refused, or
+stopped attempt. Open an entry to jump to the saved request, with the
+relevant attempt selected when the entry names a reviewer. Earlier
+attempts remain in the request.
+
+## Provider and repository setup
+
+Open **Provider setup** to add a named CodeRabbit profile and set its local
+hourly target. If this is your first live dashboard, choose the folder that
+contains your Git checkouts. Fluffle writes the settings when you save the root.
+
+Select the profile to get its login command. Run the command in a terminal and
+choose the intended CodeRabbit account in the provider's sign-in page. The
+terminal handles any fallback token or callback URL. Use **Check CodeRabbit
+sign-in** to verify the selected profile when you return.
+
+Enter a checkout under the configured root and select **Check repository**.
+The dashboard shows the current mapping or a GitHub-based suggestion when
+available. Select a default reviewer and save. You can change a mapping from
+the same form. Settings changes from the dashboard take effect immediately.
+Changing the configured state directory in `profiles.conf` requires a dashboard
+restart so history and worker commands continue to use the same state. A
+`--state-dir` or `FLUFFLE_STATE_DIR` override keeps taking precedence.
+Changing the `context` record in `profiles.conf` likewise requires a restart, unless a
+`--docker-context` or `FLUFFLE_DOCKER_CONTEXT` override is active.
+If `profiles.conf` disappears after the dashboard loaded it, setup is withheld and
+saves are refused until the file is restored or the dashboard restarts; history and stop controls keep working.
+GitHub ownership does not require a CodeRabbit account with the same name: choose
+an existing CodeRabbit profile as the repository's default when the owner has no
+matching CodeRabbit account. This can use CodeRabbit's free allowance for an
+unmatched repository when eligible.
+**Use checkout in new request** carries over the Git checkout. Choose the
+reviewers for the request yourself.
+
+## Finished standalone runs
+
+The standalone history table shows one row per review started outside a saved request. Open **View** for the raw report or
+**Evidence** for the provider version, requested scope, coverage when reported,
+and elapsed time. Live refresh keeps Evidence open and preserves focus on its
+summary while the row stays visible. **Run again on current checkout** uses
+the same repository and profile. It reads the checkout at launch time.
+
+## Review requests
+
+Select **New review request** to choose the repository, base revision, and one or
+more reviewer profiles. The checklist groups profiles by provider and shows
+each profile's free slots and next slot when full. Select **Review local edits against saved HEAD** to review the working-tree
+changes against the saved HEAD. Select **Include untracked files** to include files that Git does not ignore.
+Waiting is off by default. The selection summary shows which profiles have reached their rolling-hour target. By default
+the request still asks CodeRabbit to review and records the provider’s result. Fluffle uses
+the profiles you choose.
+
+Search review requests by repository, request ID, revision, run ID, provider,
+profile, or result. Open a request to see its stable URL, saved revisions, patch
+checksum when applicable, and every attempt, newest first. Each attempt shows
+its provider, profile, result, and run ID. Expand **Read original report** to
+read it on the same page, including reports from incomplete attempts. You can
+keep reports open while other reviews are running. **Log** opens the attempt's
+live or retained log when available. Polling preserves open reports and
+evidence, keyboard focus, and report scroll position.
+
+Use **Add reviewer to saved change** to select an account that has yet to
+review this request. **Retry saved attempt** starts another run of the same
+saved change on the same account. Both actions submit without waiting for the
+local target. Retry becomes available after any required container cleanup
+and while the reviewer has no active attempt. **Previous attempt** jumps to
+the original run. **Set up a review of the latest checkout** opens a fresh form
+for that repository. Choose a base revision and reviewers before starting it.
+**Stop run** applies to the selected attempt. **Stop outstanding runs** targets
+the request's active and queued attempts. If the launch process exits before
+claiming an attempt, Fluffle marks it as failed. If a worker dies during a
+review, Retry becomes available after Docker confirms the old container is
+gone. A read-only HTML snapshot lists saved attempts and links to the original
+report files alongside it in the state directory.
+
+## Acceptance checks
+
+- A CLI start appears in the dashboard under the same request ID, and the CLI
+  can look up a dashboard request and all its runs. Older review IDs still
+  resolve their original reports.
+- Two CodeRabbit profiles can share one request. A quota refusal, stop, or
+  failure on one profile leaves the other run and its report available.
+- Adding a reviewer after a branch moves uses the saved input. Retrying
+  creates a new run ID under that same request.
+- The live view supports keyboard navigation, visible focus, announced status
+  changes, and long reports on narrow screens. Refresh keeps the selected run
+  and log position. Snapshots remain read-only.
+- The live dashboard stays on loopback. Write actions keep the Host check and
+  `X-Fluffle` header. Render provider output as text and keep credentials and
+  private source out of browser state beyond what the user needs to view.
+
+[Request model](ARCHITECTURE.md#multi-review-requests) ·
+[Milestones](../ROADMAP.md#next-multi-review-requests)

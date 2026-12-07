@@ -1,0 +1,340 @@
+# Fluffle
+
+Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of local Git repositories.
+Each review runs in a disposable Docker container and uses the CodeRabbit account assigned to its
+profile. Fluffle tracks the hourly allowance, keeps review history, and provides a local dashboard
+with live logs and reports.
+
+## Install
+
+You need Git and a running Docker engine that can use Linux containers. Fluffle requires Python
+3.11 or newer and supports macOS, Linux, and Windows. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
+for an isolated CLI installation. Install [GitHub CLI](https://cli.github.com/) and run
+`gh auth login` if you want Fluffle to infer a profile from a repository's GitHub owner.
+
+From a source checkout:
+
+```bash
+uv tool install .
+fluffle --version
+```
+
+After the first PyPI release, install or upgrade without cloning the repository:
+
+```bash
+uv tool install fluffle
+uv tool upgrade fluffle
+```
+
+If your shell cannot find the command, run `uv tool update-shell` and open a new terminal.
+From a development checkout, run `uv run --locked fluffle --help`.
+
+Then prepare the machine:
+
+```bash
+fluffle setup --check   # report what is missing
+fluffle setup           # create ~/.fluffle, offer to install or start a runtime, build the runner image
+```
+
+`fluffle setup` checks Git, the `docker` command, and the Docker daemon. When something is
+missing it shows the install or start command for your system (Homebrew with Colima on macOS,
+apt or dnf on Linux, winget on Windows) and asks before running it. `--yes` runs them without
+asking. The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
+
+## Quick start
+
+```bash
+fluffle setup
+fluffle dash --serve --open
+```
+
+In **Provider setup**, choose your repository root, create a CodeRabbit profile,
+and sign in using the displayed terminal command. Check a local Git checkout and
+map it to its default reviewer. Select reviewers explicitly when you start a
+saved review request. Open the request to read the original reports as they arrive.
+
+For a terminal-only workflow:
+
+```bash
+fluffle add ~/code/projects/service-one
+fluffle doctor
+fluffle review ~/code/projects/service-one --uncommitted --dry-run
+fluffle review ~/code/projects/service-one --uncommitted
+fluffle runs --last 5
+```
+
+Fluffle prompts before creating settings and offers CodeRabbit sign-in for a new profile.
+Use `fluffle add <repo> --profile <name>` to choose a profile explicitly. The dry run
+prints the container command without starting the review. Use the run ID with
+`fluffle logs <id>` to read its output or `fluffle stop <id>` to stop it.
+
+With Colima, make sure the VM shares both the repository and the state directory.
+Use `fluffle --docker-context <context> doctor` to check a particular context.
+
+### Where settings live
+
+The default settings file is `~/.fluffle/profiles.conf` on macOS, Linux, and Windows.
+Fluffle checks `--config`, `FLUFFLE_CONFIG`, and an existing `./profiles.conf` before using it.
+Fluffle stores reports, credentials and quota data in `~/.fluffle/state` by default.
+Set `--state-dir`, `FLUFFLE_STATE_DIR` or the `state` record to override it, in that order.
+
+The `root` record in `profiles.conf` is the parent directory for the repositories you review.
+If you move that directory, update `root` and keep each `repo` path relative to it. You can
+move the Fluffle source checkout independently of this setting.
+
+### Onboarding with GitHub
+
+`fluffle add <repo>` reads the repository's `origin` remote and your GitHub accounts from `gh`.
+
+- If the owner is an account you are signed in to with `gh`, or an organization your active account belongs to, the repository is mapped to a profile named after that owner, with no further questions beyond one confirmation.
+- Remotes through SSH aliases (for example `git@github-work:team/app`) are resolved with `ssh -G`, so a second account behind an alias works. An `https://` remote is matched on its literal host only, because git does not use SSH aliases for HTTPS.
+- For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. This lets CodeRabbit apply its free allowance for unmatched repositories when eligible. A name not already configured creates a new profile instead.
+- `--profile` is an explicit onboarding choice. Fluffle does not switch profiles automatically. For a one-run choice without changing the repository mapping, use `fluffle review <repo> --profile NAME`.
+- `profiles.conf` is changed only after you confirm. A `.bak` copy is kept, and the change is reverted if the new file does not parse.
+- CodeRabbit's own sign-in is separate. The browser decides which CodeRabbit account is used, so check it when the sign-in page opens.
+
+## Review a saved change with several profiles
+
+```bash
+fluffle request start ~/code/projects/service-one --base main --profile team-a --profile team-b
+fluffle request show REQUEST_ID
+fluffle request add REQUEST_ID --profile team-c
+fluffle request retry REQUEST_ID RUN_ID
+fluffle request stop REQUEST_ID
+```
+
+Fluffle resolves the base and head when you start the request. By default it reviews
+committed changes. Use `--uncommitted` to review local changes against the saved
+HEAD and add `--include-untracked` to include files that Git does not ignore. The saved input lives in
+private Fluffle state. Adding a reviewer or retrying
+uses that input even after you switch branches. Each attempt has a run ID for
+`fluffle logs RUN_ID` and a separate result in the dashboard.
+
+A request saves Git objects and a patch, so it refuses checkouts that track Git LFS
+files, and local edits inside a submodule. Commit or stash those edits, or use
+`fluffle review` for that checkout.
+
+Each profile uses its own allowance. A quota refusal on one profile leaves the
+other runs available. Pass `--wait` to wait for an available slot. To stop an
+individual attempt, pass its run ID after the request ID. After a Docker create
+timeout, Retry checks the original daemon before it starts a new attempt.
+
+## Authentication
+
+Each profile needs one of these. Neither stores credentials in the repository or in the run index.
+
+**Browser login (default).** Run `fluffle login <profile>`. It starts CodeRabbit's sign-in flow inside a disposable container and saves the login in that profile's private credential directory. Check it with `fluffle status <profile>`. If the saved session needs to be replaced, run `fluffle login <profile> --relogin`; Fluffle signs out the saved session first, verifies it was cleared, then starts a new browser login.
+
+**API key.** If you hold a CodeRabbit API key for the account, pass it with the review.
+
+```bash
+fluffle review /path/to/repo --uncommitted --api-key "$CODERABBIT_API_KEY"
+```
+
+Fluffle forwards `--api-key` and `--region` to CodeRabbit. Dry-run output shows `--api-key <redacted>`. Treat CodeRabbit output and reports as private.
+
+When using a key, keep these limits in mind.
+
+1. Make sure the key belongs to the account the profile is mapped to. The runner cannot check this for you.
+2. Keep it out of shell history. Load it from a file or a secret manager into an environment variable rather than typing it on the command line.
+3. A command-line argument is visible to other programs running as the same user while the review runs. On a shared machine, prefer the browser login.
+
+If a login stops working, `fluffle status <profile>` shows it as not signed in. Sign in again, or pass a current API key.
+
+## Command help
+
+Run `fluffle --help` for all commands and `fluffle <command> --help` for command options.
+Help also works after the repository or profile argument. `fluffle login PROFILE --relogin` forces a fresh CodeRabbit browser login.
+Put global options, such as `--config` and `--docker-context`, before the command.
+
+| Command | Use |
+|---|---|
+| `add` | Map a Git repository to a CodeRabbit profile. |
+| `login`, `status`, `list` | Sign in, check authentication, or list profile mappings and usage. |
+| `review`, `batch` | Review one repository or run the jobs in a file. |
+| `request` | Save one Git change and review it with one or more named CodeRabbit profiles. |
+| `history` (`runs`), `logs`, `stop` | Find a review, read its output, or stop it by ID. |
+| `dashboard` (`dash`) | Write an HTML snapshot or serve the live dashboard. |
+| `check-config` (`check`), `doctor` | Validate settings and check your environment. |
+| `coderabbit-version` | Print the upstream CLI version in the runner image. |
+| `usage` | Show CodeRabbit review allowance and billing-period usage for one profile. |
+| `upstream` | Forward a CodeRabbit command and return its terminal output and exit code. |
+
+See [CodeRabbit CLI compatibility](docs/CODERABBIT.md) for the runner version, supported commands, and current gaps.
+| `completion` | Generate a tab-completion script for your shell. |
+
+Pass Fluffle review options such as `--dry-run`, `--profile`, and `--wait` before or
+after the repository path. Put CodeRabbit options such as `--base`, `--dir`, and
+`--uncommitted` after the path. A literal `--` ends Fluffle option handling for the review.
+
+```bash
+fluffle review ~/code/app --base main --dir src --dry-run
+fluffle review --profile team-b ~/code/app --uncommitted
+fluffle review ~/code/app --uncommitted --wait
+fluffle --config ~/settings/profiles.conf list --json
+```
+
+### Shell completions
+
+Load the script in your current shell. To load it in future sessions, put the same line in
+your shell's startup file. For Zsh, run `autoload -Uz compinit && compinit` first if your
+configuration has yet to initialize completions.
+
+| Shell | Command |
+|---|---|
+| Bash | `eval "$(fluffle completion bash)"` |
+| Zsh | `eval "$(fluffle completion zsh)"` |
+| Fish | `fluffle completion fish \| source` |
+| PowerShell | `fluffle completion powershell \| Out-String \| Invoke-Expression` |
+
+Completion reads the CLI parser and offers Fluffle commands, aliases and options.
+It runs without profile settings or Docker.
+
+### Repositories without commits
+
+CodeRabbit resolves the branch from `HEAD`, so a repository with no commits may fail. By default the runner warns, runs the review anyway, and records any failure in the run index, where it appears in `history` and on the dashboard. Pass `--preflight` to refuse such a repository before any container starts. A refused run uses no quota.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success (or a dry run) |
+| 1 | Review or infrastructure failure (Docker, build, daemon). Recorded in the run index |
+| 2 | Usage or configuration error. Nothing started |
+| 75 | The profile's hourly allowance is used up. Retry later or use `--wait` |
+| 78 | The profile is not signed in |
+| 130 | Interrupted. Recorded in the run index |
+
+### Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `FLUFFLE_CONFIG` | Path to profiles.conf |
+| `FLUFFLE_STATE_DIR` | State directory (default: `~/.fluffle/state`) |
+| `FLUFFLE_DOCKER_CONTEXT` | Docker context, e.g. `colima-<profile>` or `desktop-linux` |
+| `FLUFFLE_SOURCE` | Folder with a different Dockerfile to build the image from (normally not needed) |
+| `FLUFFLE_PII_DENYLIST` | Local file of terms the PII scanner must reject (contributors only) |
+
+## Parallel reviews and batches
+
+Several reviews can run at once. Each profile may run up to its hourly allowance concurrently, and different profiles run in parallel. The hourly count is still exact: each container claims its slot under a file lock on the profile's ledger, so two starts cannot both take the last slot.
+
+Put the jobs in a file (outside the repository if it names your repositories), one per line:
+
+```text
+/path/to/your/code/service-one --base-commit <sha> --dir apps
+/path/to/your/code/service-one --base-commit <sha> --dir packages/db
+/path/to/your/code/website --profile team-b --uncommitted
+```
+
+```bash
+fluffle batch jobs.txt --jobs 4
+```
+
+Each non-empty, non-comment line has the form `<repository-path> [--profile NAME] [CodeRabbit options...]`. The profile override, when present, must immediately follow the repository path. Quote paths or option values containing spaces with single or double quotes. On Windows, the jobs file preserves backslashes in drive and UNC paths. Fluffle sends each submitted job to its selected profile. Pass `--wait` to hold jobs at the local hourly target. Use a positive worker count with `--jobs`. Use `fluffle review` for Fluffle options such as `--dry-run` and `--preflight`. Ctrl+C cancels waiting jobs and asks Docker to stop active reviews. The batch summary includes completed results and per-job exit codes.
+
+Linked git worktrees are supported. The runner mounts the shared `.git` directory read-only at its own path, so a worktree reviews like any repository.
+
+## Quota and profile overrides
+
+Three user journeys cover a busy profile and a one-off profile choice.
+
+**Without `--wait` (the default).** Fluffle warns when the chosen profile reaches its local hourly target and still sends the review to CodeRabbit. The provider can accept it or refuse it under its own plan limit. Fluffle records the result and reports the reset time when available. New profiles default to a target of 20 per rolling hour.
+
+**A full profile, with `--wait`.** The host waits, and the dashboard shows its position among reviews waiting for that profile. When a slot opens, the review starts. The container checks the ledger again under its lock. If another review took the last slot in between, the container refuses without running CodeRabbit, and the runner prints `Another review took the last slot. Waiting again...` and waits again. A refused attempt is not recorded, so the run index has one row for the review that actually ran.
+
+**A one-run profile override (`--profile NAME`).** The review runs on the named profile, and the repository's mapping in `profiles.conf` does not change, so the next run uses the mapped profile again. The override uses the selected profile’s hourly target and provider account. Nothing falls back to another profile automatically.
+
+```bash
+fluffle review --profile team-b ~/code/app --uncommitted
+```
+
+On the dashboard, a start shows as accepted only after the container prints its admission line. If the launch fails or CodeRabbit refuses it, the dashboard shows the runner’s reason.
+
+## Configure profiles.conf
+
+```text
+root /path/to/your/code          # relative to this file if not absolute
+profile team-a 20                # profile name, target per rolling hour
+repo projects/service-one team-a # path under root, profile it uses
+```
+
+- Each repository appears once and maps to one profile.
+- Paths must stay under `root`. `..`, absolute paths, and drive letters are rejected.
+- Fluffle writes a `root-json` record only when a configured root needs escaping, such as a path with trailing spaces or line breaks. Existing `root` values remain literal.
+- `profiles.conf` is git-ignored because it names your repositories. Only `profiles.conf.example` is committed.
+- You can keep `profiles.conf` and the state directory outside the repository. Set `--config` and `--state-dir`.
+
+## The dashboard
+
+`fluffle dashboard` writes a self-contained `dashboard.html` into the state directory. It has no network dependencies.
+
+`fluffle dashboard --serve` serves a live page on `http://127.0.0.1:8765/`.
+
+- Loopback only. Requests with any other `Host` header are refused, which blocks DNS-rebinding attacks.
+- Refreshes review history every four seconds and streams logs for active reviews.
+- Starts, stops, and reruns reviews through the local server.
+- Shows per-profile quota bars and the next free slot.
+- Filters runs by profile, result, and text.
+- Shows incomplete, skipped, reused, and gate-blocked CodeRabbit agent-mode runs in review history.
+- Opens any report in a dialog. Report text is inserted with `textContent`, never as HTML.
+- Sends a strict Content-Security-Policy with a per-page nonce, and no third-party resources.
+
+See the [dashboard guide](docs/DASHBOARD.md) and [user journeys](docs/USER-JOURNEYS.md)
+for setup, live review, and history workflows.
+
+Times default to your computer's time zone. Use `--tz` with an IANA name such as `Asia/Kolkata` or `UTC`.
+
+## Security and platform support
+
+Fluffle mounts the repository and the chosen profile's credentials read-only during a review.
+The container has a read-only root filesystem, drops Linux capabilities, and uses no Docker
+socket. CodeRabbit receives review input, and reports can contain source excerpts. Treat
+`~/.fluffle/state`, logs, and dashboard screenshots as private.
+
+The dashboard listens on loopback. Use the live dashboard from the machine running Fluffle.
+See [SECURITY.md](SECURITY.md) for the reporting process and [architecture](docs/ARCHITECTURE.md)
+for container and dashboard details.
+
+The runner targets `linux/arm64` and `linux/amd64`. Use the native ARM image on Apple Silicon.
+On Windows, use Docker Desktop in Linux container mode and keep the state directory under your
+private user profile.
+
+## Development and releases
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and [the release guide](docs/RELEASING.md)
+for building and verifying distributions before publishing.
+
+## Troubleshooting
+
+- **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`.
+- **`bind source path does not exist`:** the state directory or repository is not under a path the Docker engine shares. Move them under a shared folder, or change the Colima mount.
+- **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current `--api-key`.
+- **Allowance used (exit 75):** wait for the next slot, or add `--wait`. The dashboard shows the exact time.
+- **`has no profile mapping`:** add one `repo <path> <profile>` line to `profiles.conf`.
+- **`Too many files` from CodeRabbit:** narrow the scope with `--base`, `--dir`, or a single commit. The runner warns when a scope exceeds 150 files.
+- **Review failed on a repository without commits.** Create the first commit or pass `--preflight` to refuse the run before starting a container.
+- **Ledger and run index disagree:** the ledger is written by the container when a review starts. The run index is written by the host when a run ends. A run that fails before the container starts appears in neither.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## Documentation
+
+| Document | For |
+|---|---|
+| [AGENTS.md](AGENTS.md) | Repository instructions for coding agents. |
+| [CLAUDE.md](CLAUDE.md) | Claude Code notes. Points to AGENTS.md. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the modules, files and security model fit together. |
+| [Dashboard](docs/DASHBOARD.md) | Provider setup, saved requests, history, and reports. |
+| [User journeys](docs/USER-JOURNEYS.md) | Tasks users can complete today and planned multi-review workflows. |
+| [CodeRabbit](docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
+| [PR-Agent](docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
+| [Reviewer research](docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
+| [Release guide](docs/RELEASING.md) | Check, package, and publish an approved candidate. |
+| [ROADMAP.md](ROADMAP.md) | What is done, what is next, and the decisions on record. |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each release. |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to set up, test and send a change. |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the threat model. |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Participation standards and reporting. |

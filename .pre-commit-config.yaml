@@ -1,0 +1,26 @@
+# Optional alternative to .githooks/ for people who use the pre-commit framework.
+# Both run the same checks, so the gate is identical whichever you choose.
+#   uv tool install pre-commit && pre-commit install --hook-type pre-commit --hook-type pre-push
+# Versions are pinned. Update them deliberately, together with CI.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        name: gitleaks (staged changes)
+        args: ["--config", ".gitleaks.toml"]
+
+  - repo: local
+    hooks:
+      - id: check-staged
+        name: quality and secret gate (staged)
+        entry: uv run --locked python scripts/check.py --mode staged
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+      - id: check-full
+        name: quality and secret gate (full)
+        entry: uv run --locked python scripts/check.py --mode full
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

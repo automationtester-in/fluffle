@@ -1,0 +1,711 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fluffle.config import ConfigError
+from fluffle.request_store import RequestStore, _shallow_boundary
+from fluffle.state import State
+
+
+def git(path: Path, *args: str, check: bool = True) -> str:
+    return subprocess.run(
+        ["git", "-C", str(path), "-c", "commit.gpgsign=false", *args],
+        check=check,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
+    ).stdout.strip()
+
+
+class RequestStoreTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        global_config = self.root / "global-gitconfig"
+        global_config.write_text("", encoding="utf-8")
+        global_config_patch = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)})
+        global_config_patch.start()
+        self.addCleanup(global_config_patch.stop)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "user@example.com")
+        git(self.repo, "config", "user.name", "alice-example")
+        (self.repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "base")
+        credentialed_origin = "https://user:" + "secret" + "@github.com/example/repo.git?token=bad"
+        git(self.repo, "remote", "add", "origin", credentialed_origin)
+        self.store = RequestStore(State(self.root / "state"))
+
+    def test_legacy_grouped_data_migrates_without_moving_requests_profile_files(self) -> None:
+        state = State(self.root / "migration-state")
+        legacy = state.data_dir / "requests"
+        (legacy / "records" / "req-example").mkdir(parents=True)
+        (legacy / "records" / "req-example" / "request.json").write_text("{}", encoding="utf-8")
+        (legacy / "runs").mkdir()
+        (legacy / "runs" / "run-example.json").write_text("{}", encoding="utf-8")
+        (legacy / "packs").mkdir()
+        (legacy / "packs" / "pack-example.pack").write_bytes(b"fixture")
+        (legacy / "review.txt").write_text("profile history", encoding="utf-8")
+
+        migrated = RequestStore(state)
+
+        self.assertTrue((migrated.records / "req-example" / "request.json").is_file())
+        self.assertTrue((migrated.runs_dir / "run-example.json").is_file())
+        self.assertEqual((migrated.root / "packs" / "pack-example.pack").read_bytes(), b"fixture")
+        self.assertEqual((legacy / "review.txt").read_text(encoding="utf-8"), "profile history")
+        self.assertFalse((legacy / "records").exists())
+
+    def test_legacy_migration_ignores_missing_or_profile_only_directory(self) -> None:
+        state = State(self.root / "empty-migration-state")
+        legacy = state.data_dir / "requests"
+        legacy.mkdir(parents=True)
+        (legacy / "run-report.txt").write_text("profile history", encoding="utf-8")
+        migrated = RequestStore(state)
+        self.assertFalse(migrated.root.exists())
+        self.assertEqual((legacy / "run-report.txt").read_text(encoding="utf-8"), "profile history")
+
+    def test_legacy_migration_refuses_conflicting_store_entries(self) -> None:
+        state = State(self.root / "conflicting-migration-state")
+        legacy = state.data_dir / "requests"
+        (legacy / "records").mkdir(parents=True)
+        (legacy / "records" / "legacy.json").write_text("{}", encoding="utf-8")
+        destination = state.data_dir / ".fluffle-requests" / "records"
+        destination.mkdir(parents=True)
+        with self.assertRaisesRegex(ConfigError, "Both legacy and current"):
+            RequestStore(state)
+        self.assertTrue((legacy / "records" / "legacy.json").is_file())
+
+    def test_add_runs_rejects_duplicate_profiles(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        with self.assertRaisesRegex(ConfigError, "Choose each profile only once"):
+            self.store.add_runs(request["id"], ["team-a", "team-a"])
+
+    def test_create_with_runs_rejects_duplicate_profiles_before_publishing(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "Choose each profile only once"):
+            self.store.create(self.repo, "example/repo", base="HEAD", profiles=["team-a", "team-a"])
+        self.assertEqual(self.store.list(), [])
+
+    def test_create_rejects_git_replacement_refs(self) -> None:
+        (self.repo / "tracked.txt").write_text("replacement\n", encoding="utf-8")
+        git(self.repo, "add", "tracked.txt")
+        git(self.repo, "commit", "-qm", "replacement")
+        replacement = git(self.repo, "rev-parse", "HEAD")
+        original = git(self.repo, "rev-parse", "HEAD^")
+        git(self.repo, "replace", replacement, original)
+        with self.assertRaisesRegex(ConfigError, "replacement refs"):
+            self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(self.store.list(), [])
+
+    def test_add_runs_blocks_a_terminal_attempt_with_unconfirmed_cleanup(self) -> None:
+        request, (attempt,) = self.store.create_with_runs(self.repo, "example/repo", base="HEAD", profiles=["team-a"])
+        self.store.update_run(
+            request["id"], attempt["id"], status="failure", execution_claim="claimed", docker_cleanup_confirmed=False
+        )
+        with self.assertRaisesRegex(ConfigError, "unconfirmed Docker cleanup"):
+            self.store.add_runs(request["id"], ["team-a"])
+
+    def test_untracked_nested_repository_is_rejected_when_included(self) -> None:
+        nested = self.repo / "nested"
+        nested.mkdir()
+        git(nested, "init", "-q")
+        git(nested, "config", "user.email", "user@example.com")
+        git(nested, "config", "user.name", "alice-example")
+        (nested / "contents.txt").write_text("private nested contents\n", encoding="utf-8")
+        git(nested, "add", ".")
+        git(nested, "commit", "-qm", "nested")
+        with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+
+    def test_create_read_list_and_materialize_local_patch(self) -> None:
+        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        (self.repo / "new.txt").write_text("new\n", encoding="utf-8")
+        request = self.store.create(self.repo, "fallback", base="main", local=True, include_untracked=True)
+        self.assertEqual(request["repository"], "fallback")
+        self.assertEqual(request["provider_origin"], "https://github.com/example/repo")
+        self.assertIsNotNone(request["patch_sha256"])
+        stored = self.store.read(request["id"])
+        self.assertEqual({key: stored[key] for key in request}, request)
+        self.assertEqual(self.store.list()[0]["id"], request["id"])
+        (self.repo / "tracked.txt").write_text("edited after capture\n", encoding="utf-8")
+        (self.repo / "new.txt").unlink()
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_text(), "changed\n")
+            self.assertEqual((restored / "new.txt").read_text(), "new\n")
+            self.assertEqual(git(restored, "diff", "--cached", "--name-only"), "new.txt\ntracked.txt")
+            self.assertEqual(git(restored, "branch", "--show-current"), git(self.repo, "branch", "--show-current"))
+        self.assertNotIn("pack", stored)
+        self.assertNotIn("patch", stored)
+        self.assertNotIn("source_path", stored)
+
+    def test_identical_revisions_reuse_pack_with_independent_patches(self) -> None:
+        first = self.store.create(self.repo, "example/repo", base="HEAD")
+        (self.repo / "tracked.txt").write_text("saved edit\n", encoding="utf-8")
+        with patch("fluffle.request_store.subprocess.run", wraps=subprocess.run) as run:
+            second = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        self.assertFalse(any("pack-objects" in call.args[0] for call in run.call_args_list))
+        first_pack = self.store.records / first["id"] / "objects.pack"
+        second_pack = self.store.records / second["id"] / "objects.pack"
+        self.assertTrue(first_pack.samefile(second_pack))
+        for path in (self.store.root / "packs").glob("*.pack"):
+            path.unlink()
+        self.repo.rename(self.root / "renamed")
+        with self.store.materialize(first["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_text(encoding="utf-8"), "base\n")
+        with self.store.materialize(second["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_text(encoding="utf-8"), "saved edit\n")
+
+    def test_pack_is_copied_on_a_filesystem_without_hard_links(self) -> None:
+        with patch("fluffle.request_store.os.link", side_effect=OSError("hard links unavailable")):
+            request = self.store.create(self.repo, "example/repo", base="HEAD")
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "rev-parse", "HEAD"), request["head"])
+
+    def test_transfer_launch_changes_only_selected_pending_attempts(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD", profiles=["team-a", "team-b", "team-c"])
+        first, second, third = self.store.runs(request["id"])
+        self.store.update_run(request["id"], second["id"], status="stopped")
+        self.store.transfer_launch(request["id"], {first["id"], second["id"]}, os.getpid() + 1)
+        transferred, stopped, untouched = self.store.runs(request["id"])
+        self.assertEqual(transferred["launch_pid"], os.getpid() + 1)
+        self.assertEqual(stopped["launch_pid"], os.getpid())
+        self.assertEqual(untouched, third)
+
+    def test_patch_prefixes_override_noprefix_and_restore_whitespace_exactly(self) -> None:
+        git(self.repo, "config", "diff.noprefix", "true")
+        (self.repo / "tracked.txt").write_text("changed with trailing spaces  \n", encoding="utf-8")
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        patch_file = self.store.records / request["id"] / "changes.patch"
+        self.assertIn(b"diff --git a/tracked.txt b/tracked.txt", patch_file.read_bytes())
+        self.assertIn(b"+changed with trailing spaces  ", patch_file.read_bytes())
+
+        global_config = self.root / "gitconfig"
+        global_config.write_text("[apply]\n\twhitespace = fix\n", encoding="utf-8")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)}):
+            with self.store.materialize(request["id"]) as restored:
+                self.assertEqual((restored / "tracked.txt").read_bytes(), b"changed with trailing spaces  \n")
+
+    def test_capture_is_discarded_if_head_moves_before_publish(self) -> None:
+        original_run = subprocess.run
+        moved = False
+
+        def move_during_pack(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            nonlocal moved
+            result = original_run(args, **kwargs)
+            if "pack-objects" in args and not moved:
+                moved = True
+                (self.repo / "tracked.txt").write_text("moved\n", encoding="utf-8")
+                git(self.repo, "add", "tracked.txt")
+                git(self.repo, "commit", "-qm", "moved")
+            return result
+
+        with patch("fluffle.request_store.subprocess.run", side_effect=move_during_pack):
+            with self.assertRaisesRegex(ConfigError, "checkout moved"):
+                self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        self.assertEqual(list(self.store.records.glob("req-*")), [])
+
+    def test_local_capture_rejects_worktree_changes_during_capture(self) -> None:
+        (self.repo / "tracked.txt").write_text("first edit\n", encoding="utf-8")
+        capture = self.store._capture_patch
+        calls = 0
+
+        def edit_during_capture(repo, original, include_untracked):
+            nonlocal calls
+            result = capture(repo, original, include_untracked)
+            calls += 1
+            if calls == 1:
+                (self.repo / "tracked.txt").write_text("second edit\n", encoding="utf-8")
+            return result
+
+        with (
+            patch.object(self.store, "_capture_patch", side_effect=edit_during_capture),
+            self.assertRaisesRegex(ConfigError, "Local changes moved"),
+        ):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        self.assertEqual(self.store.list(), [])
+
+    def test_committed_request_and_run_records(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="main")
+        self.assertIsNone(request["patch_sha256"])
+        runs = self.store.add_runs(request["id"], ["team-a", "team-b"])
+        self.assertEqual([r["status"] for r in runs], ["pending", "pending"])
+        updated = self.store.update_run(request["id"], runs[0]["id"], status="complete", reason="done")
+        self.assertEqual(updated["status"], "complete")
+        self.assertEqual(self.store.runs(request["id"])[0]["reason"], "done")
+
+    def test_saved_base_branch_does_not_overwrite_matching_source_branch(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-qb", "fluffle-base")
+        path = self.repo / "tracked.txt"
+        path.write_text("new head\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "new head")
+        head = git(self.repo, "rev-parse", "HEAD")
+        request = self.store.create(self.repo, "example/repo", base=base)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "config", "coderabbit.baseBranch"), "fluffle-base-commit")
+            self.assertEqual(git(restored, "rev-parse", "origin/HEAD"), base)
+            self.assertEqual(git(restored, "rev-parse", "HEAD"), head)
+
+    def test_saved_base_branch_avoids_namespace_collision_with_source_branch(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-qb", "fluffle-base/topic")
+        request = self.store.create(self.repo, "example/repo", base=base)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "config", "coderabbit.baseBranch"), "fluffle-base-commit")
+            self.assertEqual(git(restored, "rev-parse", "origin/HEAD"), base)
+            self.assertEqual(git(restored, "branch", "--show-current"), "fluffle-base/topic")
+
+    def test_patch_capture_uses_temporary_objects_for_linked_worktree(self) -> None:
+        linked = self.root / "linked"
+        git(self.repo, "worktree", "add", "-qb", "linked-branch", str(linked), "HEAD")
+        object_dir = Path(git(linked, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+        before = {path.relative_to(object_dir) for path in object_dir.rglob("*") if path.is_file()}
+        (linked / "tracked.txt").write_text("linked edit\n", encoding="utf-8")
+        request = self.store.create(linked, "example/repo", base="HEAD", local=True)
+        after = {path.relative_to(object_dir) for path in object_dir.rglob("*") if path.is_file()}
+        self.assertEqual(after, before)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_text(), "linked edit\n")
+
+    def test_patch_uses_explicit_unified_context(self) -> None:
+        git(self.repo, "config", "diff.context", "0")
+        (self.repo / "tracked.txt").write_text("before\nbase\nafter\n", encoding="utf-8")
+        git(self.repo, "add", "tracked.txt")
+        git(self.repo, "commit", "-qm", "context")
+        (self.repo / "tracked.txt").write_text("before\nchanged\nafter\n", encoding="utf-8")
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        patch_data = (self.store.records / request["id"] / "changes.patch").read_bytes()
+        self.assertIn(b" before", patch_data)
+        self.assertIn(b" after", patch_data)
+
+    def test_invalid_and_unknown_ids_and_checksum(self) -> None:
+        with self.assertRaises(ConfigError):
+            self.store.read("../escape")
+        with self.assertRaisesRegex(ConfigError, "unknown request"):
+            self.store.read("req-unknown")
+        (self.repo / "tracked.txt").write_text("patch\n", encoding="utf-8")
+        request = self.store.create(self.repo, "example/repo", base="main", local=True)
+        path = self.store.records / request["id"] / "changes.patch"
+        path.write_bytes(b"invalid")
+        with self.assertRaisesRegex(ConfigError, "checksum"):
+            with self.store.materialize(request["id"]):
+                pass
+
+    def test_deleted_checkout_and_branch_movement(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        original_head = request["head"]
+        (self.repo / "tracked.txt").write_text("moved\n", encoding="utf-8")
+        git(self.repo, "add", "tracked.txt")
+        git(self.repo, "commit", "-qm", "later")
+
+        self.repo.rename(self.root / "former-checkout")
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "rev-parse", "HEAD"), original_head)
+            self.assertEqual((restored / "tracked.txt").read_text(), "base\n")
+
+    def test_staged_addition_is_saved_without_untracked_scope(self) -> None:
+        (self.repo / "staged file.txt").write_text("staged\n", encoding="utf-8")
+        (self.repo / "loose.txt").write_text("loose\n", encoding="utf-8")
+        git(self.repo, "add", "staged file.txt")
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertTrue((restored / "staged file.txt").exists())
+            self.assertFalse((restored / "loose.txt").exists())
+
+    def test_save_local_scope_without_a_remote_and_validate_its_flags(self) -> None:
+        git(self.repo, "remote", "remove", "origin")
+        with self.assertRaisesRegex(ConfigError, "only together with local edits"):
+            self.store.create(self.repo, "example/repo", base="HEAD", include_untracked=True)
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "remote"), "")
+            self.assertEqual(git(restored, "status", "--porcelain"), "")
+        (self.repo / ".git" / "index").write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ConfigError, "could not read repository|save local changes"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+
+    def test_unresolved_git_index_conflict_is_refused(self) -> None:
+        path = self.repo / "tracked.txt"
+        git(self.repo, "checkout", "-qb", "other")
+        path.write_text("other\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "other")
+        git(self.repo, "checkout", "-q", "main")
+        path.write_text("main\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "main")
+        git(self.repo, "merge", "other", check=False)
+        with self.assertRaisesRegex(ConfigError, "Resolve Git index conflicts"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+
+    def test_shallow_history_is_still_readable_in_the_saved_checkout(self) -> None:
+        path = self.repo / "tracked.txt"
+        for content in ("first", "second"):
+            path.write_text(content, encoding="utf-8")
+            git(self.repo, "commit", "-qam", content)
+        shallow = self.root / "shallow"
+        git(self.root, "clone", "-q", "--depth=2", self.repo.resolve().as_uri(), str(shallow))
+        request = self.store.create(shallow, "shallow", base="HEAD^")
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "rev-parse", "--is-shallow-repository"), "true")
+            self.assertEqual(git(restored, "rev-list", "--count", "HEAD"), "2")
+            self.assertEqual(git(restored, "rev-parse", "HEAD^"), request["base"])
+
+    def test_pack_uses_captured_boundary_when_a_fetch_changes_and_restores_it(self) -> None:
+        path = self.repo / "tracked.txt"
+        for content in ("first", "second", "third"):
+            path.write_text(content, encoding="utf-8")
+            git(self.repo, "commit", "-qam", content)
+        shallow = self.root / "shallow"
+        git(self.root, "clone", "-q", "--depth=3", self.repo.resolve().as_uri(), str(shallow))
+        boundary = shallow / ".git" / "shallow"
+        captured = boundary.read_bytes()
+        newer = (git(shallow, "rev-parse", "HEAD^") + "\n").encode("ascii")
+        original_run = subprocess.run
+
+        def change_boundary_during_pack(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            if "pack-objects" not in args:
+                return original_run(args, **kwargs)
+            boundary.write_bytes(newer)
+            try:
+                return original_run(args, **kwargs)
+            finally:
+                boundary.write_bytes(captured)
+
+        with patch("fluffle.request_store.subprocess.run", side_effect=change_boundary_during_pack):
+            request = self.store.create(shallow, "shallow", base="HEAD^")
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "rev-list", "--count", "HEAD"), "3")
+            self.assertEqual((restored / ".git" / "shallow").read_bytes(), captured)
+
+    def test_shallow_boundary_rejects_an_unreadable_file(self) -> None:
+        with (
+            patch("fluffle.request_store._git", side_effect=["true", str(self.root / "missing-shallow")]),
+            self.assertRaisesRegex(ConfigError, "could not read the repository's shallow boundary"),
+        ):
+            _shallow_boundary(self.repo)
+
+    def test_shallow_boundary_change_before_pack_is_refused(self) -> None:
+        with (
+            patch("fluffle.request_store._shallow_boundary", side_effect=["", "changed"]),
+            self.assertRaisesRegex(ConfigError, "shallow checkout changed"),
+        ):
+            self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(self.store.list(), [])
+
+    def test_shallow_boundary_change_after_pack_generation_is_refused(self) -> None:
+        with (
+            patch("fluffle.request_store._shallow_boundary", side_effect=["", "", "changed"]),
+            self.assertRaisesRegex(ConfigError, "shallow checkout changed"),
+        ):
+            self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(list((self.store.root / "packs").glob("*.pack")), [])
+
+    def test_shallow_boundary_change_after_pack_link_is_refused(self) -> None:
+        with (
+            patch("fluffle.request_store._shallow_boundary", side_effect=["", "", "", "changed"]),
+            self.assertRaisesRegex(ConfigError, "shallow checkout changed"),
+        ):
+            self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(self.store.list(), [])
+
+    def test_shallow_boundary_change_before_publish_is_refused(self) -> None:
+        with (
+            patch("fluffle.request_store._shallow_boundary", side_effect=["", "", "", "", "changed"]),
+            self.assertRaisesRegex(ConfigError, "shallow checkout changed"),
+        ):
+            self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(self.store.list(), [])
+
+    def test_request_and_initial_attempts_are_published_together(self) -> None:
+        write = self.store._write
+
+        def fail_runs(path, value):
+            if path.name == "runs.json":
+                raise OSError("write failed")
+            write(path, value)
+
+        with patch.object(self.store, "_write", side_effect=fail_runs), self.assertRaisesRegex(OSError, "write failed"):
+            self.store.create(self.repo, "example/repo", base="HEAD", profiles=["team-a"])
+        self.assertEqual(self.store.list(), [])
+        request = self.store.create(self.repo, "example/repo", base="HEAD", profiles=["team-a", "team-b"])
+        self.assertEqual([row["profile"] for row in self.store.runs(request["id"])], ["team-a", "team-b"])
+
+    def test_earlier_grouped_run_record_can_still_be_read(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD", profiles=["team-a"])
+        original = self.store.records / request["id"] / "runs.json"
+        self.store.runs_dir.mkdir()
+        original.rename(self.store.runs_dir / f"{request['id']}.json")
+        self.assertEqual(self.store.runs(request["id"])[0]["profile"], "team-a")
+        self.assertEqual(self.store.runs("some-unknown-request"), [])
+
+    def test_state_inside_checkout_is_refused_before_local_capture(self) -> None:
+        store = RequestStore(State(self.repo / "local-state"))
+        with self.assertRaisesRegex(ConfigError, "Move the Fluffle state directory"):
+            store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+
+    def test_bad_base_ref(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "resolve request base"):
+            self.store.create(self.repo, "example/repo", base="--bad-ref")
+
+    def test_empty_or_blank_base_is_rejected(self) -> None:
+        for base in ("", "   "):
+            with self.subTest(base=base), self.assertRaisesRegex(ConfigError, "non-empty base"):
+                self.store.create(self.repo, "example/repo", base=base)
+
+    def test_nul_base_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "cannot contain a NUL"):
+            self.store.create(self.repo, "example/repo", base="HEAD\0bad")
+
+    def test_local_only_restore_points_synthetic_base_at_saved_head(self) -> None:
+        base = git(self.repo, "rev-parse", "HEAD")
+        (self.repo / "tracked.txt").write_text("later\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "later")
+        head = git(self.repo, "rev-parse", "HEAD")
+        request = self.store.create(self.repo, "example/repo", base=base, local=True)
+        self.assertEqual(request["base"], base)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "config", "coderabbit.baseBranch"), "fluffle-base")
+            self.assertEqual(git(restored, "rev-parse", "origin/fluffle-base"), head)
+            self.assertEqual(git(restored, "rev-parse", "HEAD"), head)
+
+    def test_local_capture_rejects_a_checkout_that_switches_away_and_back(self) -> None:
+        head = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-qb", "other")
+        (self.repo / "tracked.txt").write_text("other\n", encoding="utf-8")
+        git(self.repo, "commit", "-qam", "other")
+        git(self.repo, "checkout", "-q", "main")
+        capture = self.store._capture_patch
+
+        def switch_during_capture(repo, original, include_untracked):
+            git(self.repo, "checkout", "-q", "other")
+            result = capture(repo, original, include_untracked)
+            git(self.repo, "checkout", "-q", "main")
+            return result
+
+        with (
+            patch.object(self.store, "_capture_patch", side_effect=switch_during_capture),
+            self.assertRaisesRegex(ConfigError, "checkout moved"),
+        ):
+            self.store.create(self.repo, "example/repo", base=head, local=True)
+        self.assertEqual(self.store.list(), [])
+
+    def test_local_capture_requires_a_readable_index(self) -> None:
+        (self.repo / ".git" / "index").unlink()
+        with self.assertRaisesRegex(ConfigError, "Could not read the source Git index"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+
+    def test_restore_ignores_configured_checkout_hooks(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        hook = hooks / "post-checkout"
+        hook.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+        hook.chmod(0o700)
+        config = self.root / "git-config"
+        git(self.repo, "config", "--file", str(config), "core.hooksPath", str(hooks))
+        with patch.dict("os.environ", {"GIT_CONFIG_GLOBAL": str(config)}):
+            with self.store.materialize(request["id"]) as restored:
+                self.assertEqual(git(restored, "rev-parse", "HEAD"), request["head"])
+                self.assertEqual(Path(git(restored, "config", "core.hooksPath")).name, "disabled-hooks")
+
+    def test_restore_ignores_repository_local_git_environment(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        with patch.dict(os.environ, {"GIT_DIR": str(self.repo / ".git"), "GIT_WORK_TREE": str(self.repo)}):
+            with self.store.materialize(request["id"]) as restored:
+                from fluffle.request_store import _git
+
+                self.assertEqual(
+                    Path(_git(restored, "rev-parse", "--show-toplevel").strip()).resolve(), restored.resolve()
+                )
+
+    def test_detached_head_is_restored_detached_and_origin_has_no_credentials(self) -> None:
+        head = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "--detach", "-q", head)
+        request = self.store.create(self.repo, "relative/repo", base="HEAD")
+        self.assertEqual(request["repository"], "relative/repo")
+        self.assertEqual(request["provider_origin"], "https://github.com/example/repo")
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "status", "--porcelain"), "")
+            self.assertEqual(git(restored, "remote", "get-url", "origin"), "https://github.com/example/repo")
+            self.assertEqual(git(restored, "symbolic-ref", "-q", "HEAD", check=False), "")
+
+    def test_unknown_run(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="main")
+        with self.assertRaisesRegex(ConfigError, "unknown run"):
+            self.store.update_run(request["id"], "run-unknown", status="complete")
+
+    def test_second_run_can_be_updated_and_retry_ids_are_validated(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        rows = self.store.add_runs(request["id"], ["one", "two"])
+        self.store.update_run(request["id"], rows[1]["id"], status="complete")
+        self.assertEqual(self.store.runs(request["id"])[1]["status"], "complete")
+        with self.assertRaisesRegex(ConfigError, "Profile one already has an attempt in progress"):
+            self.store.add_runs(request["id"], ["two", "one"])
+        self.assertEqual(len(self.store.runs(request["id"])), 2)
+        self.assertEqual(self.store.add_runs(request["id"], ["two"])[0]["profile"], "two")
+        with self.assertRaisesRegex(ConfigError, "invalid.*id"):
+            self.store.add_runs(request["id"], ["one"], retry_of="../bad")
+
+    def test_restore_rejects_invalid_patch_with_valid_checksum(self) -> None:
+
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        directory = self.store.records / request["id"]
+        path = directory / "request.json"
+        row = json.loads(path.read_text())
+        (directory / "changes.patch").write_bytes(b"invalid")
+        row["patch_sha256"] = hashlib.sha256(b"invalid").hexdigest()
+        path.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ConfigError, "restore request Git objects or patch"):
+            with self.store.materialize(request["id"]):
+                pass
+
+    def test_git_failures_are_reported(self) -> None:
+        from fluffle.request_store import _git, _resolve_commit
+
+        with patch("fluffle.request_store.subprocess.run", side_effect=OSError("missing git")):
+            with self.assertRaisesRegex(ConfigError, "could not read repository"):
+                _git(self.repo, "status")
+        error = subprocess.CalledProcessError(2, ["git"], stderr=b"bad")
+        with patch("fluffle.request_store.subprocess.run", side_effect=error):
+            with self.assertRaisesRegex(ConfigError, "bad"):
+                _git(self.repo, "status")
+        error = subprocess.CalledProcessError(1, ["git"], stderr=b"invalid ref")
+        with patch("fluffle.request_store.subprocess.run", side_effect=error):
+            with self.assertRaisesRegex(ConfigError, "invalid ref"):
+                _resolve_commit(self.repo, "bad")
+
+    def test_invalid_branch_name_falls_back_to_detached(self) -> None:
+        from fluffle.request_store import _git as real_git
+
+        def fake_git(repo: Path, *args: str, check: bool = True) -> str:
+            if args[:2] == ("check-ref-format", "--branch"):
+                return ""
+            return real_git(repo, *args, check=check)
+
+        with patch("fluffle.request_store._git", side_effect=fake_git):
+            request = self.store.create(self.repo, "example/repo", base="HEAD")
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "symbolic-ref", "-q", "HEAD", check=False), "")
+
+    def test_ssh_origin_and_object_pack_failure(self) -> None:
+        ssh_origin = "git" + "@github.com:example/repo.git"
+        git(self.repo, "remote", "set-url", "origin", ssh_origin)
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(request["provider_origin"], "https://github.com/example/repo")
+        real_run = subprocess.run
+
+        def fail_pack(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            if "pack-objects" in args:
+                raise subprocess.CalledProcessError(1, args)
+            return real_run(args, **kwargs)
+
+        with patch("fluffle.request_store.subprocess.run", side_effect=fail_pack):
+            with self.assertRaisesRegex(ConfigError, "could not capture request Git objects"):
+                self.store.create(self.repo, "example/other", base="HEAD")
+
+    def test_malformed_http_origin_is_unavailable(self) -> None:
+        for origin in ("https://[invalid/example/repo.git", "https:///example/repo.git"):
+            with self.subTest(origin=origin):
+                git(self.repo, "remote", "set-url", "origin", origin)
+                request = self.store.create(self.repo, "example/repo", base="HEAD")
+                self.assertEqual(request["provider_origin"], "")
+
+    def test_staged_gitlink_pointer_is_preserved_and_diff_ignores_config(self) -> None:
+        subrepo = self.root / "subrepo"
+        subrepo.mkdir()
+        git(subrepo, "init", "-q", "-b", "main")
+        git(subrepo, "config", "user.email", "user@example.com")
+        git(subrepo, "config", "user.name", "alice-example")
+        (subrepo / "file.txt").write_text("one\n", encoding="utf-8")
+        git(subrepo, "add", ".")
+        git(subrepo, "commit", "-qm", "one")
+        first = git(subrepo, "rev-parse", "HEAD")
+        (subrepo / "file.txt").write_text("two\n", encoding="utf-8")
+        git(subrepo, "commit", "-qam", "two")
+        staged = git(subrepo, "rev-parse", "HEAD")
+        (subrepo / "file.txt").write_text("three\n", encoding="utf-8")
+        git(subrepo, "commit", "-qam", "three")
+
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(subrepo), "nested")
+        git(self.repo, "-C", "nested", "checkout", "-q", first)
+        git(self.repo, "add", "nested")
+        git(self.repo, "commit", "-qm", "add submodule")
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{staged},nested")
+        git(self.repo, "-C", "nested", "checkout", "-q", "main")
+        git(self.repo, "config", "diff.ignoreSubmodules", "all")
+        git(self.repo, "config", "diff.submodule", "log")
+
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        patch_data = (self.store.records / request["id"] / "changes.patch").read_bytes()
+        self.assertIn(staged.encode(), patch_data)
+        self.assertNotIn(git(subrepo, "rev-parse", "HEAD").encode(), patch_data)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual(git(restored, "ls-files", "--stage", "nested").split()[1], staged)
+
+        git(self.repo, "update-index", "--cacheinfo", f"160000,{first},nested")
+        unstaged = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        with self.store.materialize(unstaged["id"]) as restored:
+            actual = git(restored, "ls-files", "--stage", "nested").split()[1]
+            self.assertEqual(actual, git(subrepo, "rev-parse", "HEAD"))
+
+    def test_content_a_request_cannot_restore_is_refused_before_saving(self) -> None:
+        subrepo = self.root / "sub"
+        subrepo.mkdir()
+        git(subrepo, "init", "-q", "-b", "main")
+        git(subrepo, "config", "user.email", "user@example.com")
+        git(subrepo, "config", "user.name", "alice-example")
+        (subrepo / "file.txt").write_text("one\n", encoding="utf-8")
+        git(subrepo, "add", ".")
+        git(subrepo, "commit", "-qm", "one")
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(subrepo), "nested")
+        git(self.repo, "commit", "-qm", "add submodule")
+        nested = self.repo / "nested"
+
+        (nested / "scratch.txt").write_text("untracked\n", encoding="utf-8")
+        self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        with self.assertRaisesRegex(ConfigError, "inside submodules"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+        (nested / "file.txt").write_text("edited\n", encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "inside submodules"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        self.store.create(self.repo, "example/repo", base="HEAD")
+
+        (self.repo / ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8")
+        git(nested, "checkout", "--", "file.txt")
+        (nested / "scratch.txt").unlink()
+        (self.repo / "local.bin").write_bytes(b"untracked")
+        self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        with self.assertRaisesRegex(ConfigError, "Git LFS"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+        (self.repo / "local.bin").unlink()
+        (self.repo / "asset.bin").write_bytes(b"pointer")
+        git(self.repo, "add", ".gitattributes", "asset.bin")
+        git(self.repo, "commit", "-qm", "lfs asset")
+        with self.assertRaisesRegex(ConfigError, "Git LFS"):
+            self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual(len(self.store.list()), 3)
+
+    def test_local_capture_io_failure_is_reported(self) -> None:
+        (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8")
+        with (
+            patch("fluffle.request_store.shutil.copyfile", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(ConfigError, "could not save local changes for review: disk full"),
+        ):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+
+    def test_empty_saved_pack_is_rejected(self) -> None:
+
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        path = self.store.records / request["id"] / "objects.pack"
+        path.write_bytes(b"")
+        with self.assertRaisesRegex(ConfigError, "could not restore request Git objects"):
+            with self.store.materialize(request["id"]):
+                pass

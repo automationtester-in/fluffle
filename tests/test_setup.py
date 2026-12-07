@@ -1,0 +1,379 @@
+"""The setup checks: install and start commands per platform, and run_setup with every dependency faked.
+
+Nothing here runs Docker, Git, a package manager or a shell. subprocess.run, docker.check_daemon and
+docker.build_image are patched, and the settings folder is a temporary directory.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
+
+from fluffle import setup
+
+
+def tools(*names: str) -> Callable[[str], str | None]:
+    """A which() that finds only the named commands."""
+    found = frozenset(names)
+    return lambda name: f"/usr/bin/{name}" if name in found else None
+
+
+class GitInstallCommandTests(unittest.TestCase):
+    def test_macos_uses_homebrew(self) -> None:
+        self.assertEqual(setup.git_install_command("darwin", tools("brew")), ["brew", "install", "git"])
+
+    def test_linux_uses_apt_get(self) -> None:
+        self.assertEqual(
+            setup.git_install_command("linux", tools("apt-get")),
+            ["sudo", "apt-get", "install", "-y", "git"],
+        )
+
+    def test_linux_uses_dnf_when_apt_get_is_missing(self) -> None:
+        self.assertEqual(
+            setup.git_install_command("linux", tools("dnf")),
+            ["sudo", "dnf", "install", "-y", "git"],
+        )
+
+    def test_linux_prefers_apt_get_when_both_exist(self) -> None:
+        self.assertEqual(
+            setup.git_install_command("linux", tools("apt-get", "dnf")),
+            ["sudo", "apt-get", "install", "-y", "git"],
+        )
+
+    def test_windows_uses_winget(self) -> None:
+        self.assertEqual(
+            setup.git_install_command("win32", tools("winget")),
+            ["winget", "install", "-e", "--id", "Git.Git"],
+        )
+
+    def test_no_known_package_manager_gives_none(self) -> None:
+        self.assertIsNone(setup.git_install_command("darwin", tools()))
+        self.assertIsNone(setup.git_install_command("linux", tools()))
+        self.assertIsNone(setup.git_install_command("win32", tools()))
+
+    def test_unknown_platform_gives_none_even_when_tools_exist(self) -> None:
+        self.assertIsNone(setup.git_install_command("freebsd", tools("brew", "apt-get", "dnf", "winget")))
+
+
+class RuntimeInstallCommandTests(unittest.TestCase):
+    def test_macos_installs_colima_and_docker_with_homebrew(self) -> None:
+        self.assertEqual(
+            setup.runtime_install_command("darwin", tools("brew")),
+            ["brew", "install", "colima", "docker"],
+        )
+
+    def test_linux_installs_docker_io_with_apt_get(self) -> None:
+        self.assertEqual(
+            setup.runtime_install_command("linux", tools("apt-get")),
+            ["sudo", "apt-get", "install", "-y", "docker.io"],
+        )
+
+    def test_linux_installs_podman_docker_with_dnf(self) -> None:
+        self.assertEqual(
+            setup.runtime_install_command("linux", tools("dnf")),
+            ["sudo", "dnf", "install", "-y", "podman-docker"],
+        )
+
+    def test_windows_installs_docker_desktop_with_winget(self) -> None:
+        self.assertEqual(
+            setup.runtime_install_command("win32", tools("winget")),
+            ["winget", "install", "-e", "--id", "Docker.DockerDesktop"],
+        )
+
+    def test_no_known_package_manager_gives_none(self) -> None:
+        self.assertIsNone(setup.runtime_install_command("darwin", tools()))
+        self.assertIsNone(setup.runtime_install_command("linux", tools()))
+        self.assertIsNone(setup.runtime_install_command("win32", tools()))
+
+    def test_unknown_platform_gives_none(self) -> None:
+        self.assertIsNone(setup.runtime_install_command("freebsd", tools("brew", "apt-get")))
+
+
+class RuntimeStartCommandTests(unittest.TestCase):
+    def test_colima_is_started_when_present(self) -> None:
+        self.assertEqual(setup.runtime_start_command(tools("colima")), ["colima", "start"])
+
+    def test_colima_is_preferred_over_podman(self) -> None:
+        self.assertEqual(setup.runtime_start_command(tools("colima", "podman")), ["colima", "start"])
+
+    def test_podman_machine_is_started_when_colima_is_missing(self) -> None:
+        self.assertEqual(setup.runtime_start_command(tools("podman")), ["podman", "machine", "start"])
+
+    def test_no_runtime_gives_none(self) -> None:
+        self.assertIsNone(setup.runtime_start_command(tools()))
+
+
+class RunSetupTests(unittest.TestCase):
+    IMAGE = "runner-example:test"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.home = self.base / "fluffle"
+        self.home.mkdir()
+        self.source = self.base / "image"
+        self.lines: list[str] = []
+        self.asked: list[str] = []
+        self.answer = True
+
+        self.subprocess_run = self._patch("fluffle.setup.subprocess.run", return_value=_done(0))
+        self.check_daemon = self._patch("fluffle.setup.docker.check_daemon", return_value=(True, "29.0"))
+        self.build_image = self._patch("fluffle.setup.docker.build_image", return_value=None)
+
+    def _patch(self, target: str, **kwargs: object) -> mock.MagicMock:
+        patcher = mock.patch(target, **kwargs)
+        started = patcher.start()
+        self.addCleanup(patcher.stop)
+        return started
+
+    def ask(self, question: str) -> bool:
+        self.asked.append(question)
+        return self.answer
+
+    def run_setup(
+        self,
+        *,
+        which: Callable[[str], str | None] | None = None,
+        platform: str = "linux",
+        check_only: bool = False,
+        context: str | None = None,
+        home: Path | None = None,
+    ) -> bool:
+        return setup.run_setup(
+            home=home or self.home,
+            context=context,
+            source_dir=self.source,
+            image=self.IMAGE,
+            check_only=check_only,
+            ask=self.ask,
+            which=which or tools("git", "docker"),
+            platform=platform,
+            out=self.lines.append,
+        )
+
+    def assertLine(self, text: str) -> None:
+        self.assertIn(text, self.lines)
+
+    # Settings folder
+
+    def test_existing_settings_folder_passes(self) -> None:
+        self.assertTrue(self.run_setup())
+        self.assertLine(f"[PASS] settings folder: {self.home}")
+
+    def test_missing_settings_folder_is_created(self) -> None:
+        new_home = self.base / "created" / "fluffle"
+        self.assertTrue(self.run_setup(home=new_home))
+        self.assertTrue(new_home.is_dir())
+        self.assertLine(f"[PASS] created settings folder: {new_home}")
+
+    def test_missing_settings_folder_fails_in_check_mode_and_is_not_created(self) -> None:
+        new_home = self.base / "missing"
+        self.assertFalse(self.run_setup(home=new_home, check_only=True))
+        self.assertFalse(new_home.exists())
+        self.assertLine(f"[FAIL] settings folder {new_home} does not exist yet. Run: fluffle setup")
+
+    # Git
+
+    def test_present_git_passes_without_asking(self) -> None:
+        self.run_setup()
+        self.assertLine("[PASS] Git")
+        self.assertEqual(self.asked, [])
+        self.subprocess_run.assert_not_called()
+
+    def test_missing_git_is_installed_with_the_approved_command(self) -> None:
+        self.assertTrue(self.run_setup(which=tools("brew", "docker", "colima"), platform="darwin"))
+        self.assertEqual(self.asked, ["Git is not installed. Run `brew install git` now?"])
+        self.subprocess_run.assert_called_once_with(["brew", "install", "git"], check=False)
+        self.assertLine("[PASS] Git installed")
+
+    def test_missing_git_declined_fails_with_the_command_to_run(self) -> None:
+        self.answer = False
+        self.assertFalse(self.run_setup(which=tools("brew", "docker"), platform="darwin"))
+        self.subprocess_run.assert_not_called()
+        self.assertLine("[FAIL] Git is not installed. Run: brew install git")
+
+    def test_missing_git_without_a_package_manager_says_where_to_get_it(self) -> None:
+        self.assertFalse(self.run_setup(which=tools("docker"), platform="darwin"))
+        self.assertEqual(self.asked, [])
+        self.subprocess_run.assert_not_called()
+        self.assertLine("[FAIL] Git is not installed. Install Git from https://git-scm.com/")
+
+    def test_missing_git_in_check_mode_reports_without_installing(self) -> None:
+        self.assertFalse(self.run_setup(which=tools("brew", "docker"), platform="darwin", check_only=True))
+        self.assertEqual(self.asked, [])
+        self.subprocess_run.assert_not_called()
+        self.assertLine("[FAIL] Git is not installed. Run: brew install git")
+
+    def test_git_install_that_exits_non_zero_fails(self) -> None:
+        self.subprocess_run.return_value = _done(1)
+        self.assertFalse(self.run_setup(which=tools("brew", "docker"), platform="darwin"))
+        self.assertLine("[FAIL] `brew install git` did not finish successfully.")
+
+    def test_approved_install_with_missing_executable_gives_manual_next_step(self) -> None:
+        self.subprocess_run.side_effect = FileNotFoundError("sudo")
+        self.assertFalse(self.run_setup(which=tools("apt-get", "docker"), platform="linux"))
+        self.assertLine("[FAIL] Could not start sudo: sudo. Install it manually, then run fluffle setup again.")
+
+    # Docker CLI
+
+    def test_present_docker_command_passes(self) -> None:
+        self.run_setup()
+        self.assertLine("[PASS] docker command")
+
+    def test_missing_docker_is_installed_and_setup_stops_because_the_command_is_still_missing(self) -> None:
+        self.assertFalse(self.run_setup(which=tools("git", "brew"), platform="darwin"))
+        self.assertEqual(self.asked, ["No docker command was found. Run `brew install colima docker` now?"])
+        self.subprocess_run.assert_called_once_with(["brew", "install", "colima", "docker"], check=False)
+        self.assertLine("[PASS] container runtime installed")
+        self.assertLine("[FAIL] docker is still not on PATH. Open a new terminal, then run: fluffle setup")
+        self.check_daemon.assert_not_called()
+        self.build_image.assert_not_called()
+
+    def test_setup_continues_when_installed_docker_becomes_available(self) -> None:
+        base_which = tools("git", "brew")
+        docker_checks = 0
+
+        def which_after_install(name: str) -> str | None:
+            nonlocal docker_checks
+            if name == "docker":
+                docker_checks += 1
+                return "/usr/bin/docker" if docker_checks > 1 else None
+            return base_which(name)
+
+        self.assertTrue(self.run_setup(which=which_after_install, platform="darwin"))
+        self.assertLine("[PASS] container runtime installed")
+        self.check_daemon.assert_called_once()
+
+    def test_missing_docker_without_a_package_manager_returns_false_early(self) -> None:
+        self.assertFalse(self.run_setup(which=tools("git"), platform="linux"))
+        self.assertEqual(self.asked, [])
+        self.assertLine(
+            "[FAIL] No docker command was found. Install Docker Desktop, Colima, or Podman with its docker command."
+        )
+        self.check_daemon.assert_not_called()
+        self.build_image.assert_not_called()
+
+    def test_missing_docker_declined_fails_with_the_command_to_run(self) -> None:
+        self.answer = False
+        self.assertFalse(self.run_setup(which=tools("git", "apt-get"), platform="linux"))
+        self.subprocess_run.assert_not_called()
+        self.assertLine("[FAIL] No docker command was found. Run: sudo apt-get install -y docker.io")
+        self.check_daemon.assert_not_called()
+
+    def test_missing_docker_in_check_mode_reports_without_installing(self) -> None:
+        self.assertFalse(self.run_setup(which=tools("git", "dnf"), platform="linux", check_only=True))
+        self.subprocess_run.assert_not_called()
+        self.assertLine("[FAIL] No docker command was found. Run: sudo dnf install -y podman-docker")
+
+    def test_docker_install_that_exits_non_zero_fails(self) -> None:
+        self.subprocess_run.return_value = _done(100)
+        self.assertFalse(self.run_setup(which=tools("git", "winget"), platform="win32"))
+        self.assertLine("[FAIL] `winget install -e --id Docker.DockerDesktop` did not finish successfully.")
+        self.check_daemon.assert_not_called()
+
+    # Docker daemon
+
+    def test_running_daemon_passes_and_the_image_is_built(self) -> None:
+        self.assertTrue(self.run_setup(context="example-context"))
+        self.assertLine("[PASS] Docker daemon 29.0")
+        self.check_daemon.assert_called_once_with("example-context")
+        self.build_image.assert_called_once_with("example-context", self.IMAGE, self.source)
+        self.assertLine(f"[PASS] runner image {self.IMAGE} is built")
+
+    def test_daemon_down_is_started_and_recovers(self) -> None:
+        self.check_daemon.side_effect = [(False, "Cannot connect"), (True, "29.0")]
+        self.assertTrue(self.run_setup(which=tools("git", "docker", "colima")))
+        self.assertEqual(
+            self.asked,
+            ["The Docker daemon is not reachable (Cannot connect). Run `colima start` now?"],
+        )
+        self.subprocess_run.assert_called_once_with(["colima", "start"], check=False)
+        self.assertEqual(self.check_daemon.call_count, 2)
+        self.assertLine("[PASS] Docker daemon 29.0")
+        self.build_image.assert_called_once()
+
+    def test_daemon_still_down_after_start_fails(self) -> None:
+        self.check_daemon.side_effect = [(False, "down"), (False, "still down")]
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "podman")))
+        self.subprocess_run.assert_called_once_with(["podman", "machine", "start"], check=False)
+        self.assertLine("[FAIL] The Docker daemon is still not reachable: still down")
+        self.assertNotIn("[PASS] Docker daemon 29.0", self.lines)
+        self.build_image.assert_not_called()
+
+    def test_daemon_down_and_start_declined_fails_with_the_command_to_run(self) -> None:
+        self.answer = False
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "colima")))
+        self.subprocess_run.assert_not_called()
+        self.assertEqual(self.check_daemon.call_count, 1)
+        self.assertLine("[FAIL] The Docker daemon is not reachable (down). Run: colima start")
+        self.build_image.assert_not_called()
+
+    def test_daemon_down_without_a_start_command_gives_manual_steps(self) -> None:
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker")))
+        self.assertEqual(self.asked, [])
+        self.subprocess_run.assert_not_called()
+        self.assertLine(
+            "[FAIL] The Docker daemon is not reachable (down). "
+            "Start Docker Desktop, Colima, or Podman, then run fluffle setup again."
+        )
+        self.build_image.assert_not_called()
+
+    def test_daemon_down_and_start_command_fails_does_not_recheck(self) -> None:
+        self.check_daemon.return_value = (False, "down")
+        self.subprocess_run.return_value = _done(1)
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "colima")))
+        self.assertEqual(self.check_daemon.call_count, 1)
+        self.assertLine("[FAIL] `colima start` did not finish successfully.")
+        self.build_image.assert_not_called()
+
+    def test_daemon_down_in_check_mode_reports_the_start_command(self) -> None:
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "colima"), check_only=True))
+        self.subprocess_run.assert_not_called()
+        self.assertLine("[FAIL] The Docker daemon is not reachable (down). Run: colima start")
+        self.build_image.assert_not_called()
+
+    # profiles.conf
+
+    def test_present_settings_file_is_reported(self) -> None:
+        (self.home / "profiles.conf").write_text("root /tmp/example\n", encoding="utf-8")
+        self.run_setup()
+        self.assertLine(f"[PASS] settings file: {self.home / 'profiles.conf'}")
+
+    def test_absent_settings_file_is_information_not_a_failure(self) -> None:
+        self.assertTrue(self.run_setup())
+        self.assertTrue(any(line.startswith("[INFO] No profiles.conf yet.") for line in self.lines))
+
+    # Runner image
+
+    def test_image_is_not_built_in_check_mode(self) -> None:
+        self.assertTrue(self.run_setup(check_only=True))
+        self.check_daemon.assert_called_once()
+        self.build_image.assert_not_called()
+        self.assertFalse(any("is built" in line for line in self.lines))
+
+    def test_image_is_not_built_when_the_daemon_is_down(self) -> None:
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker")))
+        self.build_image.assert_not_called()
+
+    def test_declined_git_still_reports_not_ready_even_with_a_running_daemon(self) -> None:
+        self.answer = False
+        self.assertFalse(self.run_setup(which=tools("docker", "brew"), platform="darwin"))
+        self.assertLine("[FAIL] Git is not installed. Run: brew install git")
+        self.assertLine("[PASS] Docker daemon 29.0")
+
+
+def _done(returncode: int) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.CompletedProcess(args=[], returncode=returncode)
+
+
+if __name__ == "__main__":
+    unittest.main()

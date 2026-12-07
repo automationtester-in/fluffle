@@ -1,0 +1,127 @@
+# CodeRabbit CLI compatibility
+
+Fluffle 0.0.1 pins CodeRabbit CLI 0.9.7 in the [runner Dockerfile](../src/fluffle/image/Dockerfile).
+Run `fluffle --version` for the wrapper version and `fluffle coderabbit-version` for the CLI
+installed in the image. The CI image jobs check the pin on Linux amd64 and ARM64. Update the pin,
+this page, and the changelog together when evaluating a new CodeRabbit CLI release.
+
+## Choose a CodeRabbit profile for a repository
+
+GitHub ownership and CodeRabbit accounts are separate. If a GitHub owner has no
+matching CodeRabbit account, map the checkout to an existing CodeRabbit profile
+explicitly:
+
+```sh
+fluffle add path/to/repository --profile existing-profile
+```
+
+The mapping reuses that profile's CodeRabbit credentials and can use CodeRabbit's
+free allowance for unmatched repositories when eligible. A profile name that is
+not configured yet creates a new profile. Fluffle never changes profiles
+automatically. To choose a different profile for one review without changing the
+mapping, pass `--profile NAME` to `fluffle review`.
+
+## Browser login on a headless runner
+
+Use a terminal with a TTY on the runner, such as `ssh -t RUNNER fluffle login PROFILE`.
+The interactive CLI prints a fallback URL when it cannot open a browser. Open it in your browser,
+approve access for the intended CodeRabbit account, and return the fallback token or callback URL
+to the waiting CLI. Treat both URLs and the fallback token as credentials. Check the profile
+afterwards with `fluffle status PROFILE`.
+
+To replace a saved session, run `fluffle login PROFILE --relogin`. Fluffle runs
+`auth logout` in the selected profile's container, checks that the saved login
+is gone, then starts the browser sign-in flow. If logout fails or the session
+remains, Fluffle stops before starting a new login.
+
+The pinned CLI rejects agent-mode browser login inside a headless Docker container. Use the plain
+interactive command for this flow.
+
+## Run upstream commands
+
+Pass the profile and upstream command to `fluffle upstream`. Put Fluffle options, such as
+`--repo`, before the profile. Arguments after `--` go directly to CodeRabbit.
+
+```sh
+fluffle upstream team-a -- help
+fluffle upstream team-a -- usage --agent
+fluffle upstream --repo projects/app team-a -- verify --base main --agent
+fluffle upstream --repo projects/app --write-repo team-a -- config --generate
+```
+
+Fluffle connects the terminal or pipeline to CodeRabbit and returns its exit code. With
+redirected output, stdout and stderr stay separate. JSON and NDJSON output can go directly to
+another process. The runner does not create a Fluffle review report for these commands.
+
+The selected profile supplies CodeRabbit credentials. The runner uses a temporary home
+unless you specify `--persist-home`. `auth login`, `auth logout`, and `auth org` save their
+changes to the selected profile automatically. Repository mounts are read-only unless you
+specify `--write-repo`. A mounted repository is available as `/repo`, including when you pass
+a file path to CodeRabbit. Host tools, other directories, and other profiles stay outside
+the container.
+
+## Command coverage
+
+| Upstream command | Fluffle route |
+| --- | --- |
+| `review` | `fluffle review REPO -- [CodeRabbit arguments]` applies Fluffle's review quota and stores the report. |
+| `auth` | `fluffle upstream PROFILE -- auth ...`, or Fluffle's `login` and `status` commands. |
+| `api`, `code`, `config`, `pullrequest`, `skills`, `stats`, `verify` | `fluffle upstream PROFILE -- COMMAND ...`. Use `--repo` for commands that need a checkout. |
+| `completion`, `doctor`, `help`, `--version` | Forward through `fluffle upstream` for CodeRabbit output. Fluffle also provides its own completion, diagnostics, help, and version commands. |
+| `usage` | `fluffle upstream PROFILE -- usage ...` or `fluffle usage PROFILE [--agent]`. |
+| `update` | Update the pinned version in the Dockerfile and rebuild. The installed CLI inside a disposable image stays at that pin. |
+
+CI compares this command routing with the pinned CLI's top-level help. Provider features can
+depend on the account plan, connected repository, credits, and permissions. Fluffle review
+history is available through `fluffle runs` and `fluffle logs`. The upstream `stats` and
+`review findings` features only see upstream state available inside their own runs, and host
+skill installation requires running the relevant installer in the host environment.
+
+## Review scope and completion
+
+CodeRabbit derives the selected changes from the mounted Git checkout. For comparisons,
+record the base and head commits, the scope flags, and any additional context. If the
+repository cannot be matched to an accessible CodeRabbit installation, local reviews
+use the limited free behavior. Record that mode when comparing it with a connected
+repository. [CodeRabbit CLI overview](https://docs.coderabbit.ai/cli/index.md)
+
+A single `fluffle review` reads the live checkout. For an automatic
+`--uncommitted` base, the runner checks HEAD before it admits the review.
+Keep the checkout stable while CodeRabbit reads it. Use
+`fluffle request start ... --uncommitted` when retries or additional
+reviewers must read the same inputs even if the source checkout changes.
+
+Fluffle refunds its reservation when CodeRabbit reports a structured rate
+limit before review starts. If a text-mode failure provides no structured
+refusal, Fluffle keeps the reservation because it cannot tell how far the
+provider got. Pass `--agent` for machine-readable review output.
+
+For managed reviews with `--agent`, Fluffle reads CodeRabbit's terminal event and keeps the
+original process exit code and report. Plain-text reviews use the process exit code. The
+history and dashboard distinguish these agent-mode outcomes:
+
+- A `review_skipped` event for a scope with no changes means the review was skipped.
+- `reused: true` identifies a prior result.
+- A failed `outcome` or a positive `unreviewedFileCount` means the run is incomplete,
+  even if findings arrived or the terminal event says `review_completed`.
+- A severity gate that blocks a completed review appears as `blocked`.
+- A failed `persistence` status prints a warning and leaves the review outcome intact.
+  The original finding stream remains available in the Fluffle output.
+
+If an agent-mode review exits zero without a recognized completion event, Fluffle records it
+as incomplete and returns exit 1. The history entry preserves the original exit code.
+[CodeRabbit agent-mode output](https://docs.coderabbit.ai/cli/agent-mode.md)
+
+New runs include structured evidence in `fluffle runs --json` and the dashboard's Evidence
+disclosure. The record includes the version and head observed inside the runner, the requested
+scope and any resolved explicit base, the output format, and elapsed runner time. Agent-mode
+records include the context and coverage fields CodeRabbit reports. A missing count remains
+unknown. The raw report and original exit code remain available. Earlier runs have no evidence
+record. The mount supplies repository context, including working tree changes selected by the
+scope. The Git commit IDs identify the committed state, and the working tree can still change
+while CodeRabbit reads it. The record does not infer connected or free mode when the CLI omits it.
+
+A multi-review request retains each CodeRabbit profile's report and evidence
+separately under its run ID. The dashboard groups the attempts under the saved
+request. Hosted PR output read through `pullrequest` represents an existing
+provider result. [Dashboard requests](DASHBOARD.md#review-requests)

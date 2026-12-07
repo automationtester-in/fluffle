@@ -1,0 +1,104 @@
+name: Security
+
+on:
+  workflow_call:
+    secrets:
+      GITLEAKS_LICENSE:
+        required: false
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # weekly, Monday 05:17 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-gitleaks:
+    name: gitleaks (full history)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # On pull requests the action lists the PR's commits.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Organization-owned repositories need a GITLEAKS_LICENSE secret for this action.
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  secrets-trufflehog:
+    name: trufflehog (verified secrets, history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Pinned to a release tag. The action already fails the job on findings, so --fail is not passed.
+      - uses: trufflesecurity/trufflehog@v3.100.1
+        with:
+          extra_args: --only-verified
+
+  pii-scan:
+    name: PII and forbidden-file scan
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan the checked-out revision and its ancestry for personal data
+        run: |
+          # Fetch the complete ancestry without unrelated branches and their metadata.
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+          fi
+          printf '%s\n' "$GITHUB_REPOSITORY_OWNER" > "$RUNNER_TEMP/fluffle-pii-denylist"
+          FLUFFLE_PII_DENYLIST="$RUNNER_TEMP/fluffle-pii-denylist" python3 scripts/check_pii.py --history
+
+  python-security:
+    name: bandit and pip-audit
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FLUFFLE_PR_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.21"
+          python-version: "3.13"
+      - run: uv run --locked bandit -r src scripts -ll
+      - name: Audit locked runtime dependencies
+        run: |
+          uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file runtime-requirements.txt
+          uv run --locked pip-audit --progress-spinner off --disable-pip --require-hashes -r runtime-requirements.txt
+
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: python, actions
+      - uses: github/codeql-action/analyze@v3
+        with:
+          # Private verification can run analysis without a code scanning entitlement.
+          upload: ${{ (!github.event.repository.private || vars.FLUFFLE_CODEQL_UPLOAD == 'true') && 'always' || 'never' }}
+
+  dependency-review:
+    name: dependency review
+    # Private repositories can opt in after GitHub Code Security is enabled.
+    if: github.event_name == 'pull_request' && (!github.event.repository.private || vars.FLUFFLE_DEPENDENCY_REVIEW == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4

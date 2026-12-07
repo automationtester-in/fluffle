@@ -1,0 +1,574 @@
+"""Repository selection, hardened container arguments, quota refusal, and result recording.
+
+Docker is never called: build and run are patched, so these tests run on any OS without Docker.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fluffle import docker, review
+from fluffle.config import ConfigError, parse_config
+from fluffle.state import State
+
+
+def _git_init(path: Path, *, commit: bool) -> None:
+    """Create a real Git repository. Fixtures need a genuine HEAD, which the runner checks."""
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    if commit:
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(path),
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+            check=True,
+        )
+
+
+def _remove_git_repo(path: Path) -> None:
+    """Remove a Git fixture whose object files may be read-only on Windows."""
+
+    def make_writable(function, target, _error) -> None:
+        Path(target).chmod(0o700)
+        function(target)
+
+    shutil.rmtree(path, onerror=make_writable)
+
+
+class Fixture:
+    def __init__(self, test: unittest.TestCase) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name)
+        self.code = self.base / "code"
+        self.repo = self.code / "projects" / "app"
+        self.repo.mkdir(parents=True)
+        _git_init(self.repo, commit=True)
+        self.conf = self.base / "profiles.conf"
+        self.conf.write_text(
+            f"root {self.code}\nprofile team-a 3\nprofile team-b 2\nrepo projects/app team-a\n",
+            encoding="utf-8",
+        )
+        self.config = parse_config(self.conf)
+        self.state = State(self.base / "state")
+        self.source = self.base / "source"
+        self.source.mkdir()
+        (self.source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fx = Fixture(self)
+
+    def test_maps_repository_to_its_profile(self) -> None:
+        sel = review.select_repo(self.fx.config, str(self.fx.repo))
+        self.assertEqual(sel.rel, "projects/app")
+        self.assertEqual(sel.profile, "team-a")
+
+    def test_override_applies_only_to_mapped_repositories(self) -> None:
+        sel = review.select_repo(self.fx.config, str(self.fx.repo), "team-b")
+        self.assertEqual(sel.profile, "team-b")
+        with self.assertRaises(ConfigError):
+            review.select_repo(self.fx.config, str(self.fx.repo), "no-such-profile")
+
+    def test_unmapped_repository_is_refused(self) -> None:
+        other = self.fx.code / "projects" / "other"
+        (other / ".git").mkdir(parents=True)
+        with self.assertRaises(ConfigError):
+            review.select_repo(self.fx.config, str(other))
+
+    def test_repository_outside_root_is_refused(self) -> None:
+        outside = self.fx.base / "elsewhere"
+        (outside / ".git").mkdir(parents=True)
+        with self.assertRaises(ConfigError):
+            review.select_repo(self.fx.config, str(outside))
+
+    def test_directory_without_git_is_refused(self) -> None:
+        plain = self.fx.code / "projects" / "plain"
+        plain.mkdir(parents=True)
+        with self.assertRaises(ConfigError):
+            review.select_repo(self.fx.config, str(plain))
+
+    def test_worktree_style_git_file_is_accepted(self) -> None:
+        wt = self.fx.code / "projects" / "wt"
+        wt.mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+        self.fx.conf.write_text(f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n", encoding="utf-8")
+        config = parse_config(self.fx.conf)
+        self.assertEqual(review.select_repo(config, str(wt)).profile, "team-a")
+
+
+class WorktreeTests(unittest.TestCase):
+    def test_linked_worktree_resolves_to_main_git_dir_read_only(self) -> None:
+        import tempfile as tf
+
+        from fluffle.review import git_common_dir
+
+        with tf.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "main"
+            main.mkdir()
+            _git_init(main, commit=True)
+            wt = Path(tmp) / "wt"
+            subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
+            common = git_common_dir(wt)
+            self.assertEqual(common.resolve(), (main / ".git").resolve())
+            self.assertIsNone(git_common_dir(main))
+            cmd = docker.review_command(
+                context=None,
+                image="img",
+                auth_home=Path(tmp) / "a",
+                review_dir=Path(tmp) / "r",
+                repo=wt,
+                profile="p",
+                limit=3,
+                wait=False,
+                request_id="x",
+                review_args=[],
+                extra_mounts=[common],
+            )
+            mounts = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--mount"]
+            self.assertTrue(any(f"target={common}" in m and m.endswith(",readonly") for m in mounts))
+
+
+class ContainerArgsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fx = Fixture(self)
+
+    def build(self, **overrides) -> list[str]:
+        kwargs = dict(
+            context=None,
+            image="img",
+            auth_home=self.fx.state.auth_home("team-a"),
+            review_dir=self.fx.state.review_dir("team-a"),
+            repo=self.fx.repo,
+            profile="team-a",
+            limit=3,
+            wait=False,
+            request_id="rid",
+            review_args=["--uncommitted"],
+        )
+        kwargs.update(overrides)
+        return docker.review_command(**kwargs)
+
+    def test_hardening_flags_are_present(self) -> None:
+        cmd = self.build()
+        for flag in ("--read-only", "--cap-drop", "no-new-privileges", "ALL"):
+            self.assertIn(flag, cmd)
+        self.assertIn("HOME=/auth-home", cmd)
+
+    def test_repository_is_mounted_read_only_and_no_docker_socket(self) -> None:
+        cmd = self.build()
+        mounts = [cmd[i + 1] for i, a in enumerate(cmd) if a == "--mount"]
+        repo_mounts = [m for m in mounts if "target=/repo" in m]
+        self.assertEqual(len(repo_mounts), 1)
+        self.assertTrue(repo_mounts[0].endswith(",readonly"))
+        self.assertFalse(any("docker.sock" in m for m in mounts))
+        self.assertFalse(any("/var/run" in part for part in cmd))
+
+    def test_each_profile_gets_only_its_own_credentials(self) -> None:
+        cmd = self.build()
+        auth = [m for m in cmd if "target=/auth-home" in m]
+        self.assertEqual(len(auth), 1)
+        self.assertIn(str(self.fx.state.auth_home("team-a")), auth[0])
+        self.assertNotIn("team-b", " ".join(cmd))
+
+    def test_review_arguments_follow_the_image_and_subcommand(self) -> None:
+        cmd = self.build(review_args=["--base", "main"])
+        image_at = cmd.index("img")
+        self.assertEqual(cmd[image_at : image_at + 2], ["img", "review"])
+        self.assertEqual(cmd[image_at + 2 :], ["--base", "main"])
+
+    def test_commas_in_paths_are_refused(self) -> None:
+        with self.assertRaises(docker.DockerError):
+            docker.mount_args(Path("/tmp/a,b"), "/repo", readonly=True)
+
+    def test_context_is_passed_to_docker(self) -> None:
+        cmd = self.build(context="colima-x")
+        self.assertEqual(cmd[:3], ["docker", "--context", "colima-x"])
+
+
+class RunReviewTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.fx = Fixture(self)
+
+    def call(self, **overrides) -> int:
+        kwargs = dict(
+            repo_arg=str(self.fx.repo),
+            profile_override=None,
+            wait=False,
+            dry_run=False,
+            max_files=150,
+            review_args=[],
+            docker_context=None,
+            source_dir=self.fx.source,
+            image="img",
+        )
+        kwargs.update(overrides)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return review.run_review(self.fx.config, self.fx.state, **kwargs)
+
+    def test_dry_run_prints_the_command_and_creates_nothing(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = review.run_review(
+                self.fx.config,
+                self.fx.state,
+                repo_arg=str(self.fx.repo),
+                profile_override=None,
+                wait=False,
+                dry_run=True,
+                max_files=150,
+                review_args=["--", "--uncommitted"],
+                docker_context=None,
+                source_dir=self.fx.source,
+                image="img",
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("--uncommitted", out.getvalue())
+        self.assertFalse(self.fx.state.root.exists())
+
+    def test_repository_without_commits_still_runs_and_is_recorded_by_default(self) -> None:
+        _remove_git_repo(self.fx.repo / ".git")
+        _git_init(self.fx.repo, commit=False)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=1) as run,
+        ):
+            rc = self.call()
+        self.assertEqual(rc, 1)
+        run.assert_called_once()
+        (row,) = self.fx.state.read_runs()
+        self.assertEqual(row["result"], "failure")
+
+    def test_preflight_refuses_repository_without_commits_before_any_quota_use(self) -> None:
+        _remove_git_repo(self.fx.repo / ".git")
+        _git_init(self.fx.repo, commit=False)
+        with mock.patch.object(docker, "build_image") as build, mock.patch.object(docker, "run_container") as run:
+            with self.assertRaises(ConfigError):
+                self.call(preflight=True)
+        build.assert_not_called()
+        run.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs(), [])
+
+    def test_explicit_expected_head_survives_automatic_base_selection(self) -> None:
+        scope = ["--uncommitted"]
+        with mock.patch.object(docker, "review_command", wraps=docker.review_command) as dry_command:
+            self.assertEqual(self.call(dry_run=True, review_args=scope, expected_head="saved-head"), 0)
+        self.assertEqual(dry_command.call_args.kwargs["expected_head"], "saved-head")
+        self.assertIn("--base-commit", dry_command.call_args.kwargs["review_args"])
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+        ):
+            self.assertEqual(self.call(review_args=scope, expected_head="saved-head"), 0)
+        command = run.call_args.args[0]
+        self.assertIn("FLUFFLE_PINNED_HEAD=saved-head", command)
+        self.assertIn("--base-commit", command)
+
+    def test_full_local_target_still_starts_a_container(self) -> None:
+        self.fx.state.ensure_profile("team-a")
+        now = int(__import__("time").time())
+        (self.fx.state.review_dir("team-a") / ".ledger").write_text(
+            "".join(f"{now - 60 * i}\n" for i in range(3)), encoding="utf-8"
+        )
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+        ):
+            rc = self.call()
+        self.assertEqual(rc, 0)
+        self.assertIn("FLUFFLE_ADVISORY_LIMIT=1", run.call_args.args[0])
+        self.assertEqual(self.fx.state.read_runs()[0]["result"], "success")
+
+    def test_successful_run_is_recorded_with_relative_report_path(self) -> None:
+        def fake_run(cmd: list[str], log_path: object = None, on_abort: object = None) -> int:
+            (self.fx.state.review_dir("team-a") / "FIXED.txt").write_text("report", encoding="utf-8")
+            return 0
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=fake_run),
+            mock.patch.object(review, "make_request_id", return_value="FIXED"),
+        ):
+            rc = self.call()
+        self.assertEqual(rc, 0)
+        (row,) = self.fx.state.read_runs()
+        self.assertEqual(row["result"], "success")
+        self.assertEqual(row["output_path"], "data/team-a/FIXED.txt")
+        self.assertEqual(row["repository"], "projects/app")
+        self.assertNotIn(str(self.fx.base), row["output_path"])
+
+    def test_unconfirmed_abort_marks_recoverable_container_cleanup_pending(self) -> None:
+        def abort(args: list[str], **kwargs: object) -> int:
+            self.assertFalse(kwargs["on_abort"]())
+            return docker.CANCELLED_BEFORE_START
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=abort),
+            mock.patch.object(docker, "stop_container", return_value=False),
+        ):
+            with self.assertRaises(docker.CleanupPendingError):
+                self.call(recoverable_container=True, request_id="recoverable-run")
+        self.assertFalse((self.fx.state.running_dir() / "recoverable-run.json").exists())
+
+    def test_unconfirmed_stop_warning_uses_the_pinned_context(self) -> None:
+        target = docker.DockerTarget(Path("/private/docker-config"), "fluffle-run")
+        warning = review._unconfirmed_stop_warning(target, "run-id")
+        self.assertIn("--config /private/docker-config --context fluffle-run", warning)
+        self.assertIn("stop fluffle-run-id", warning)
+
+    def test_frozen_selection_mounts_saved_checkout_and_keeps_original_identity(self) -> None:
+        frozen = self.fx.repo
+        selection = review.Selection(repo=frozen, rel="original/checkout", profile="team-b")
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "review_command", wraps=docker.review_command) as command,
+            mock.patch.object(docker, "run_container", return_value=0),
+        ):
+            rc = self.call(repo_arg="missing", request_id="saved-run", selection=selection)
+        self.assertEqual(rc, 0)
+        self.assertEqual(command.call_args.kwargs["repo"], frozen)
+        self.assertEqual(command.call_args.kwargs["profile"], "team-b")
+        (row,) = self.fx.state.read_runs()
+        self.assertEqual(row["request_id"], "saved-run")
+        self.assertEqual(row["repository"], "original/checkout")
+
+    def test_frozen_git_checks_ignore_a_caller_checkout_override(self) -> None:
+        frozen = self.fx.repo
+        selection = review.Selection(repo=frozen, rel="original/checkout", profile="team-b")
+        with (
+            mock.patch.dict(os.environ, {"GIT_DIR": str(self.fx.base / "absent-git")}),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+        ):
+            code = self.call(
+                repo_arg="missing",
+                request_id="saved-run",
+                selection=selection,
+                preflight=True,
+                review_args=["--committed", "--base-commit", "HEAD"],
+            )
+        self.assertEqual(code, 0)
+        run.assert_called_once()
+
+    def test_failed_run_is_still_recorded(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=1):
+            rc = self.call()
+        self.assertEqual(rc, 1)
+        (row,) = self.fx.state.read_runs()
+        self.assertEqual(row["result"], "failure")
+        self.assertEqual(row["output_path"], "")
+
+    def test_scope_warning_for_large_diffs(self) -> None:
+        err = io.StringIO()
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0),
+            mock.patch.object(review, "changed_file_count", return_value=400),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(err),
+        ):
+            review.run_review(
+                self.fx.config,
+                self.fx.state,
+                repo_arg=str(self.fx.repo),
+                profile_override=None,
+                wait=False,
+                dry_run=False,
+                max_files=150,
+                review_args=[],
+                docker_context=None,
+                source_dir=self.fx.source,
+                image="img",
+            )
+        self.assertIn("400 files", err.getvalue())
+
+
+class BasePreflightTests(unittest.TestCase):
+    """The base check refuses a scope CodeRabbit cannot diff before any container or slot."""
+
+    def setUp(self) -> None:
+        self.fx = Fixture(self)
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.fx.repo), *args], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    def call(self, **overrides) -> int:
+        kwargs = dict(
+            repo_arg=str(self.fx.repo),
+            profile_override=None,
+            wait=False,
+            dry_run=False,
+            max_files=150,
+            review_args=[],
+            docker_context=None,
+            source_dir=self.fx.source,
+            image="img",
+        )
+        kwargs.update(overrides)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return review.run_review(self.fx.config, self.fx.state, **kwargs)
+
+    def test_flag_value_reads_both_spellings_and_ignores_a_missing_value(self) -> None:
+        self.assertEqual(review._flag_value(["--base", "main"], "--base"), "main")
+        self.assertEqual(review._flag_value(["--base=main"], "--base"), "main")
+        self.assertIsNone(review._flag_value(["--base"], "--base"))
+        self.assertIsNone(review._flag_value([], "--base"))
+
+    def test_uncommitted_without_a_fetched_remote_reviews_local_edits_against_head(self) -> None:
+        head = self.git("rev-parse", "HEAD")
+        before = self.git("status", "--porcelain")
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+        ):
+            self.assertEqual(self.call(review_args=["--uncommitted"]), 0)
+        command = run.call_args.args[0]
+        self.assertEqual(command[-3:], ["--uncommitted", "--base-commit", head])
+        # The source repository is only read.
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_automatic_uncommitted_base_tracks_head_after_quota_wait(self) -> None:
+        def move_head(*_args: object, **_kwargs: object) -> None:
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.fx.repo),
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "advanced",
+                ],
+                check=True,
+            )
+
+        with (
+            mock.patch.object(review, "_wait_for_slot", side_effect=move_head),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+        ):
+            self.assertEqual(self.call(wait=True, review_args=["--uncommitted"]), 0)
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(run.call_args.args[0][-3:], ["--uncommitted", "--base-commit", head])
+
+    def test_automatic_uncommitted_base_tracks_head_after_image_build(self) -> None:
+        def move_head(*_args: object, **_kwargs: object) -> None:
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(self.fx.repo),
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "advanced",
+                ],
+                check=True,
+            )
+
+        with (
+            mock.patch.object(docker, "build_image", side_effect=move_head),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+        ):
+            self.assertEqual(self.call(review_args=["--uncommitted"]), 0)
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(run.call_args.args[0][-3:], ["--uncommitted", "--base-commit", head])
+
+    def test_automatic_uncommitted_base_is_rechecked_after_image_build(self) -> None:
+        def remove_head(*_args: object, **_kwargs: object) -> None:
+            self.git("update-ref", "-d", "HEAD")
+
+        with (
+            mock.patch.object(docker, "build_image", side_effect=remove_head),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "No review was started"):
+                self.call(review_args=["--uncommitted"])
+        run.assert_not_called()
+
+    def test_a_remote_less_repository_without_commits_still_has_no_base(self) -> None:
+        empty = self.fx.code / "projects" / "empty"
+        empty.mkdir()
+        _git_init(empty, commit=False)
+        self.assertEqual(review.pin_uncommitted_base(empty, ["--uncommitted"]), ["--uncommitted"])
+        self.assertIn("no fetched remote", review.base_problem(empty, ["--uncommitted"]))
+
+    def test_pinning_skips_explicit_bases_and_unusable_scopes(self) -> None:
+        repo = self.fx.repo
+        for args in (["--uncommitted", "--base", "main"], ["--uncommitted", "--base-commit=abc"], ["--base", "x"]):
+            self.assertEqual(review.pin_uncommitted_base(repo, args), args)
+        self.assertEqual(
+            review.pin_uncommitted_base(repo, ["--uncommitted", "--dir", "missing"]),
+            ["--uncommitted", "--dir", "missing"],
+        )
+        with mock.patch.object(review, "_git", return_value=None):
+            self.assertEqual(review.pin_uncommitted_base(repo, ["--uncommitted"]), ["--uncommitted"])
+
+    def test_uncommitted_with_a_fetched_remote_base_runs(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(review_args=["--uncommitted"]), 0)
+
+    def test_an_explicit_local_base_runs_and_an_unknown_base_is_refused(self) -> None:
+        self.git("branch", "release", "HEAD")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(review_args=["--base", "release"]), 0)
+        with mock.patch.object(docker, "build_image") as build:
+            with self.assertRaisesRegex(ConfigError, "neither a local branch"):
+                self.call(review_args=["--base", "missing"])
+        build.assert_not_called()
+
+    def test_an_origin_base_resolves_when_no_local_branch_exists(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/next", "HEAD")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(review_args=["--base=next"]), 0)
+
+    def test_a_base_commit_must_exist_in_the_clone(self) -> None:
+        head = self.git("rev-parse", "HEAD")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(review_args=["--base-commit", head]), 0)
+        with mock.patch.object(docker, "build_image") as build:
+            with self.assertRaisesRegex(ConfigError, "is not in this repository"):
+                self.call(review_args=["--base-commit=0000000000000000000000000000000000000000"])
+        build.assert_not_called()
+
+    def test_a_plain_scope_skips_the_base_check(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(review_args=["--base"]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
