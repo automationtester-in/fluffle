@@ -61,15 +61,17 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
 
 
 def git_common_dir(repo: Path) -> Path | None:
-    """The Git metadata directory a checkout's .git file names, if it may be mounted read-only; None otherwise.
+    """The Git metadata directory a checkout may mount read-only, or None (see admit_metadata)."""
+    return admit_metadata(repo).mount
+
+
+def _mount_for_git_file(repo: Path, dot_git: Path) -> Path | None:
+    """The mountable Git directory a .git file names, or None when it cannot be used.
 
     A linked worktree's metadata must name this checkout's .git file back, and its common directory is
     mounted. A separate Git directory has no backlink, so it is accepted only when it has a Git directory's
     shape. Anything else is refused, because a .git file can name any directory on the host.
     """
-    dot_git = repo / ".git"
-    if not dot_git.is_file():
-        return None
     try:
         line = dot_git.read_text(encoding="utf-8").strip()
         if not line.startswith("gitdir:"):
@@ -105,9 +107,18 @@ class MetadataAdmission(NamedTuple):
 
 
 def admit_metadata(repo: Path) -> MetadataAdmission:
-    """One explicit admission result, so a rejected checkout is never mistaken for one that needs no mount."""
-    usable = _git_metadata_present(repo) and not linked_metadata_is_broken(repo)
-    return MetadataAdmission(usable=usable, mount=git_common_dir(repo))
+    """Classify a checkout's Git metadata in one pass, so usability and the mount come from the same reads."""
+    dot_git = repo / ".git"
+    if dot_git.is_dir():
+        return MetadataAdmission(usable=_git_metadata_present(repo), mount=None)
+    if not dot_git.is_file():
+        return MetadataAdmission(usable=False, mount=None)
+    mount = _mount_for_git_file(repo, dot_git)
+    return MetadataAdmission(usable=mount is not None, mount=mount)
+
+
+def _mounts_of(admission: MetadataAdmission) -> list[Path]:
+    return [] if admission.mount is None else [admission.mount]
 
 
 def _git_metadata_present(repo: Path) -> bool:
@@ -120,7 +131,7 @@ def _git_metadata_present(repo: Path) -> bool:
 
 def linked_metadata_is_broken(repo: Path) -> bool:
     """True for a .git file whose metadata cannot be mounted, so Git could not run inside the runner."""
-    return (repo / ".git").is_file() and git_common_dir(repo) is None
+    return (repo / ".git").is_file() and not admit_metadata(repo).usable
 
 
 def _git(repo: Path, *args: str) -> str | None:
@@ -610,14 +621,14 @@ def run_review(
 
     # Git must run inside the runner. A linked checkout whose metadata cannot be mounted would fail there
     # after a slot was spent, so refuse it here.
-    if linked_metadata_is_broken(sel.repo):
+    admission = admit_metadata(sel.repo)
+    if not admission.usable:
         raise ConfigError(
-            f"'{sel.rel}' is a linked worktree whose Git metadata does not link back to it. Run "
-            "`git worktree repair` in that worktree, or review its main checkout. No review was started, "
-            "so no quota was used."
+            f"'{sel.rel}' has Git metadata that does not link back to it. Run `git worktree repair` in a linked "
+            "worktree, or review its main checkout. No review was started, so no quota was used."
         )
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
-    admitted_mounts = _extra_mounts(sel.repo)
+    admitted_mounts = _mounts_of(admission)
 
     # A base that cannot resolve is a guaranteed failure inside CodeRabbit, and that failure
     # would still spend a slot. Refuse here, before the image build or any container exists.
@@ -664,11 +675,8 @@ def run_review(
                 raise ConfigError(f"{problem} No review was started, so no quota was used.")
         # The checkout may have been replaced since admission, during the image build or a slot wait. Only the
         # mount that is true at launch may be passed to the runner.
-        if (
-            not _git_metadata_present(sel.repo)
-            or linked_metadata_is_broken(sel.repo)
-            or _extra_mounts(sel.repo) != admitted_mounts
-        ):
+        after = admit_metadata(sel.repo)
+        if not after.usable or _mounts_of(after) != admitted_mounts:
             state.clear_running(request_id)
             raise ConfigError(
                 f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "

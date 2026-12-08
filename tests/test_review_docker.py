@@ -534,7 +534,7 @@ class BasePreflightTests(unittest.TestCase):
 
     def test_a_linked_checkout_with_broken_metadata_is_refused_before_admission(self) -> None:
         with (
-            mock.patch.object(review, "linked_metadata_is_broken", return_value=True),
+            mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(False, None)),
             mock.patch.object(docker, "build_image") as build,
             mock.patch.object(docker, "run_container") as run,
         ):
@@ -545,8 +545,11 @@ class BasePreflightTests(unittest.TestCase):
 
     def test_a_checkout_that_becomes_broken_before_launch_is_refused(self) -> None:
         with (
-            mock.patch.object(review, "linked_metadata_is_broken", side_effect=[False, True]),
-            mock.patch.object(review, "_extra_mounts", return_value=[]),
+            mock.patch.object(
+                review,
+                "admit_metadata",
+                side_effect=[review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)],
+            ),
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container") as run,
         ):
@@ -582,8 +585,11 @@ class BasePreflightTests(unittest.TestCase):
     def test_a_metadata_mount_that_changes_before_launch_is_refused(self) -> None:
         changed = [self.fx.code / "shared-metadata"]
         with (
-            mock.patch.object(review, "linked_metadata_is_broken", return_value=False),
-            mock.patch.object(review, "_extra_mounts", side_effect=[[], changed]),
+            mock.patch.object(
+                review,
+                "admit_metadata",
+                side_effect=[review.MetadataAdmission(True, None), review.MetadataAdmission(True, changed[0])],
+            ),
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container") as run,
         ):

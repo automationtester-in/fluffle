@@ -256,7 +256,7 @@ class ParsingTests(unittest.TestCase):
     def test_upstream_refuses_a_checkout_whose_git_metadata_is_broken(self) -> None:
         ws = Workspace(self)
         with (
-            mock.patch.object(review, "linked_metadata_is_broken", return_value=True),
+            mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(False, None)),
             mock.patch.object(docker, "build_image") as build,
             mock.patch.object(docker, "run_container") as launch,
         ):
@@ -269,8 +269,11 @@ class ParsingTests(unittest.TestCase):
     def test_upstream_refuses_a_metadata_change_during_the_image_build(self) -> None:
         ws = Workspace(self)
         with (
-            mock.patch.object(review, "linked_metadata_is_broken", return_value=False),
-            mock.patch.object(review, "git_common_dir", side_effect=[None, ws.base / "moved"]),
+            mock.patch.object(
+                review,
+                "admit_metadata",
+                side_effect=[review.MetadataAdmission(True, None), review.MetadataAdmission(True, ws.base / "moved")],
+            ),
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container") as launch,
         ):
