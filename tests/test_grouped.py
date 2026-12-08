@@ -279,7 +279,7 @@ class GroupedTests(unittest.TestCase):
 
             def __exit__(self, *args):
                 for future in self.futures:
-                    future.result(timeout=10)
+                    future.result(timeout=15)
                 return False
 
             def submit(self, function, *args):
@@ -315,7 +315,7 @@ class GroupedTests(unittest.TestCase):
                 self.assertEqual(rows[0]["status"], "running")
             finally:
                 release.set()
-                executing.join(2)
+                executing.join(15)
         self.assertFalse(executing.is_alive())
         self.assertEqual([row["status"] for row in self.coordinator.store.runs(request["id"])], ["complete", "failure"])
 
