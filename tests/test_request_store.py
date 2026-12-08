@@ -765,6 +765,16 @@ class RequestStoreTests(unittest.TestCase):
 
 
 class ReviewFixTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Fixture commits must not run the developer's global hooks or signing configuration.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        empty_global = Path(tmp.name) / "global-gitconfig"
+        empty_global.write_text("", encoding="utf-8", newline="\n")
+        env = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(empty_global)})
+        env.start()
+        self.addCleanup(env.stop)
+
     def test_lfs_word_in_a_gitattributes_comment_does_not_refuse_the_request(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "repo"
@@ -875,4 +885,20 @@ class ReviewFixTests(unittest.TestCase):
 
             with patch.object(Path, "replace", autospec=True, side_effect=vanished):
                 with self.assertRaisesRegex(ConfigError, "left the state folder"):
+                    RequestStore(state)
+
+    def test_an_uninspectable_legacy_entry_stops_migration_instead_of_being_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State(Path(tmp) / "denied-state")
+            legacy = state.data_dir / "requests"
+            (legacy / "records").mkdir(parents=True)
+            real_stat = Path.stat
+
+            def denied(path: Path, *args: object, **kwargs: object) -> object:
+                if path.name == "records":
+                    raise PermissionError(13, "Permission denied")
+                return real_stat(path, *args, **kwargs)
+
+            with patch.object(Path, "stat", autospec=True, side_effect=denied):
+                with self.assertRaisesRegex(ConfigError, "cannot inspect legacy grouped request data"):
                     RequestStore(state)

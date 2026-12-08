@@ -149,11 +149,20 @@ def _public(row: dict) -> dict:
 
 
 def _entry_identity(path: Path) -> tuple[int, int] | None:
-    """Device and inode of a path, or None when it is missing. A rename keeps both."""
+    """Device and inode of a path, or None when it is missing. A rename keeps both.
+
+    Only a missing entry is None. Any other failure, such as a permission error on the legacy folder, means
+    the entry could not be inspected, so migration must stop rather than open a partly migrated store.
+    """
     try:
         status = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        raise ConfigError(
+            f"cannot inspect legacy grouped request data at {path} ({exc.strerror or exc}). Fix the permissions of "
+            "the state folder, then try again."
+        ) from None
     return (status.st_dev, status.st_ino)
 
 
