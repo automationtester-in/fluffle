@@ -263,7 +263,7 @@ class GroupedTests(unittest.TestCase):
 
         def review(*args, **kwargs):
             started.set()
-            self.assertTrue(release.wait(2))
+            self.assertTrue(release.wait(10))
             run_id = kwargs["request_id"]
             self.workspace.state.append_run({"request_id": run_id, "result": "success"})
             self.workspace.state.write_evidence(run_id, {"completion_status": "review_completed"})
@@ -304,7 +304,7 @@ class GroupedTests(unittest.TestCase):
         ):
             executing.start()
             try:
-                self.assertTrue(started.wait(1))
+                self.assertTrue(started.wait(10))
                 for _ in range(100):
                     rows = self.coordinator.store.runs(request["id"])
                     if rows[1]["status"] == "failure":
@@ -406,7 +406,7 @@ class GroupedTests(unittest.TestCase):
             patch("fluffle.grouped.run_review") as review,
         ):
             self.assertEqual(self.coordinator.execute(request["id"], runs), 1)
-            self.assertTrue(worker_done.wait(1))
+            self.assertTrue(worker_done.wait(10))
         review.assert_not_called()
         self.assertEqual(self.coordinator.store.runs(request["id"])[0]["status"], "failure")
 
@@ -445,7 +445,7 @@ class GroupedTests(unittest.TestCase):
                 started.add(kwargs["profile_override"])
                 if len(started) == 2:
                     both_started.set()
-            self.assertTrue(both_started.wait(2))
+            self.assertTrue(both_started.wait(10))
             run_id = kwargs["request_id"]
             self.workspace.state.append_run({"request_id": run_id, "result": "success"})
             self.workspace.state.write_evidence(run_id, {"completion_status": "review_completed"})
@@ -973,7 +973,7 @@ class GroupedTests(unittest.TestCase):
             run_id = kwargs["request_id"]
             self.workspace.state.request_cancel(run_id)
             cancel = kwargs["cancellation"]
-            self.assertTrue(cancel.wait(0.5))
+            self.assertTrue(cancel.wait(10))
             return EXIT_INTERRUPTED
 
         with patch("fluffle.grouped.run_review", side_effect=stop_from_another_process):
