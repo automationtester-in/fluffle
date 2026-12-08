@@ -59,6 +59,9 @@ jobs:
         env:
           SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          # Addresses the owner has approved for the published history (comma-separated, set as a repository
+          # variable, never committed). Identity fields are scanned, so these must be listed.
+          FLUFFLE_PII_ALLOWED_EMAILS: ${{ vars.FLUFFLE_PII_ALLOWED_EMAILS }}
         run: |
           # Fetch the complete ancestry without unrelated branches and their metadata.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then

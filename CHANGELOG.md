@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The history PII scan checks author and committer fields with the same rules
+  as file contents again. Addresses the owner approves go in the
+  `FLUFFLE_PII_ALLOWED_EMAILS` variable, not in tracked files.
 - Dependency review in CI runs only when the repository variable
   `FLUFFLE_DEPENDENCY_REVIEW` is `true`, for public and private repositories.
   The PII scan checks the pull request head and its base, not GitHub's

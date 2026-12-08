@@ -28,6 +28,10 @@ and the runner assets under `fluffle/image`. Review the source archive for confi
 credentials, reports, and other local state. Scan the Git history that will actually be shared
 and review the file list and commit metadata before setting the repository to public. Use a
 GitHub-provided no-reply email for contributor commits if your normal Git email is private.
+The history scan checks author and committer fields with the same rules as file contents. Addresses
+that the owner has approved for publication go in the repository variable
+`FLUFFLE_PII_ALLOWED_EMAILS` (comma-separated), or in the same environment variable for a local scan.
+Keep them out of tracked files.
 
 ## Track candidate provenance
 
