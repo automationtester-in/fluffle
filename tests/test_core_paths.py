@@ -409,14 +409,16 @@ class ReviewHelperTests(unittest.TestCase):
             (main_git / "worktrees" / "wt" / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(wt), main_git.resolve())
 
-    def test_worktree_without_commondir_uses_its_gitdir(self) -> None:
+    def test_worktree_without_commondir_is_not_usable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             gitdir = base / "gd"
             gitdir.mkdir()
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             (gitdir / "gitdir").write_text(f"{base / '.git'}\n", encoding="utf-8")
-            self.assertEqual(review.git_common_dir(base), gitdir.resolve())
+            # Git cannot use this admin directory without commondir, so it must not be mounted or admitted.
+            self.assertIsNone(review.git_common_dir(base))
+            self.assertTrue(review.linked_metadata_is_broken(base))
 
     def test_metadata_that_does_not_link_back_is_never_mounted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -471,6 +473,12 @@ class ReviewHelperTests(unittest.TestCase):
             (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(checkout), store.resolve())
             self.assertFalse(review.linked_metadata_is_broken(checkout))
+            # HEAD must be a file: a directory of that name is not a Git directory.
+            (store / "HEAD").unlink()
+            (store / "HEAD").mkdir()
+            self.assertIsNone(review.git_common_dir(checkout))
+            (store / "HEAD").rmdir()
+            (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             # The runner receives exactly this directory, and docker mounts every extra path read-only.
             self.assertEqual(review._extra_mounts(checkout), [store.resolve()])
             # Git recognises a Git directory by HEAD, objects and refs alone, so a missing config is accepted too.

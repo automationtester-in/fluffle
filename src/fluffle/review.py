@@ -78,12 +78,13 @@ def git_common_dir(repo: Path) -> Path | None:
         if backlink.is_file():
             if (gitdir / backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
                 return None
+            # Git cannot use a linked worktree's admin directory without its commondir file.
             commondir_file = gitdir / "commondir"
-            if commondir_file.is_file():
-                return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
-            return gitdir
-        # The same test Git uses to recognise a Git directory; a config file is not required.
-        if all((gitdir / name).exists() for name in ("HEAD", "objects", "refs")):
+            if not commondir_file.is_file():
+                return None
+            return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+        # The shape Git itself requires: HEAD is a file, objects and refs are directories. config is optional.
+        if (gitdir / "HEAD").is_file() and (gitdir / "objects").is_dir() and (gitdir / "refs").is_dir():
             return gitdir
         return None
     except OSError:
