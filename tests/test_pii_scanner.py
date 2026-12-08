@@ -105,7 +105,8 @@ class ScannerTests(unittest.TestCase):
 
     @unittest.skipUnless(subprocess.run(["git", "--version"], capture_output=True).returncode == 0, "Git is required")
     def test_history_scan_reads_export_ignored_blobs_removed_from_the_current_tree(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
             note = root / "README.md"
@@ -143,7 +144,8 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(len(reads), 2)  # the shared attributes and README blobs are read once each
 
     def test_history_identity_is_checked_against_the_denylist(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
             env = {

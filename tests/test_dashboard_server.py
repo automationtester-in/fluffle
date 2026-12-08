@@ -1563,7 +1563,7 @@ class RetrySettingsTests(unittest.TestCase):
         identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
         subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
         subprocess.run(
-            ["git", "-C", str(repo), *identity, "commit", "--allow-empty", "-m", "base"],
+            ["git", "-C", str(repo), *identity, "commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
             check=True,
             capture_output=True,
         )

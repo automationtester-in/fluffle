@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from fluffle.config import PROFILE_NAME, Config, ConfigError, parse_config, resolve_path, safe_repository_key
+from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
 
 GH_TIMEOUT_SECONDS = 20
@@ -104,7 +105,12 @@ def gh_identity() -> GhIdentity:
     login = _gh(["api", "--hostname", GITHUB_HOST, "user", "--jq", ".login"]).strip()
     if not login:
         raise GhError("gh returned no account name.")
-    orgs = _gh(["api", "--hostname", GITHUB_HOST, "user/orgs", "--paginate", "--jq", ".[].login"])
+    try:
+        orgs = _gh(["api", "--hostname", GITHUB_HOST, "user/orgs", "--paginate", "--jq", ".[].login"])
+    except GhError:
+        # A token can read the verified login but lack the scope to list organizations. Keep the login and
+        # infer no organization membership.
+        orgs = ""
     # 'gh auth status' prints to stderr and lists every signed-in account on this host.
     status = _gh(["auth", "status", "--hostname", GITHUB_HOST], merge_stderr=True)
     accounts = frozenset(_ACCOUNT_LINE.findall(status)) | {login}
@@ -158,6 +164,7 @@ def origin_slug(repo: Path) -> tuple[str, str] | None:
             text=True,
             check=False,
             timeout=GH_TIMEOUT_SECONDS,
+            env=git_checkout_environment(),
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None

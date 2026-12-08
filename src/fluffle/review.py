@@ -17,7 +17,7 @@ from threading import Event
 
 from fluffle import docker
 from fluffle.config import Config, ConfigError
-from fluffle.request_store import git_checkout_environment
+from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
 
 EXIT_OK = 0
@@ -69,6 +69,13 @@ def git_common_dir(repo: Path) -> Path | None:
         if not line.startswith("gitdir:"):
             return None
         gitdir = (repo / line.split(":", 1)[1].strip()).resolve()
+        # A .git file can name any directory. Mount only metadata whose 'gitdir' file names this checkout's
+        # .git file, so a stray pointer cannot expose a home directory to the runner.
+        backlink = gitdir / "gitdir"
+        if not backlink.is_file():
+            return None
+        if Path(backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
+            return None
         commondir_file = gitdir / "commondir"
         if commondir_file.is_file():
             return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()

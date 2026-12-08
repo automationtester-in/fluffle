@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fluffle import onboard
 from fluffle.config import ConfigError
+from fluffle.gitenv import git_checkout_environment
 from fluffle.state import State, file_lock, process_started, restrict, utc_iso
 
 T = TypeVar("T")
@@ -66,13 +68,17 @@ def _git(repo: Path, *args: str, check: bool = True) -> str:
     return result.stdout
 
 
+# A line that sets an attribute, not a comment, mentioning the LFS filter.
+LFS_ATTRIBUTE_LINE = r"^[[:space:]]*[^#[:space:]].*filter=lfs"
+
+
 def _reject_uncapturable_content(
     repo: Path, revisions: tuple[str, ...], *, local: bool, include_untracked: bool
 ) -> None:
     """Refuse content a saved Git pack and patch cannot restore, before anything is saved."""
     lfs_attributes = ["--", ".gitattributes", ":(glob)**/.gitattributes"]
     in_revisions = any(
-        _git(repo, "grep", "-l", "-e", "filter=lfs", revision, *lfs_attributes, check=False).strip()
+        _git(repo, "grep", "-l", "-E", "-e", LFS_ATTRIBUTE_LINE, revision, *lfs_attributes, check=False).strip()
         for revision in revisions
     )
     # With --include-untracked, files that gain an LFS attribute only in local edits are saved too.
@@ -98,27 +104,6 @@ def _reject_uncapturable_content(
                 raise ConfigError(
                     "Commit or stash edits inside submodules first. A review request saves only submodule pointers."
                 )
-
-
-def git_checkout_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    for name in tuple(env):
-        if (
-            name.startswith("GIT_DIR")
-            or name.startswith("GIT_WORK_TREE")
-            or name
-            in {
-                "GIT_INDEX_FILE",
-                "GIT_COMMON_DIR",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                "GIT_PREFIX",
-                "GIT_CEILING_DIRECTORIES",
-                "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-            }
-        ):
-            env.pop(name)
-    return env
 
 
 def _resolve_commit(repo: Path, ref: str) -> str:
@@ -189,11 +174,18 @@ class RequestStore:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for source in existing:
             destination = self.root / source.name
+            # Another process may have moved this entry since the listing above. A rename is atomic, so a
+            # source that is gone was moved, and a conflict exists only while both copies are present.
+            if not source.exists():
+                continue
             if destination.exists():
                 raise ConfigError(
                     "Both legacy and current grouped request data exist; resolve the state migration first."
                 )
-            source.replace(destination)
+            try:
+                source.replace(destination)
+            except FileNotFoundError:
+                continue
 
     def _validate_id(self, value: str) -> None:
         if not isinstance(value, str) or not _ID.fullmatch(value):
@@ -210,8 +202,12 @@ class RequestStore:
             # Finish every fallible step before publishing, so a raised error means nothing changed.
             restrict(Path(name), 0o600)
             _retry_windows_file_busy(lambda: os.replace(name, path))
-        finally:
-            Path(name).unlink(missing_ok=True)
+        except BaseException:
+            # Clean up only before publication. After a successful replace the temp name is gone, and a
+            # cleanup error here would hide that the new contents are already visible.
+            with contextlib.suppress(OSError):
+                Path(name).unlink(missing_ok=True)
+            raise
 
     def create(self, repo: Path, repository: str, **options: object) -> dict:
         return self.create_with_runs(repo, repository, **options)[0]  # type: ignore[arg-type]

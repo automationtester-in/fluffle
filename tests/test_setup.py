@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fluffle import setup
@@ -186,10 +187,28 @@ class RunSetupTests(unittest.TestCase):
         self.subprocess_run.assert_not_called()
 
     def test_missing_git_is_installed_with_the_approved_command(self) -> None:
-        self.assertTrue(self.run_setup(which=tools("brew", "docker", "colima"), platform="darwin"))
+        installed: list[bool] = []
+        base = tools("brew", "docker", "colima")
+
+        def which(name: str) -> str | None:
+            if name == "git":
+                return "/usr/bin/git" if installed else None
+            return base(name)
+
+        self.subprocess_run.side_effect = lambda *args, **kwargs: (
+            installed.append(True) or SimpleNamespace(returncode=0)
+        )
+        self.assertTrue(self.run_setup(which=which, platform="darwin"))
         self.assertEqual(self.asked, ["Git is not installed. Run `brew install git` now?"])
         self.subprocess_run.assert_called_once_with(["brew", "install", "git"], check=False)
         self.assertLine("[PASS] Git installed")
+
+    def test_git_still_missing_after_install_fails_and_says_to_open_a_new_terminal(self) -> None:
+        self.subprocess_run.return_value = SimpleNamespace(returncode=0)
+        self.assertFalse(self.run_setup(which=tools("brew", "docker", "colima"), platform="darwin"))
+        self.assertLine(
+            "[FAIL] Git was installed, but this terminal cannot find it yet. Open a new terminal and run: fluffle setup"
+        )
 
     def test_missing_git_declined_fails_with_the_command_to_run(self) -> None:
         self.answer = False

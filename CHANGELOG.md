@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixes from the full review of main: a linked worktree's Git metadata is
+  mounted only when it links back to its checkout; a request is no longer
+  refused for an LFS word in a `.gitattributes` comment; a failed state write
+  removes its temp file without masking a successful publish; legacy grouped
+  data migrates safely when two processes start together; `fluffle setup`
+  confirms Git is on PATH after installing it; a denied organization lookup
+  keeps the verified GitHub login; onboarding reads origin with the same Git
+  environment cleanup as the other Git calls.
 - The history PII scan checks author and committer fields with the same rules
   as file contents again. Addresses the owner approves go in the
   `FLUFFLE_PII_ALLOWED_EMAILS` variable, not in tracked files.

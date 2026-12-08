@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from fluffle import request_store
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore, _retry_windows_file_busy, _shallow_boundary
 from fluffle.state import State
@@ -60,7 +61,7 @@ def git(path: Path, *args: str, check: bool = True) -> str:
         check=check,
         capture_output=True,
         text=True,
-        env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
+        env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_NOSYSTEM": "1"},
     ).stdout.strip()
 
 
@@ -760,3 +761,69 @@ class RequestStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "could not restore request Git objects"):
             with self.store.materialize(request["id"]):
                 pass
+
+
+class ReviewFixTests(unittest.TestCase):
+    def test_lfs_word_in_a_gitattributes_comment_does_not_refuse_the_request(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            git(repo, "init")
+            (repo / ".gitattributes").write_text("# filter=lfs is not enabled here\n", encoding="utf-8")
+            git(repo, "add", ".gitattributes")
+            git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+            revision = git(repo, "rev-parse", "HEAD")
+            request_store._reject_uncapturable_content(repo, (revision,), local=False, include_untracked=False)
+
+    def test_a_real_lfs_attribute_still_refuses_the_request(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            git(repo, "init")
+            (repo / ".gitattributes").write_text("*.bin filter=lfs diff=lfs merge=lfs -text\n", encoding="utf-8")
+            git(repo, "add", ".gitattributes")
+            git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+            revision = git(repo, "rev-parse", "HEAD")
+            with self.assertRaises(ConfigError):
+                request_store._reject_uncapturable_content(repo, (revision,), local=False, include_untracked=False)
+
+    def test_a_failed_write_removes_its_temp_file_and_raises_the_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RequestStore(State(Path(tmp) / "write-state"))
+            target = store.root / "item.json"
+            with patch.object(request_store.os, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    store._write(target, {"a": 1})
+            self.assertEqual(list(target.parent.glob(".tmp-*")), [])
+            self.assertFalse(target.exists())
+
+    def test_migration_skips_an_entry_another_process_already_moved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State(Path(tmp) / "race-state")
+            legacy = state.data_dir / "requests"
+            (legacy / "records").mkdir(parents=True)
+            (legacy / "runs").mkdir()
+            real_replace = Path.replace
+
+            def another_process_moves_runs(path: Path, target: Path) -> Path:
+                if path.name == "records" and (legacy / "runs").exists():
+                    real_replace(legacy / "runs", state.data_dir / "moved-elsewhere")
+                return real_replace(path, target)
+
+            with patch.object(Path, "replace", autospec=True, side_effect=another_process_moves_runs):
+                store = RequestStore(state)
+            self.assertTrue((store.root / "records").is_dir())
+            self.assertFalse((store.root / "runs").exists())
+
+    def test_migration_continues_when_a_rename_finds_its_source_gone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State(Path(tmp) / "gone-state")
+            legacy = state.data_dir / "requests"
+            (legacy / "records").mkdir(parents=True)
+
+            def source_vanished(path: Path, target: Path) -> Path:
+                raise FileNotFoundError(str(path))
+
+            with patch.object(Path, "replace", autospec=True, side_effect=source_vanished):
+                store = RequestStore(state)
+            self.assertFalse((store.root / "records").exists())

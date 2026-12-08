@@ -103,7 +103,14 @@ def run_setup(
     if which("git"):
         out("[PASS] Git")
     elif offer("Git is not installed", git_install_command(platform, which), "Install Git from https://git-scm.com/"):
-        out("[PASS] Git installed")
+        if which("git"):
+            out("[PASS] Git installed")
+        else:
+            out(
+                "[FAIL] Git was installed, but this terminal cannot find it yet. "
+                "Open a new terminal and run: fluffle setup"
+            )
+            ready = False
 
     if which("docker"):
         out("[PASS] docker command")

@@ -406,6 +406,7 @@ class ReviewHelperTests(unittest.TestCase):
             wt = base / "wt"
             wt.mkdir()
             (wt / ".git").write_text(f"gitdir: {main_git / 'worktrees' / 'wt'}\n", encoding="utf-8")
+            (main_git / "worktrees" / "wt" / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(wt), main_git.resolve())
 
     def test_worktree_without_commondir_uses_its_gitdir(self) -> None:
@@ -414,7 +415,20 @@ class ReviewHelperTests(unittest.TestCase):
             gitdir = base / "gd"
             gitdir.mkdir()
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            (gitdir / "gitdir").write_text(f"{base / '.git'}\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(base), gitdir.resolve())
+
+    def test_metadata_that_does_not_link_back_is_never_mounted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            # No backlink at all.
+            self.assertIsNone(review.git_common_dir(base))
+            # A backlink that names some other checkout.
+            (gitdir / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(base))
 
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

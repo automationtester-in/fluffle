@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import types
@@ -854,7 +855,10 @@ class BatchTests(unittest.TestCase):
         self.ws.conf.write_text(self.conf_text, encoding="utf-8")
         self.jobs = self.ws.base / "jobs.txt"
         self.jobs.write_text(
-            f"{self.ws.root / 'projects/app'}\n{self.ws.root / 'projects/second'}\n{self.ws.root / 'projects/third'}\n",
+            "\n".join(
+                shlex.quote(str(self.ws.root / name)) for name in ("projects/app", "projects/second", "projects/third")
+            )
+            + "\n",
             encoding="utf-8",
         )
 
@@ -887,7 +891,9 @@ class BatchTests(unittest.TestCase):
     def test_invalid_batch_flags_are_rejected_before_reviews_start(self) -> None:
         for flag in ("--dry-run", "--wait", "--profile=team-b", "--max-files=5", "--preflight", "--jobs"):
             with self.subTest(flag=flag), mock.patch.object(review, "run_review") as run_review:
-                self.jobs.write_text(f"{self.ws.root / 'projects/app'} --agent {flag}\n", encoding="utf-8")
+                self.jobs.write_text(
+                    f"{shlex.quote(str(self.ws.root / 'projects/app'))} --agent {flag}\n", encoding="utf-8"
+                )
                 rc, cap = run(self.ws.argv("batch", str(self.jobs)))
                 self.assertEqual(rc, 2)
                 self.assertIn("jobs line 1", cap.errtext)
@@ -913,9 +919,9 @@ class BatchTests(unittest.TestCase):
 
         self.ws.stamp("team-b", 2)
         self.jobs.write_text(
-            f"{self.ws.root / 'projects/app'}\n"
-            f"{self.ws.root / 'projects/second'} --profile team-b\n"
-            f"{self.ws.root / 'projects/third'}\n",
+            f"{shlex.quote(str(self.ws.root / 'projects/app'))}\n"
+            f"{shlex.quote(str(self.ws.root / 'projects/second'))} --profile team-b\n"
+            f"{shlex.quote(str(self.ws.root / 'projects/third'))}\n",
             encoding="utf-8",
         )
         started = Event()
@@ -979,7 +985,7 @@ class BatchTests(unittest.TestCase):
 
     def test_a_success_when_all_jobs_run(self) -> None:
         self.ws.stamp("team-a", 0)
-        self.jobs.write_text(f"{self.ws.root / 'projects/app'}\n", encoding="utf-8")
+        self.jobs.write_text(f"{shlex.quote(str(self.ws.root / 'projects/app'))}\n", encoding="utf-8")
         with mock.patch.object(docker, "build_image"), mock.patch.object(review, "run_review", return_value=0):
             rc, _ = run(self.ws.argv("batch", str(self.jobs)))
         self.assertEqual(rc, 0)

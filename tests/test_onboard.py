@@ -97,6 +97,19 @@ class OwnerMatchTests(unittest.TestCase):
             onboard.owner_relation("personal", identity), "another GitHub account you are signed in to with gh"
         )
 
+    def test_denied_organization_lookup_keeps_the_verified_login(self) -> None:
+        def fake_gh(args: list[str], merge_stderr: bool = False) -> str:
+            if "user/orgs" in args:
+                raise onboard.GhError("gh is not signed in. Run 'gh auth login' to link your GitHub account.")
+            if args[-1] == ".login":
+                return "alice-example\n"
+            return "github.com\n  ✓ Logged in to github.com account alice-example (keyring)\n"
+
+        with mock.patch.object(onboard, "_gh", side_effect=fake_gh):
+            found = onboard.gh_identity()
+        self.assertEqual(found.login, "alice-example")
+        self.assertEqual(found.orgs, frozenset())
+
     def test_gh_account_lines_are_read(self) -> None:
         status = (
             "github.com\n  ✓ Logged in to github.com account alice-example (keyring)\n"
