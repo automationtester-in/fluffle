@@ -38,8 +38,9 @@ PLACEHOLDER_DOMAINS = {
     "invalid",
     "users.noreply.github.com",
 }
-# GitHub's own service addresses: the committer of web-UI and squash merges, and Dependabot's sign-off.
-SERVICE_EMAILS = {"noreply@github.com", "support@github.com"}
+# Service addresses that publish no person's address: GitHub's web-UI and squash committer, Dependabot's
+# sign-off, and the no-reply trailer that Claude Code writes on commits it helps create.
+SERVICE_EMAILS = {"noreply@github.com", "support@github.com", "noreply@anthropic.com"}
 PLACEHOLDER_USERS = {
     "you",
     "user",

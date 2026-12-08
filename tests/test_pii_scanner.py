@@ -222,6 +222,10 @@ class ScannerTests(unittest.TestCase):
             check_pii.allowed_emails_from(" A@Example.org ,, b@corp.io "), frozenset({"a@example.org", "b@corp.io"})
         )
 
+    def test_assistant_trailer_no_reply_address_is_allowed(self) -> None:
+        self.assertEqual(self.kinds("Co-Authored-By: Claude <noreply@anthropic.com>"), [])
+        self.assertEqual(self.kinds("Co-Authored-By: Claude <noreply@anthropic.org>"), ["email-address"])
+
     def test_github_service_addresses_are_allowed_but_other_addresses_are_not(self) -> None:
         text = (
             "GitHub\tnoreply@github.com\n"
