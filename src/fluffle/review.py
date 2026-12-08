@@ -82,12 +82,16 @@ def git_common_dir(repo: Path) -> Path | None:
             commondir_file = gitdir / "commondir"
             if not commondir_file.is_file():
                 return None
-            return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+            common = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+            # The common directory is the repository itself; without HEAD and objects Git cannot use it.
+            if not ((common / "HEAD").is_file() and (common / "objects").is_dir()):
+                return None
+            return common
         # The shape Git itself requires: HEAD is a file, objects and refs are directories. config is optional.
         if (gitdir / "HEAD").is_file() and (gitdir / "objects").is_dir() and (gitdir / "refs").is_dir():
             return gitdir
         return None
-    except OSError:
+    except (OSError, UnicodeError):
         return None
 
 
@@ -637,7 +641,11 @@ def run_review(
                 raise ConfigError(f"{problem} No review was started, so no quota was used.")
         # The checkout may have been replaced since admission, during the image build or a slot wait. Only the
         # mount that is true at launch may be passed to the runner.
-        if linked_metadata_is_broken(sel.repo) or _extra_mounts(sel.repo) != admitted_mounts:
+        if (
+            not (sel.repo / ".git").exists()
+            or linked_metadata_is_broken(sel.repo)
+            or _extra_mounts(sel.repo) != admitted_mounts
+        ):
             state.clear_running(request_id)
             raise ConfigError(
                 f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "

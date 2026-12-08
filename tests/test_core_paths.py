@@ -403,6 +403,8 @@ class ReviewHelperTests(unittest.TestCase):
             main_git = base / "main" / ".git"
             (main_git / "worktrees" / "wt").mkdir(parents=True)
             (main_git / "worktrees" / "wt" / "commondir").write_text("../..\n", encoding="utf-8")
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
             wt = base / "wt"
             wt.mkdir()
             (wt / ".git").write_text(f"gitdir: {main_git / 'worktrees' / 'wt'}\n", encoding="utf-8")
@@ -439,6 +441,8 @@ class ReviewHelperTests(unittest.TestCase):
             admin = main_git / "worktrees" / "wt"
             admin.mkdir(parents=True)
             (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
             wt = base / "wt"
             wt.mkdir()
             dot_git = wt / ".git"
@@ -499,6 +503,34 @@ class ReviewHelperTests(unittest.TestCase):
             (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
             self.assertIsNone(review.git_common_dir(checkout))
             self.assertTrue(review.linked_metadata_is_broken(checkout))
+
+    def test_linked_worktree_whose_common_directory_is_not_a_repository_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            admin = main_git / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            wt = base / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+            (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            # The common directory has no HEAD and no objects yet.
+            self.assertIsNone(review.git_common_dir(wt))
+            self.assertTrue(review.linked_metadata_is_broken(wt))
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+
+    def test_a_backlink_that_is_not_utf8_is_a_broken_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            (gitdir / "gitdir").write_bytes(b"\xff\xfe not utf-8")
+            self.assertIsNone(review.git_common_dir(base))
+            self.assertTrue(review.linked_metadata_is_broken(base))
 
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
