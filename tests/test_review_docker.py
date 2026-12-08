@@ -543,6 +543,18 @@ class BasePreflightTests(unittest.TestCase):
         build.assert_not_called()
         run.assert_not_called()
 
+    def test_a_metadata_mount_that_changes_before_launch_is_refused(self) -> None:
+        changed = [self.fx.code / "shared-metadata"]
+        with (
+            mock.patch.object(review, "linked_metadata_is_broken", return_value=False),
+            mock.patch.object(review, "_extra_mounts", side_effect=[[], changed]),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                self.call()
+        run.assert_not_called()
+
     def test_automatic_uncommitted_base_is_rechecked_after_image_build(self) -> None:
         def remove_head(*_args: object, **_kwargs: object) -> None:
             self.git("update-ref", "-d", "HEAD")
