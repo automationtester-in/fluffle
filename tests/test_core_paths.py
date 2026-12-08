@@ -548,6 +548,16 @@ class ReviewHelperTests(unittest.TestCase):
             (empty / ".git").mkdir(parents=True)
             self.assertFalse(review._git_metadata_present(empty))
 
+    def test_a_backlink_with_an_embedded_nul_is_a_broken_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            (gitdir / "gitdir").write_text("bad\x00path\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(base))
+            self.assertTrue(review.linked_metadata_is_broken(base))
+
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

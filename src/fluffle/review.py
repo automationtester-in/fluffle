@@ -91,7 +91,8 @@ def git_common_dir(repo: Path) -> Path | None:
         if (gitdir / "HEAD").is_file() and (gitdir / "objects").is_dir() and (gitdir / "refs").is_dir():
             return gitdir
         return None
-    except (OSError, UnicodeError):
+    except (OSError, ValueError):
+        # ValueError covers undecodable bytes and paths with an embedded NUL.
         return None
 
 

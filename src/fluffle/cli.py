@@ -423,11 +423,15 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
         raise ConfigError("--write-repo requires --repo REPO.")
     config.profile(args.profile)
     repo = _resolve_repo(config, args.repo) if args.repo is not None else None
-    if repo is not None and review.linked_metadata_is_broken(repo):
-        raise ConfigError(
-            f"'{args.repo}' is a linked worktree whose Git metadata does not link back to it. Run "
-            "`git worktree repair` in that worktree, or use its main checkout. No container was started."
-        )
+    # Decide the metadata mount once, before the image build, so a change during the build cannot silently drop it.
+    common_dir = None
+    if repo is not None:
+        if review.linked_metadata_is_broken(repo):
+            raise ConfigError(
+                f"'{args.repo}' is a linked worktree whose Git metadata does not link back to it. Run "
+                "`git worktree repair` in that worktree, or use its main checkout. No container was started."
+            )
+        common_dir = review.git_common_dir(repo)
     state.ensure_profile(args.profile)
     writable_home = args.persist_home or upstream_args[:2] in (
         ["auth", "login"],
@@ -443,7 +447,7 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
         write_repo=args.write_repo,
         writable_home=writable_home,
         upstream_args=upstream_args,
-        common_dir=review.git_common_dir(repo) if repo is not None else None,
+        common_dir=common_dir,
     )
     return docker.run_container(cmd)
 
