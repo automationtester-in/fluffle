@@ -266,6 +266,19 @@ class ParsingTests(unittest.TestCase):
         build.assert_not_called()
         launch.assert_not_called()
 
+    def test_upstream_refuses_a_metadata_change_during_the_image_build(self) -> None:
+        ws = Workspace(self)
+        with (
+            mock.patch.object(review, "linked_metadata_is_broken", return_value=False),
+            mock.patch.object(review, "git_common_dir", side_effect=[None, ws.base / "moved"]),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as launch,
+        ):
+            rc, output = run(ws.argv("upstream", "--repo", "projects/app", "team-a", "--", "code", "show"))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("changed while its runner image was being built", output.errtext)
+        launch.assert_not_called()
+
     def test_upstream_passes_arguments_and_exit_status_without_wrapper_output(self) -> None:
         ws = Workspace(self)
         upstream = ["code", "show", "task-example", "--", "review", "--help", "argument with spaces"]

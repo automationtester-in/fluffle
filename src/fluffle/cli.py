@@ -439,6 +439,13 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
         ["auth", "org"],
     )
     docker.build_image(context, docker.IMAGE_TAG, _source_dir())
+    # The checkout is read again after the build. A replacement at the same path during the build would
+    # otherwise bind the metadata that was decided before it.
+    if repo is not None and (review.linked_metadata_is_broken(repo) or review.git_common_dir(repo) != common_dir):
+        raise ConfigError(
+            f"'{args.repo}' changed while its runner image was being built. Start the command again. "
+            "No container was started."
+        )
     cmd = docker.upstream_command(
         context=context,
         image=docker.IMAGE_TAG,
