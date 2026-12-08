@@ -409,6 +409,7 @@ class ReviewHelperTests(unittest.TestCase):
             wt.mkdir()
             (wt / ".git").write_text(f"gitdir: {main_git / 'worktrees' / 'wt'}\n", encoding="utf-8")
             (main_git / "worktrees" / "wt" / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            (main_git / "worktrees" / "wt" / "HEAD").write_text("ref: refs/heads/main\\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(wt), main_git.resolve())
 
     def test_worktree_without_commondir_is_not_usable(self) -> None:
@@ -418,6 +419,7 @@ class ReviewHelperTests(unittest.TestCase):
             gitdir.mkdir()
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             (gitdir / "gitdir").write_text(f"{base / '.git'}\n", encoding="utf-8")
+            (gitdir / "HEAD").write_text("ref: refs/heads/main\\n", encoding="utf-8")
             # Git cannot use this admin directory without commondir, so it must not be mounted or admitted.
             self.assertIsNone(review.git_common_dir(base))
             self.assertTrue(review.linked_metadata_is_broken(base))
@@ -432,6 +434,7 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertIsNone(review.git_common_dir(base))
             # A backlink that names some other checkout.
             (gitdir / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
+            (gitdir / "HEAD").write_text("ref: refs/heads/main\\n", encoding="utf-8")
             self.assertIsNone(review.git_common_dir(base))
 
     def test_relative_backlink_is_resolved_from_the_admin_directory(self) -> None:
@@ -448,6 +451,7 @@ class ReviewHelperTests(unittest.TestCase):
             dot_git = wt / ".git"
             dot_git.write_text(f"gitdir: {admin}\n", encoding="utf-8")
             (admin / "gitdir").write_text(os.path.relpath(dot_git, admin) + "\n", encoding="utf-8")
+            (admin / "HEAD").write_text("ref: refs/heads/main\\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(wt), main_git.resolve())
             self.assertFalse(review.linked_metadata_is_broken(wt))
 
@@ -515,6 +519,7 @@ class ReviewHelperTests(unittest.TestCase):
             wt.mkdir()
             (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
             (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            (admin / "HEAD").write_text("ref: refs/heads/main\\n", encoding="utf-8")
             # The common directory has no HEAD and no objects yet.
             self.assertIsNone(review.git_common_dir(wt))
             self.assertTrue(review.linked_metadata_is_broken(wt))
@@ -538,7 +543,7 @@ class ReviewHelperTests(unittest.TestCase):
             linked = base / "linked"
             linked.mkdir()
             (linked / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
-            self.assertTrue(review._git_metadata_present(linked))  # a .git file is judged by linked_metadata_is_broken
+            self.assertFalse(review._git_metadata_present(linked))  # a .git file never counts as an ordinary structure
             ordinary = base / "ordinary"
             (ordinary / ".git" / "objects").mkdir(parents=True)
             (ordinary / ".git" / "refs").mkdir()
@@ -555,8 +560,28 @@ class ReviewHelperTests(unittest.TestCase):
             gitdir.mkdir()
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             (gitdir / "gitdir").write_text("bad\x00path\n", encoding="utf-8")
+            (gitdir / "HEAD").write_text("ref: refs/heads/main\\n", encoding="utf-8")
             self.assertIsNone(review.git_common_dir(base))
             self.assertTrue(review.linked_metadata_is_broken(base))
+
+    def test_a_linked_admin_directory_without_its_head_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            admin = main_git / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
+            (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            wt = base / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+            (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            (admin / "HEAD").unlink()  # admin HEAD absent: Git could not use this worktree
+            self.assertIsNone(review.git_common_dir(wt))
+            self.assertFalse(review.admit_metadata(wt).usable)
 
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

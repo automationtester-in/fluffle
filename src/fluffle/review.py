@@ -81,9 +81,9 @@ def _mount_for_git_file(repo: Path, dot_git: Path) -> Path | None:
         if backlink.is_file():
             if (gitdir / backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
                 return None
-            # Git cannot use a linked worktree's admin directory without its commondir file.
+            # Git cannot use a linked worktree's admin directory without its own HEAD and its commondir file.
             commondir_file = gitdir / "commondir"
-            if not commondir_file.is_file():
+            if not ((gitdir / "HEAD").is_file() and commondir_file.is_file()):
                 return None
             common = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
             # The common directory is the repository itself; without HEAD and objects Git cannot use it.
@@ -122,11 +122,14 @@ def _mounts_of(admission: MetadataAdmission) -> list[Path]:
 
 
 def _git_metadata_present(repo: Path) -> bool:
-    """An ordinary checkout must still have Git's own structure. A linked checkout's .git file is judged elsewhere."""
+    """An ordinary checkout's .git directory must hold Git's own structure. A .git file never qualifies here."""
     dot_git = repo / ".git"
-    if dot_git.is_file():
-        return True
-    return (dot_git / "HEAD").is_file() and (dot_git / "objects").is_dir() and (dot_git / "refs").is_dir()
+    return (
+        dot_git.is_dir()
+        and (dot_git / "HEAD").is_file()
+        and (dot_git / "objects").is_dir()
+        and (dot_git / "refs").is_dir()
+    )
 
 
 def linked_metadata_is_broken(repo: Path) -> bool:
