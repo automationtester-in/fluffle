@@ -471,6 +471,8 @@ class ReviewHelperTests(unittest.TestCase):
             (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(checkout), store.resolve())
             self.assertFalse(review.linked_metadata_is_broken(checkout))
+            # The runner receives exactly this directory, and docker mounts every extra path read-only.
+            self.assertEqual(review._extra_mounts(checkout), [store.resolve()])
 
     def test_a_backlink_naming_another_checkout_is_refused_even_if_it_looks_like_a_git_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
