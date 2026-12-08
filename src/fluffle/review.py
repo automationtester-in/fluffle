@@ -82,7 +82,8 @@ def git_common_dir(repo: Path) -> Path | None:
             if commondir_file.is_file():
                 return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
             return gitdir
-        if all((gitdir / name).exists() for name in ("HEAD", "objects", "refs", "config")):
+        # The same test Git uses to recognise a Git directory; a config file is not required.
+        if all((gitdir / name).exists() for name in ("HEAD", "objects", "refs")):
             return gitdir
         return None
     except OSError:
@@ -587,6 +588,8 @@ def run_review(
             "`git worktree repair` in that worktree, or review its main checkout. No review was started, "
             "so no quota was used."
         )
+    # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
+    admitted_mounts = _extra_mounts(sel.repo)
 
     # A base that cannot resolve is a guaranteed failure inside CodeRabbit, and that failure
     # would still spend a slot. Refuse here, before the image build or any container exists.
@@ -643,7 +646,7 @@ def run_review(
             wait=False,
             request_id=request_id,
             name=f"fluffle-{request_id}",
-            extra_mounts=_extra_mounts(sel.repo),
+            extra_mounts=admitted_mounts,
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
