@@ -173,19 +173,24 @@ class RequestStore:
             return
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         for source in existing:
-            destination = self.root / source.name
-            # Another process may have moved this entry since the listing above. A rename is atomic, so a
-            # source that is gone was moved, and a conflict exists only while both copies are present.
-            if not source.exists():
-                continue
-            if destination.exists():
-                raise ConfigError(
-                    "Both legacy and current grouped request data exist; resolve the state migration first."
-                )
+            self._move_legacy_entry(source, self.root / source.name)
+
+    def _move_legacy_entry(self, source: Path, destination: Path) -> None:
+        # Another process may have moved this entry since the listing above. Renames are atomic, so both
+        # copies present is a real conflict, and a gone source is acceptable only once its copy is here.
+        if source.exists() and destination.exists():
+            raise ConfigError("Both legacy and current grouped request data exist; resolve the state migration first.")
+        if source.exists():
             try:
                 source.replace(destination)
+                return
             except FileNotFoundError:
-                continue
+                pass
+        if not destination.exists():
+            raise ConfigError(
+                "Legacy grouped request data left the state folder during migration without reaching the current "
+                "store. Check the state folder before retrying."
+            )
 
     def _validate_id(self, value: str) -> None:
         if not isinstance(value, str) or not _ID.fullmatch(value):

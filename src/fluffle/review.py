@@ -74,7 +74,7 @@ def git_common_dir(repo: Path) -> Path | None:
         backlink = gitdir / "gitdir"
         if not backlink.is_file():
             return None
-        if Path(backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
+        if (gitdir / backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
             return None
         commondir_file = gitdir / "commondir"
         if commondir_file.is_file():
@@ -82,6 +82,11 @@ def git_common_dir(repo: Path) -> Path | None:
         return gitdir
     except OSError:
         return None
+
+
+def linked_metadata_is_broken(repo: Path) -> bool:
+    """True for a .git file whose metadata cannot be mounted, so Git could not run inside the runner."""
+    return (repo / ".git").is_file() and git_common_dir(repo) is None
 
 
 def _git(repo: Path, *args: str) -> str | None:
@@ -568,6 +573,15 @@ def run_review(
         )
         print(format_command(cmd))
         return EXIT_OK
+
+    # Git must run inside the runner. A linked checkout whose metadata cannot be mounted would fail there
+    # after a slot was spent, so refuse it here.
+    if linked_metadata_is_broken(sel.repo):
+        raise ConfigError(
+            f"'{sel.rel}' is a linked worktree whose Git metadata does not link back to it. Run "
+            "`git worktree repair` in that worktree, or review its main checkout. No review was started, "
+            "so no quota was used."
+        )
 
     # A base that cannot resolve is a guaranteed failure inside CodeRabbit, and that failure
     # would still spend a slot. Refuse here, before the image build or any container exists.

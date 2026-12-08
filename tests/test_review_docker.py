@@ -532,6 +532,17 @@ class BasePreflightTests(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         self.assertEqual(run.call_args.args[0][-3:], ["--uncommitted", "--base-commit", head])
 
+    def test_a_linked_checkout_with_broken_metadata_is_refused_before_admission(self) -> None:
+        with (
+            mock.patch.object(review, "linked_metadata_is_broken", return_value=True),
+            mock.patch.object(docker, "build_image") as build,
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "does not link back"):
+                self.call()
+        build.assert_not_called()
+        run.assert_not_called()
+
     def test_automatic_uncommitted_base_is_rechecked_after_image_build(self) -> None:
         def remove_head(*_args: object, **_kwargs: object) -> None:
             self.git("update-ref", "-d", "HEAD")

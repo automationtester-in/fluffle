@@ -430,6 +430,34 @@ class ReviewHelperTests(unittest.TestCase):
             (gitdir / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
             self.assertIsNone(review.git_common_dir(base))
 
+    def test_relative_backlink_is_resolved_from_the_admin_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            admin = main_git / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            wt = base / "wt"
+            wt.mkdir()
+            dot_git = wt / ".git"
+            dot_git.write_text(f"gitdir: {admin}\n", encoding="utf-8")
+            (admin / "gitdir").write_text(os.path.relpath(dot_git, admin) + "\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            self.assertFalse(review.linked_metadata_is_broken(wt))
+
+    def test_linked_metadata_is_broken_only_for_an_unmountable_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertFalse(review.linked_metadata_is_broken(base))  # no .git at all
+            (base / ".git").mkdir()
+            self.assertFalse(review.linked_metadata_is_broken(base))  # an ordinary checkout
+            broken = base / "broken"
+            broken.mkdir()
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (broken / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            self.assertTrue(review.linked_metadata_is_broken(broken))
+
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

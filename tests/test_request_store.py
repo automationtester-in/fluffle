@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from fluffle import request_store
 from fluffle.config import ConfigError
+from fluffle.gitenv import git_checkout_environment
 from fluffle.request_store import RequestStore, _retry_windows_file_busy, _shallow_boundary
 from fluffle.state import State
 
@@ -61,7 +62,7 @@ def git(path: Path, *args: str, check: bool = True) -> str:
         check=check,
         capture_output=True,
         text=True,
-        env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "GIT_CONFIG_NOSYSTEM": "1"},
+        env={**git_checkout_environment(), "GIT_CONFIG_NOSYSTEM": "1"},
     ).stdout.strip()
 
 
@@ -797,33 +798,66 @@ class ReviewFixTests(unittest.TestCase):
             self.assertEqual(list(target.parent.glob(".tmp-*")), [])
             self.assertFalse(target.exists())
 
-    def test_migration_skips_an_entry_another_process_already_moved(self) -> None:
+    def test_migration_accepts_an_entry_another_process_moved_into_the_store(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = State(Path(tmp) / "race-state")
             legacy = state.data_dir / "requests"
             (legacy / "records").mkdir(parents=True)
             (legacy / "runs").mkdir()
             real_replace = Path.replace
+            current = state.data_dir / ".fluffle-requests"
 
-            def another_process_moves_runs(path: Path, target: Path) -> Path:
-                if path.name == "records" and (legacy / "runs").exists():
+            def another_process_moves_runs_in(path: Path, target: Path) -> Path:
+                if path.name == "records":
+                    real_replace(legacy / "runs", current / "runs")
+                return real_replace(path, target)
+
+            with patch.object(Path, "replace", autospec=True, side_effect=another_process_moves_runs_in):
+                store = RequestStore(state)
+            self.assertTrue((store.root / "records").is_dir())
+            self.assertTrue((store.root / "runs").is_dir())
+
+    def test_migration_refuses_an_entry_that_reached_neither_store(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State(Path(tmp) / "lost-state")
+            legacy = state.data_dir / "requests"
+            (legacy / "records").mkdir(parents=True)
+            (legacy / "runs").mkdir()
+            real_replace = Path.replace
+
+            def another_process_moves_runs_elsewhere(path: Path, target: Path) -> Path:
+                if path.name == "records":
                     real_replace(legacy / "runs", state.data_dir / "moved-elsewhere")
                 return real_replace(path, target)
 
-            with patch.object(Path, "replace", autospec=True, side_effect=another_process_moves_runs):
-                store = RequestStore(state)
-            self.assertTrue((store.root / "records").is_dir())
-            self.assertFalse((store.root / "runs").exists())
+            with patch.object(Path, "replace", autospec=True, side_effect=another_process_moves_runs_elsewhere):
+                with self.assertRaisesRegex(ConfigError, "left the state folder"):
+                    RequestStore(state)
 
-    def test_migration_continues_when_a_rename_finds_its_source_gone(self) -> None:
+    def test_migration_continues_when_a_rename_loses_its_source_to_a_completed_move(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = State(Path(tmp) / "gone-state")
             legacy = state.data_dir / "requests"
             (legacy / "records").mkdir(parents=True)
+            current = state.data_dir / ".fluffle-requests"
 
-            def source_vanished(path: Path, target: Path) -> Path:
+            def moved_then_reported_missing(path: Path, target: Path) -> Path:
+                (current / "records").mkdir(parents=True)
                 raise FileNotFoundError(str(path))
 
-            with patch.object(Path, "replace", autospec=True, side_effect=source_vanished):
+            with patch.object(Path, "replace", autospec=True, side_effect=moved_then_reported_missing):
                 store = RequestStore(state)
-            self.assertFalse((store.root / "records").exists())
+            self.assertTrue((store.root / "records").is_dir())
+
+    def test_migration_refuses_a_rename_that_loses_its_source_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State(Path(tmp) / "vanished-state")
+            legacy = state.data_dir / "requests"
+            (legacy / "records").mkdir(parents=True)
+
+            def vanished(path: Path, target: Path) -> Path:
+                raise FileNotFoundError(str(path))
+
+            with patch.object(Path, "replace", autospec=True, side_effect=vanished):
+                with self.assertRaisesRegex(ConfigError, "left the state folder"):
+                    RequestStore(state)

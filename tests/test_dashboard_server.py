@@ -25,6 +25,7 @@ from unittest import mock
 from fluffle import dashboard, docker, onboard
 from fluffle import grouped as grouped_review
 from fluffle.config import Config, ConfigError
+from fluffle.gitenv import git_checkout_environment
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, utc_iso
 from tests.support import Workspace
 
@@ -1561,11 +1562,14 @@ class RetrySettingsTests(unittest.TestCase):
         repo = self.ws.root / "projects" / "app"
         repo.mkdir(parents=True, exist_ok=True)
         identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
-        subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "init"], check=True, capture_output=True, env=git_checkout_environment()
+        )
         subprocess.run(
             ["git", "-C", str(repo), *identity, "commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
             check=True,
             capture_output=True,
+            env=git_checkout_environment(),
         )
         self.grouped = grouped_review.GroupedReviews(self.ws.config(), self.ws.state, "ctx", self.ws.base)
         self.request, (attempt,) = self.grouped.create("projects/app", ["team-a"], base="HEAD")
