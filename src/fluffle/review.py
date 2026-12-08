@@ -117,6 +117,19 @@ def admit_metadata(repo: Path) -> MetadataAdmission:
     return MetadataAdmission(usable=mount is not None, mount=mount)
 
 
+def _refuse_before_launch(state: State, request_id: str, cancellation: object, message: str) -> int:
+    """Refuse a review after it has started waiting, before any container starts.
+
+    A Stop already accepted for this attempt is a cancellation: the coordinator must see EXIT_INTERRUPTED, not a
+    configuration error that would be recorded as a failure. Either way the live entry is released.
+    """
+    stopped = (cancellation is not None and cancellation.is_set()) or state.cancel_requested(request_id)
+    state.clear_running(request_id)
+    if stopped:
+        return EXIT_INTERRUPTED
+    raise ConfigError(message)
+
+
 def _mounts_of(admission: MetadataAdmission) -> list[Path]:
     return [] if admission.mount is None else [admission.mount]
 
@@ -674,16 +687,19 @@ def run_review(
             # and drop the waiting entry so it does not show as queued.
             problem = base_problem(sel.repo, review_args)
             if problem is not None:
-                state.clear_running(request_id)
-                raise ConfigError(f"{problem} No review was started, so no quota was used.")
+                return _refuse_before_launch(
+                    state, request_id, cancellation, f"{problem} No review was started, so no quota was used."
+                )
         # The checkout may have been replaced since admission, during the image build or a slot wait. Only the
         # mount that is true at launch may be passed to the runner.
         after = admit_metadata(sel.repo)
         if not after.usable or _mounts_of(after) != admitted_mounts:
-            state.clear_running(request_id)
-            raise ConfigError(
+            return _refuse_before_launch(
+                state,
+                request_id,
+                cancellation,
                 f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
-                "by the runner. Start the review again. No review was started, so no quota was used."
+                "by the runner. Start the review again. No review was started, so no quota was used.",
             )
         cmd = docker.review_command(
             context=docker_context,

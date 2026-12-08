@@ -582,6 +582,20 @@ class BasePreflightTests(unittest.TestCase):
                 self.call()
         run.assert_not_called()
 
+    def test_a_stop_accepted_before_a_late_metadata_refusal_is_reported_as_interrupted(self) -> None:
+        with (
+            mock.patch.object(
+                review,
+                "admit_metadata",
+                side_effect=[review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)],
+            ),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(self.fx.state, "cancel_requested", return_value=True),
+        ):
+            self.assertEqual(self.call(), review.EXIT_INTERRUPTED)
+        run.assert_not_called()
+
     def test_a_metadata_mount_that_changes_before_launch_is_refused(self) -> None:
         changed = [self.fx.code / "shared-metadata"]
         with (
