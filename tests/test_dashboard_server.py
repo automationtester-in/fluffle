@@ -101,15 +101,11 @@ class RequestChecksTests(unittest.TestCase):
         self.assertEqual(status, 403)
 
     def test_bad_content_length_is_a_bad_request(self) -> None:
-        status, _ = self.srv.request(
-            "POST", "/api/start", body=b"{}", headers={"X-Fluffle": "1", "Content-Length": "abc"}
-        )
+        status, _ = self.srv.request("POST", "/api/start", headers={"X-Fluffle": "1", "Content-Length": "abc"})
         self.assertEqual(status, 400)
 
     def test_negative_content_length_is_a_bad_request(self) -> None:
-        status, _ = self.srv.request(
-            "POST", "/api/start", body=b"{}", headers={"X-Fluffle": "1", "Content-Length": "-1"}
-        )
+        status, _ = self.srv.request("POST", "/api/start", headers={"X-Fluffle": "1", "Content-Length": "-1"})
         self.assertEqual(status, 400)
 
     def test_oversized_body_is_refused(self) -> None:
