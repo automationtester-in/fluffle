@@ -426,12 +426,13 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
     # Decide the metadata mount once, before the image build, so a change during the build cannot silently drop it.
     common_dir = None
     if repo is not None:
-        if review.linked_metadata_is_broken(repo):
+        admission = review.admit_metadata(repo)
+        if not admission.usable:
             raise ConfigError(
-                f"'{args.repo}' is a linked worktree whose Git metadata does not link back to it. Run "
-                "`git worktree repair` in that worktree, or use its main checkout. No container was started."
+                f"'{args.repo}' has Git metadata that does not link back to it. Run `git worktree repair` in a "
+                "linked worktree, or use the main checkout. No container was started."
             )
-        common_dir = review.git_common_dir(repo)
+        common_dir = admission.mount
     state.ensure_profile(args.profile)
     writable_home = args.persist_home or upstream_args[:2] in (
         ["auth", "login"],
@@ -441,11 +442,13 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
     docker.build_image(context, docker.IMAGE_TAG, _source_dir())
     # The checkout is read again after the build. A replacement at the same path during the build would
     # otherwise bind the metadata that was decided before it.
-    if repo is not None and (review.linked_metadata_is_broken(repo) or review.git_common_dir(repo) != common_dir):
-        raise ConfigError(
-            f"'{args.repo}' changed while its runner image was being built. Start the command again. "
-            "No container was started."
-        )
+    if repo is not None:
+        after = review.admit_metadata(repo)
+        if not after.usable or after.mount != common_dir:
+            raise ConfigError(
+                f"'{args.repo}' changed while its runner image was being built. Start the command again. "
+                "No container was started."
+            )
     cmd = docker.upstream_command(
         context=context,
         image=docker.IMAGE_TAG,

@@ -14,6 +14,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from threading import Event
+from typing import NamedTuple
 
 from fluffle import docker
 from fluffle.config import Config, ConfigError
@@ -91,9 +92,22 @@ def git_common_dir(repo: Path) -> Path | None:
         if (gitdir / "HEAD").is_file() and (gitdir / "objects").is_dir() and (gitdir / "refs").is_dir():
             return gitdir
         return None
-    except (OSError, ValueError):
-        # ValueError covers undecodable bytes and paths with an embedded NUL.
+    except (OSError, RuntimeError, ValueError):
+        # ValueError covers undecodable bytes and paths with an embedded NUL; RuntimeError is a symlink loop.
         return None
+
+
+class MetadataAdmission(NamedTuple):
+    """What a launch may rely on: whether the checkout is usable at all, and the Git directory to mount if any."""
+
+    usable: bool
+    mount: Path | None
+
+
+def admit_metadata(repo: Path) -> MetadataAdmission:
+    """One explicit admission result, so a rejected checkout is never mistaken for one that needs no mount."""
+    usable = _git_metadata_present(repo) and not linked_metadata_is_broken(repo)
+    return MetadataAdmission(usable=usable, mount=git_common_dir(repo))
 
 
 def _git_metadata_present(repo: Path) -> bool:
