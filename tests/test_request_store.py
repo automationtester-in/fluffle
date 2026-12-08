@@ -834,20 +834,35 @@ class ReviewFixTests(unittest.TestCase):
                 with self.assertRaisesRegex(ConfigError, "left the state folder"):
                     RequestStore(state)
 
-    def test_migration_continues_when_a_rename_loses_its_source_to_a_completed_move(self) -> None:
+    def test_migration_continues_when_a_completed_rename_reports_its_source_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = State(Path(tmp) / "gone-state")
             legacy = state.data_dir / "requests"
             (legacy / "records").mkdir(parents=True)
-            current = state.data_dir / ".fluffle-requests"
+            real_replace = Path.replace
 
             def moved_then_reported_missing(path: Path, target: Path) -> Path:
-                (current / "records").mkdir(parents=True)
+                real_replace(path, target)  # the other process's rename completes first
                 raise FileNotFoundError(str(path))
 
             with patch.object(Path, "replace", autospec=True, side_effect=moved_then_reported_missing):
                 store = RequestStore(state)
             self.assertTrue((store.root / "records").is_dir())
+
+    def test_migration_refuses_an_unrelated_directory_at_the_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = State(Path(tmp) / "unrelated-state")
+            legacy = state.data_dir / "requests"
+            (legacy / "records").mkdir(parents=True)
+            current = state.data_dir / ".fluffle-requests"
+
+            def fresh_directory_appears(path: Path, target: Path) -> Path:
+                (current / "records").mkdir(parents=True)
+                raise FileNotFoundError(str(path))
+
+            with patch.object(Path, "replace", autospec=True, side_effect=fresh_directory_appears):
+                with self.assertRaisesRegex(ConfigError, "left the state folder"):
+                    RequestStore(state)
 
     def test_migration_refuses_a_rename_that_loses_its_source_and_creates_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

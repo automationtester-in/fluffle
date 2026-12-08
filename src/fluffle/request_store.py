@@ -148,6 +148,15 @@ def _public(row: dict) -> dict:
     return {key: row[key] for key in _PUBLIC_KEYS}
 
 
+def _entry_identity(path: Path) -> tuple[int, int] | None:
+    """Device and inode of a path, or None when it is missing. A rename keeps both."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return (status.st_dev, status.st_ino)
+
+
 class RequestStore:
     def __init__(self, state: State, *, migrate: bool = True) -> None:
         self.state = state
@@ -168,16 +177,16 @@ class RequestStore:
         if not legacy.is_dir():
             return
         entries = [legacy / name for name in ("records", "runs", "packs", ".lock")]
-        existing = [path for path in entries if path.exists()]
+        # Remember each entry's identity, so a rename that another process completed can be recognised.
+        existing = [(path, identity) for path in entries if (identity := _entry_identity(path)) is not None]
         if not existing:
             return
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        for source in existing:
-            self._move_legacy_entry(source, self.root / source.name)
+        for source, identity in existing:
+            self._move_legacy_entry(source, self.root / source.name, identity)
 
-    def _move_legacy_entry(self, source: Path, destination: Path) -> None:
-        # Another process may have moved this entry since the listing above. Renames are atomic, so both
-        # copies present is a real conflict, and a gone source is acceptable only once its copy is here.
+    def _move_legacy_entry(self, source: Path, destination: Path, identity: tuple[int, int]) -> None:
+        # Another process may have moved this entry since the listing. Both copies present is a real conflict.
         if source.exists() and destination.exists():
             raise ConfigError("Both legacy and current grouped request data exist; resolve the state migration first.")
         if source.exists():
@@ -186,7 +195,9 @@ class RequestStore:
                 return
             except FileNotFoundError:
                 pass
-        if not destination.exists():
+        # The source is gone. Accept only the very entry we listed, not an unrelated directory that has since
+        # appeared at the destination.
+        if _entry_identity(destination) != identity:
             raise ConfigError(
                 "Legacy grouped request data left the state folder during migration without reaching the current "
                 "store. Check the state folder before retrying."

@@ -458,6 +458,35 @@ class ReviewHelperTests(unittest.TestCase):
             (broken / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             self.assertTrue(review.linked_metadata_is_broken(broken))
 
+    def test_separate_git_directory_is_mounted_and_is_not_broken(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store.git"
+            (store / "objects").mkdir(parents=True)
+            (store / "refs").mkdir()
+            (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (store / "config").write_text("[core]\n", encoding="utf-8")
+            checkout = base / "checkout"
+            checkout.mkdir()
+            (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(checkout), store.resolve())
+            self.assertFalse(review.linked_metadata_is_broken(checkout))
+
+    def test_a_backlink_naming_another_checkout_is_refused_even_if_it_looks_like_a_git_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store.git"
+            (store / "objects").mkdir(parents=True)
+            (store / "refs").mkdir()
+            (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (store / "config").write_text("[core]\n", encoding="utf-8")
+            (store / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
+            checkout = base / "checkout"
+            checkout.mkdir()
+            (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(checkout))
+            self.assertTrue(review.linked_metadata_is_broken(checkout))
+
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

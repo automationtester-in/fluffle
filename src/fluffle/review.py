@@ -60,7 +60,12 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
 
 
 def git_common_dir(repo: Path) -> Path | None:
-    """For a linked worktree, the main repository's .git directory (read-only metadata); None otherwise."""
+    """The Git metadata directory a checkout's .git file names, if it may be mounted read-only; None otherwise.
+
+    A linked worktree's metadata must name this checkout's .git file back, and its common directory is
+    mounted. A separate Git directory has no backlink, so it is accepted only when it has a Git directory's
+    shape. Anything else is refused, because a .git file can name any directory on the host.
+    """
     dot_git = repo / ".git"
     if not dot_git.is_file():
         return None
@@ -69,17 +74,17 @@ def git_common_dir(repo: Path) -> Path | None:
         if not line.startswith("gitdir:"):
             return None
         gitdir = (repo / line.split(":", 1)[1].strip()).resolve()
-        # A .git file can name any directory. Mount only metadata whose 'gitdir' file names this checkout's
-        # .git file, so a stray pointer cannot expose a home directory to the runner.
         backlink = gitdir / "gitdir"
-        if not backlink.is_file():
-            return None
-        if (gitdir / backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
-            return None
-        commondir_file = gitdir / "commondir"
-        if commondir_file.is_file():
-            return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
-        return gitdir
+        if backlink.is_file():
+            if (gitdir / backlink.read_text(encoding="utf-8").strip()).resolve() != dot_git.resolve():
+                return None
+            commondir_file = gitdir / "commondir"
+            if commondir_file.is_file():
+                return (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir
+        if all((gitdir / name).exists() for name in ("HEAD", "objects", "refs", "config")):
+            return gitdir
+        return None
     except OSError:
         return None
 

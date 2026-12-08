@@ -10,8 +10,9 @@
   confirms Git is on PATH after installing it; a denied organization lookup
   keeps the verified GitHub login; onboarding reads origin with the same Git
   environment cleanup as the other Git calls.
-  A linked checkout whose Git metadata does not link back is refused before a
-  review starts, so no quota is spent on it.
+  A checkout whose .git file names metadata that is neither its own linked worktree nor a
+  Git directory is refused before a review starts, so no quota is spent on it. Separate
+  Git directories still work.
 - The history PII scan checks author and committer fields with the same rules
   as file contents again. Addresses the owner approves go in the
   `FLUFFLE_PII_ALLOWED_EMAILS` variable, not in tracked files.
