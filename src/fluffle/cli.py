@@ -423,6 +423,11 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
         raise ConfigError("--write-repo requires --repo REPO.")
     config.profile(args.profile)
     repo = _resolve_repo(config, args.repo) if args.repo is not None else None
+    if repo is not None and review.linked_metadata_is_broken(repo):
+        raise ConfigError(
+            f"'{args.repo}' is a linked worktree whose Git metadata does not link back to it. Run "
+            "`git worktree repair` in that worktree, or use its main checkout. No container was started."
+        )
     state.ensure_profile(args.profile)
     writable_home = args.persist_home or upstream_args[:2] in (
         ["auth", "login"],

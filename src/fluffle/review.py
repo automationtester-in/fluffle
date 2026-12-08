@@ -637,11 +637,11 @@ def run_review(
                 raise ConfigError(f"{problem} No review was started, so no quota was used.")
         # The checkout may have been replaced since admission, during the image build or a slot wait. Only the
         # mount that is true at launch may be passed to the runner.
-        if _extra_mounts(sel.repo) != admitted_mounts:
+        if linked_metadata_is_broken(sel.repo) or _extra_mounts(sel.repo) != admitted_mounts:
             state.clear_running(request_id)
             raise ConfigError(
-                f"'{sel.rel}' changed while this review was being prepared, so its Git metadata mount is no longer "
-                "valid. Start the review again. No review was started, so no quota was used."
+                f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
+                "by the runner. Start the review again. No review was started, so no quota was used."
             )
         cmd = docker.review_command(
             context=docker_context,

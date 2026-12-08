@@ -543,6 +543,17 @@ class BasePreflightTests(unittest.TestCase):
         build.assert_not_called()
         run.assert_not_called()
 
+    def test_a_checkout_that_becomes_broken_before_launch_is_refused(self) -> None:
+        with (
+            mock.patch.object(review, "linked_metadata_is_broken", side_effect=[False, True]),
+            mock.patch.object(review, "_extra_mounts", return_value=[]),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "no longer usable"):
+                self.call()
+        run.assert_not_called()
+
     def test_a_metadata_mount_that_changes_before_launch_is_refused(self) -> None:
         changed = [self.fx.code / "shared-metadata"]
         with (

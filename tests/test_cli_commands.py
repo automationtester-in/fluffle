@@ -253,6 +253,19 @@ class ParsingTests(unittest.TestCase):
                 self.assertIn(f"type=bind,source={home},target=/auth-home,readonly", command)
                 self.assertFalse(any("/reviews" in part for part in command))
 
+    def test_upstream_refuses_a_checkout_whose_git_metadata_is_broken(self) -> None:
+        ws = Workspace(self)
+        with (
+            mock.patch.object(review, "linked_metadata_is_broken", return_value=True),
+            mock.patch.object(docker, "build_image") as build,
+            mock.patch.object(docker, "run_container") as launch,
+        ):
+            rc, output = run(ws.argv("upstream", "--repo", "projects/app", "team-a", "--", "code", "show"))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("does not link back", output.errtext)
+        build.assert_not_called()
+        launch.assert_not_called()
+
     def test_upstream_passes_arguments_and_exit_status_without_wrapper_output(self) -> None:
         ws = Workspace(self)
         upstream = ["code", "show", "task-example", "--", "review", "--help", "argument with spaces"]
