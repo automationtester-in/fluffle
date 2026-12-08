@@ -12,7 +12,10 @@
   environment cleanup as the other Git calls.
   A checkout whose .git file names metadata that is neither its own linked worktree nor a
   Git directory is refused before a review starts, so no quota is spent on it. Separate
-  Git directories still work.
+  Git directories still work. `fluffle upstream --repo` refuses such a checkout too,
+  before it starts a container with profile credentials. A checkout whose `.git` is
+  deleted or whose metadata becomes unusable while a review is being prepared is
+  refused before launch.
 - The history PII scan checks author and committer fields with the same rules
   as file contents again. Addresses the owner approves go in the
   `FLUFFLE_PII_ALLOWED_EMAILS` variable, not in tracked files.
