@@ -556,7 +556,7 @@ class BasePreflightTests(unittest.TestCase):
 
     def test_a_checkout_whose_git_directory_is_deleted_before_launch_is_refused(self) -> None:
         def delete_git_directory(*_args: object, **_kwargs: object) -> None:
-            shutil.rmtree(self.fx.repo / ".git")
+            _remove_git_repo(self.fx.repo / ".git")
 
         with (
             mock.patch.object(docker, "build_image", side_effect=delete_git_directory),
