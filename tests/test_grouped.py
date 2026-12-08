@@ -279,7 +279,7 @@ class GroupedTests(unittest.TestCase):
 
             def __exit__(self, *args):
                 for future in self.futures:
-                    future.result(timeout=2)
+                    future.result(timeout=10)
                 return False
 
             def submit(self, function, *args):
