@@ -29,14 +29,14 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(self.kinds("      - uses: trufflesecurity/trufflehog@v3.100.1"), [])
         self.assertEqual(self.kinds("uses: owner/action@v1.2.3"), [])
         # A real address on a line that is not an action reference is still caught.
-        self.assertEqual(self.kinds("contact: someone@corp-internal.io"), ["email-address"])
+        self.assertEqual(self.kinds("contact: someone@acme-internal.io"), ["email-address"])
 
     def test_an_email_in_a_uses_value_is_not_exempt(self) -> None:
-        self.assertEqual(self.kinds("uses: someone@corp-internal.io"), ["email-address"])
-        self.assertEqual(self.kinds("uses: someone@corp-internal.io/x@v1"), ["email-address"])
+        self.assertEqual(self.kinds("uses: someone@acme-internal.io"), ["email-address"])
+        self.assertEqual(self.kinds("uses: someone@acme-internal.io/x@v1"), ["email-address"])
 
     def test_an_address_after_an_action_pin_on_the_same_line_is_still_flagged(self) -> None:
-        line = "- uses: owner/action@v1.2.3 # contact: someone@corp-internal.io"
+        line = "- uses: owner/action@v1.2.3 # contact: someone@acme-internal.io"
         self.assertEqual(self.kinds(line), ["email-address"])
 
     def test_real_looking_email_is_flagged(self) -> None:
@@ -109,7 +109,7 @@ class ScannerTests(unittest.TestCase):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
             note = root / "README.md"
-            note.write_text("Contact dev@corp-internal.io\n", encoding="utf-8")
+            note.write_text("Contact dev@acme-internal.io\n", encoding="utf-8")
             (root / ".gitattributes").write_text("README.md export-ignore\n", encoding="utf-8")
             env = {
                 **os.environ,
@@ -164,7 +164,7 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue(identity)
         self.assertEqual(identity[0].check, "denylisted-term")
 
-    def test_history_identity_email_is_public_metadata_but_message_email_is_not(self) -> None:
+    def test_history_identity_email_is_flagged_unless_the_owner_approved_it(self) -> None:
         # Drop inherited GIT_DIR, GIT_WORK_TREE and similar so every Git call targets the temporary repository.
         clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
@@ -173,26 +173,64 @@ class ScannerTests(unittest.TestCase):
             env = {
                 **os.environ,
                 "GIT_AUTHOR_NAME": "Alice Example",
-                "GIT_AUTHOR_EMAIL": "alice@corp-internal.io",
+                "GIT_AUTHOR_EMAIL": "alice@acme-internal.io",
                 "GIT_COMMITTER_NAME": "GitHub",
                 "GIT_COMMITTER_EMAIL": "noreply@github.com",
             }
             subprocess.run(
-                ["git", "-C", str(root), "commit", "--allow-empty", "-m", "ask alice@corp-internal.io"],
+                ["git", "-C", str(root), "commit", "--allow-empty", "-m", "ask alice@acme-internal.io"],
                 check=True,
                 env=env,
                 capture_output=True,
             )
             findings, _ = check_pii.scan_history(root, [])
         self.assertEqual(
-            [(f.path.rsplit("/", 1)[-1], f.check) for f in findings], [("commit-message", "email-address")]
+            [(f.path.rsplit("/", 1)[-1], f.check) for f in findings],
+            [("commit-identity", "email-address"), ("commit-message", "email-address")],
         )
+
+    def test_history_identity_email_passes_only_when_the_owner_listed_it(self) -> None:
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
+            root = Path(tmp)
+            subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
+            env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Owner",
+                "GIT_AUTHOR_EMAIL": "owner@acme-internal.io",
+                "GIT_COMMITTER_NAME": "GitHub",
+                "GIT_COMMITTER_EMAIL": "noreply@github.com",
+            }
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "--allow-empty", "-m", "clean message"],
+                check=True,
+                env=env,
+                capture_output=True,
+            )
+            approved, _ = check_pii.scan_history(
+                root, [], check_pii.allowed_emails_from("Owner@Acme-Internal.io, x@y.io")
+            )
+            unapproved, _ = check_pii.scan_history(root, [])
+        self.assertEqual(approved, [])
+        self.assertEqual(
+            [(f.path.rsplit("/", 1)[-1], f.check) for f in unapproved], [("commit-identity", "email-address")]
+        )
+
+    def test_allowed_email_list_is_parsed_case_insensitively_and_ignores_blanks(self) -> None:
+        self.assertEqual(check_pii.allowed_emails_from(""), frozenset())
+        self.assertEqual(
+            check_pii.allowed_emails_from(" A@Example.org ,, b@corp.io "), frozenset({"a@example.org", "b@corp.io"})
+        )
+
+    def test_assistant_trailer_no_reply_address_is_allowed(self) -> None:
+        self.assertEqual(self.kinds("Co-Authored-By: Claude <noreply@anthropic.com>"), [])
+        self.assertEqual(self.kinds("Co-Authored-By: Claude <noreply@anthropic.org>"), ["email-address"])
 
     def test_github_service_addresses_are_allowed_but_other_addresses_are_not(self) -> None:
         text = (
             "GitHub\tnoreply@github.com\n"
             "Signed-off-by: dependabot[bot] <support@github.com>\n"
-            "contact dev@corp-internal.io\n"
+            "contact dev@acme-internal.io\n"
         )
         findings = check_pii.scan_text("history/abc/commit-message", text, [])
         self.assertEqual([(f.line, f.check) for f in findings], [(3, "email-address")])

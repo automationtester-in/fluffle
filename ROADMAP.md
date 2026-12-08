@@ -13,7 +13,9 @@ multiple provider accounts and a traceable result for each run.
   fresh start, so the public history carries only the project identity. The
   CI fixes merged as PR #8 (`4a770e6`) after the full local gate passed at
   100% branch coverage and all 25 hosted checks passed on its head. Hosted CI
-  on public `main` must stay green before release.
+  on public `main` must stay green before release. The history PII scan
+  checks author and committer fields again; the owner's approved addresses
+  come from the `FLUFFLE_PII_ALLOWED_EMAILS` repository variable.
 - Still open before release: configure PyPI Trusted Publishing, refresh the
   provenance and artifacts for the final commit, and get explicit owner
   approval for tagging and publication. The private owner-profile and

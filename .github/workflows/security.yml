@@ -59,7 +59,18 @@ jobs:
         env:
           SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          # Addresses the owner has approved for the published history (comma-separated, set as a repository
+          # variable, never committed). Identity fields are scanned, so these must be listed.
+          FLUFFLE_PII_ALLOWED_EMAILS: ${{ vars.FLUFFLE_PII_ALLOWED_EMAILS }}
         run: |
+          # Mask each approved address so it is redacted if a step log ever echoes the environment.
+          if [ -n "$FLUFFLE_PII_ALLOWED_EMAILS" ]; then
+            IFS=, read -ra approved <<< "$FLUFFLE_PII_ALLOWED_EMAILS"
+            for address in "${approved[@]}"; do
+              address="${address//[[:space:]]/}"
+              [ -n "$address" ] && echo "::add-mask::$address"
+            done
+          fi
           # Fetch the complete ancestry without unrelated branches and their metadata.
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --unshallow --no-tags origin "$SCAN_SHA"

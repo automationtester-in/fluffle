@@ -38,8 +38,9 @@ PLACEHOLDER_DOMAINS = {
     "invalid",
     "users.noreply.github.com",
 }
-# GitHub's own service addresses: the committer of web-UI and squash merges, and Dependabot's sign-off.
-SERVICE_EMAILS = {"noreply@github.com", "support@github.com"}
+# Service addresses that publish no person's address: GitHub's web-UI and squash committer, Dependabot's
+# sign-off, and the no-reply trailer that Claude Code writes on commits it helps create.
+SERVICE_EMAILS = {"noreply@github.com", "support@github.com", "noreply@anthropic.com"}
 PLACEHOLDER_USERS = {
     "you",
     "user",
@@ -125,7 +126,14 @@ def _blank_action_ref(line: str) -> str:
     return " " * match.end() + line[match.end() :]
 
 
-def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
+def allowed_emails_from(value: str) -> frozenset[str]:
+    """Parse a comma-separated list of addresses the owner has approved for the published history."""
+    return frozenset(part.strip().lower() for part in value.split(",") if part.strip())
+
+
+def scan_text(
+    path: str, text: str, denylist: list[str], *, allowed_emails: frozenset[str] = frozenset()
+) -> list[Finding]:
     findings: list[Finding] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         # 'uses: owner/action@v1' pins an action version; the '@' is not an email address.
@@ -133,7 +141,7 @@ def scan_text(path: str, text: str, denylist: list[str]) -> list[Finding]:
             domain = match.group(1).lower()
             if domain in PLACEHOLDER_DOMAINS or domain.endswith((".example", ".invalid", ".test")):
                 continue
-            if match.group(0).lower() in SERVICE_EMAILS:
+            if match.group(0).lower() in SERVICE_EMAILS or match.group(0).lower() in allowed_emails:
                 continue
             findings.append(Finding(path, lineno, "email-address", redact(match.group(0))))
         for match in HOME_PATH_RE.finditer(line):
@@ -189,7 +197,9 @@ def list_files(root: Path, staged: bool) -> list[str]:
     return [p for p in out.decode("utf-8", errors="replace").split("\0") if p]
 
 
-def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
+def scan_history(
+    root: Path, denylist: list[str], allowed_emails: frozenset[str] = frozenset()
+) -> tuple[list[Finding], int]:
     """Scan every reachable commit's files and metadata for personal data."""
     commits = _git(["rev-list", "--all"], root).decode("ascii", errors="replace").splitlines()
     findings: list[Finding] = []
@@ -201,11 +211,13 @@ def scan_history(root: Path, denylist: list[str]) -> tuple[list[Finding], int]:
             "utf-8", errors="replace"
         )
         message = _git(["show", "-s", "--format=%B", commit], root).decode("utf-8", errors="replace")
-        # Author and committer identities are public GitHub metadata: a web or API squash merge is
-        # authored with the merging account's primary email. Identities are therefore checked only
-        # against the denylist, so a private name is still caught. Messages get every rule.
-        findings.extend(_scan_denylist(f"history/{short}/commit-identity", identity, denylist))
-        findings.extend(scan_text(f"history/{short}/commit-message", message, denylist))
+        # Identities get every rule, so a private address, home path or IP in an author or committer field
+        # is reported. The owner's approved addresses (FLUFFLE_PII_ALLOWED_EMAILS) and GitHub's service
+        # addresses are the only exceptions.
+        findings.extend(
+            scan_text(f"history/{short}/commit-identity", identity, denylist, allowed_emails=allowed_emails)
+        )
+        findings.extend(scan_text(f"history/{short}/commit-message", message, denylist, allowed_emails=allowed_emails))
         tree = _git(["ls-tree", "-r", "-z", commit], root)
         for entry in tree.split(b"\0")[:-1]:
             attributes, name = entry.split(b"\t", 1)
@@ -269,7 +281,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.history:
         try:
-            findings, commit_count = scan_history(root, denylist)
+            allowed = allowed_emails_from(os.environ.get("FLUFFLE_PII_ALLOWED_EMAILS", ""))
+            findings, commit_count = scan_history(root, denylist, allowed)
         except (RuntimeError, OSError) as exc:
             print(f"error: cannot scan Git history: {exc}", file=sys.stderr)
             return 2
