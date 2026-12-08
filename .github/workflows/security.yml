@@ -23,7 +23,7 @@ jobs:
       # On pull requests the action lists the PR's commits.
       pull-requests: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Organization-owned repositories need a GITLEAKS_LICENSE secret for this action.
@@ -37,7 +37,7 @@ jobs:
     name: trufflehog (verified secrets, history)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       # Pinned to a release tag. The action already fails the job on findings, so --fail is not passed.
@@ -52,7 +52,7 @@ jobs:
       # Scan the pull request's own head, not GitHub's synthetic merge commit. GitHub writes that commit
       # for every run with the identity of the account that triggered it, and it never reaches main.
       # Pushes to main scan main itself, so every commit that can land on main is still covered.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Scan the checked-out revision and its ancestry for personal data
@@ -78,7 +78,7 @@ jobs:
     name: bandit and pip-audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.9.21"
@@ -97,7 +97,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: github/codeql-action/init@v3
         with:
           languages: python, actions
@@ -116,5 +116,5 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/dependency-review-action@v4
