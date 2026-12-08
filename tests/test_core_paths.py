@@ -532,6 +532,22 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertIsNone(review.git_common_dir(base))
             self.assertTrue(review.linked_metadata_is_broken(base))
 
+    def test_git_metadata_presence_checks_the_ordinary_structure_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            linked = base / "linked"
+            linked.mkdir()
+            (linked / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+            self.assertTrue(review._git_metadata_present(linked))  # a .git file is judged by linked_metadata_is_broken
+            ordinary = base / "ordinary"
+            (ordinary / ".git" / "objects").mkdir(parents=True)
+            (ordinary / ".git" / "refs").mkdir()
+            (ordinary / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertTrue(review._git_metadata_present(ordinary))
+            empty = base / "empty"
+            (empty / ".git").mkdir(parents=True)
+            self.assertFalse(review._git_metadata_present(empty))
+
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

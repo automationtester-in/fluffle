@@ -566,6 +566,19 @@ class BasePreflightTests(unittest.TestCase):
                 self.call()
         run.assert_not_called()
 
+    def test_an_empty_git_directory_that_replaces_the_real_one_is_refused(self) -> None:
+        def replace_git_directory(*_args: object, **_kwargs: object) -> None:
+            _remove_git_repo(self.fx.repo / ".git")
+            (self.fx.repo / ".git").mkdir()
+
+        with (
+            mock.patch.object(docker, "build_image", side_effect=replace_git_directory),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "no longer usable"):
+                self.call()
+        run.assert_not_called()
+
     def test_a_metadata_mount_that_changes_before_launch_is_refused(self) -> None:
         changed = [self.fx.code / "shared-metadata"]
         with (

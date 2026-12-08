@@ -34,9 +34,12 @@ class Workspace:
         self.state.ensure_profile("team-a")
 
     def add_repo(self, rel: str) -> Path:
-        """Create a folder with an empty .git directory. No commit is made."""
+        """Create a folder with the structure of a Git directory (HEAD, objects, refs). No commit is made."""
         path = self.root / rel
-        (path / ".git").mkdir(parents=True, exist_ok=True)
+        git = path / ".git"
+        (git / "objects").mkdir(parents=True, exist_ok=True)
+        (git / "refs").mkdir(exist_ok=True)
+        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8", newline="\n")
         return path
 
     def config(self):

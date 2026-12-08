@@ -95,6 +95,14 @@ def git_common_dir(repo: Path) -> Path | None:
         return None
 
 
+def _git_metadata_present(repo: Path) -> bool:
+    """An ordinary checkout must still have Git's own structure. A linked checkout's .git file is judged elsewhere."""
+    dot_git = repo / ".git"
+    if dot_git.is_file():
+        return True
+    return (dot_git / "HEAD").is_file() and (dot_git / "objects").is_dir() and (dot_git / "refs").is_dir()
+
+
 def linked_metadata_is_broken(repo: Path) -> bool:
     """True for a .git file whose metadata cannot be mounted, so Git could not run inside the runner."""
     return (repo / ".git").is_file() and git_common_dir(repo) is None
@@ -642,7 +650,7 @@ def run_review(
         # The checkout may have been replaced since admission, during the image build or a slot wait. Only the
         # mount that is true at launch may be passed to the runner.
         if (
-            not (sel.repo / ".git").exists()
+            not _git_metadata_present(sel.repo)
             or linked_metadata_is_broken(sel.repo)
             or _extra_mounts(sel.repo) != admitted_mounts
         ):
