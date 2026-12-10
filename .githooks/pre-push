@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs the full gate (tests, lint, every scanner, full-history secret scan) before every push.
+# Enable with:  git config core.hooksPath .githooks
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+exec uv run --locked python scripts/check.py --mode full

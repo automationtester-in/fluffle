@@ -1,0 +1,840 @@
+"""Docker invocations. Every container is disposable and hardened the same way."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TextIO
+
+IMAGE_TAG = "fluffle:local"
+# Explicit upstream commands prevent the CLI's implicit review mode from skipping the review ledger.
+UPSTREAM_COMMANDS = frozenset(
+    {
+        "api",
+        "auth",
+        "code",
+        "completion",
+        "config",
+        "doctor",
+        "help",
+        "pullrequest",
+        "skills",
+        "stats",
+        "usage",
+        "verify",
+    }
+)
+# A tmpfs inside the container, not a host temp directory.
+TMPFS_SPEC = "/tmp:rw,nosuid,size=64m"  # noqa: S108  # nosec B108
+_BUILD_LOCK = threading.Lock()  # concurrent reviews share one image build
+_CREATE_FENCE_LABEL = "io.fluffle.create-fence"
+ACCOUNT_LINE = re.compile(r"^\s*Account\s*:\s*\S", re.IGNORECASE | re.MULTILINE)
+
+
+class DockerError(RuntimeError):
+    """Docker is missing, unreachable, or a build failed."""
+
+
+class CleanupPendingError(DockerError):
+    """A created review container may remain because Docker did not confirm removal."""
+
+    def __init__(self, message: str, *, exit_code: int | None = None) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+class CreatePendingError(CleanupPendingError):
+    """The daemon may still be processing a timed-out create request."""
+
+
+@dataclass(frozen=True)
+class DockerTarget:
+    """An exported Docker context imported into an attempt-owned private config directory."""
+
+    config_dir: Path
+    context: str
+
+
+DockerContext = str | DockerTarget | None
+
+
+def _snapshot_run(args: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
+    try:
+        return _run_captured(args, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise DockerError(
+            "Docker context snapshot timed out. Check that the Docker daemon is responding, then retry."
+        ) from exc
+
+
+def pin_target(context: str | None, state_dir: Path, request_id: str, run_id: str) -> DockerTarget:
+    """Snapshot the selected context, including its endpoint and TLS material, for one attempt."""
+    source = context
+    temporary_source = False
+    if not source and os.environ.get("DOCKER_HOST"):
+        source = f"fluffle-source-{uuid.uuid4().hex}"
+        options = [f"host={os.environ['DOCKER_HOST']}"]
+        if os.environ.get("DOCKER_TLS") or os.environ.get("DOCKER_TLS_VERIFY"):
+            docker_config_dir = Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")).expanduser()
+            cert_dir = Path(os.environ.get("DOCKER_CERT_PATH") or docker_config_dir).expanduser()
+            if os.environ.get("DOCKER_TLS_VERIFY") and not (cert_dir / "ca.pem").is_file():
+                raise DockerError(
+                    "DOCKER_TLS_VERIFY is set but its CA certificate is missing; "
+                    "restore the certificate or fix DOCKER_CERT_PATH."
+                )
+            for name in ("ca", "cert", "key"):
+                path = cert_dir / f"{name}.pem"
+                if path.is_file():
+                    options.append(f"{name}={path}")
+            if not os.environ.get("DOCKER_TLS_VERIFY"):
+                options.append("skip-tls-verify=true")
+        try:
+            created = _snapshot_run(["docker", "context", "create", source, "--docker", ",".join(options)], timeout=30)
+        except DockerError:
+            with suppress(DockerError, OSError, subprocess.SubprocessError):
+                _snapshot_run(["docker", "context", "rm", "--force", source], timeout=30)
+            raise
+        if created.returncode != 0:
+            raise DockerError("Could not snapshot the configured Docker host.")
+        temporary_source = True
+    if not source and not temporary_source:
+        source = os.environ.get("DOCKER_CONTEXT") or active_context(None)
+    if not source:
+        raise DockerError("Could not identify the active Docker context for this review.")
+    directory = state_dir / "docker-targets" / request_id / run_id
+    config_dir = directory / "config"
+    exported = directory / "context.tar"
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        restrict_directory(directory)
+        result = _snapshot_run(["docker", "context", "export", source, str(exported)], timeout=30)
+        if result.returncode != 0 or not exported.is_file():
+            raise DockerError("Could not snapshot the selected Docker context.")
+        os.chmod(exported, 0o600)
+        pinned_name = f"fluffle-{run_id}"
+        imported = _snapshot_run(
+            ["docker", "--config", str(config_dir), "context", "import", pinned_name, str(exported)], timeout=30
+        )
+        if imported.returncode != 0:
+            raise DockerError("Could not import the pinned Docker context.")
+        docker_config_dir = Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")).expanduser()
+        source_config = docker_config_dir / "config.json"
+        try:
+            client_config = json.loads(source_config.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            client_config = {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise DockerError(f"Could not read Docker client proxy settings: {exc}") from None
+        private_config = {}
+        if isinstance(client_config, dict):
+            if isinstance(client_config.get("proxies"), dict):
+                private_config["proxies"] = client_config["proxies"]
+            if isinstance(client_config.get("HttpHeaders"), dict) and all(
+                isinstance(key, str) and isinstance(value, str) for key, value in client_config["HttpHeaders"].items()
+            ):
+                private_config["HttpHeaders"] = client_config["HttpHeaders"]
+            if isinstance(client_config.get("cliPluginsExtraDirs"), list) and all(
+                isinstance(path, str) for path in client_config["cliPluginsExtraDirs"]
+            ):
+                private_config["cliPluginsExtraDirs"] = client_config["cliPluginsExtraDirs"]
+        if private_config:
+            config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (config_dir / "config.json").write_text(json.dumps(private_config), encoding="utf-8")
+            os.chmod(config_dir / "config.json", 0o600)
+        plugins_dir = docker_config_dir / "cli-plugins"
+        if plugins_dir.is_dir():
+            import shutil
+
+            shutil.copytree(plugins_dir, config_dir / "cli-plugins", dirs_exist_ok=True, symlinks=True)
+        restrict_directory(config_dir)
+        return DockerTarget(config_dir, pinned_name)
+    except BaseException:
+        import shutil
+
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    finally:
+        exported.unlink(missing_ok=True)
+        if temporary_source:
+            with suppress(DockerError, OSError, subprocess.SubprocessError):
+                _run_captured(["docker", "context", "rm", "--force", source], timeout=30)
+
+
+def release_target(target: DockerTarget | None) -> None:
+    """Remove the private context copy after its attempt no longer needs Docker recovery."""
+    if target is None:
+        return
+    import shutil
+
+    shutil.rmtree(target.config_dir.parent, ignore_errors=True)
+
+
+def target_from_run(run: dict) -> DockerTarget | None:
+    config_dir = run.get("docker_config_dir")
+    context = run.get("docker_context")
+    if isinstance(config_dir, str) and isinstance(context, str) and context:
+        return DockerTarget(Path(config_dir), context)
+    return None
+
+
+def target_for_attempt(state_root: Path, request_id: str, run_id: str) -> DockerTarget:
+    """Reconstruct the private target path from stable attempt IDs after a worker crash."""
+    return DockerTarget(state_root / "docker-targets" / request_id / run_id / "config", f"fluffle-{run_id}")
+
+
+def _remove_or_raise(context: DockerContext, name: str, *, exit_code: int | None = None) -> None:
+    if not remove_review_container(context, name):
+        raise CleanupPendingError("Docker could not confirm container cleanup.", exit_code=exit_code)
+
+
+def _base(context: DockerContext) -> list[str]:
+    cmd = ["docker"]
+    if context:
+        if isinstance(context, DockerTarget):
+            cmd += ["--config", str(context.config_dir), "--context", context.context]
+        else:
+            cmd += ["--context", context]
+    return cmd
+
+
+def restrict_directory(path: Path) -> None:
+    """Restrict context snapshots and their TLS keys to the current user."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix":
+        os.chmod(path, 0o700)
+
+
+def hardening_args() -> list[str]:
+    return [
+        "--read-only",
+        "--tmpfs",
+        TMPFS_SPEC,
+        "--security-opt",
+        "no-new-privileges",
+        "--cap-drop",
+        "ALL",
+        "-e",
+        "HOME=/auth-home",
+    ]
+
+
+def user_args() -> list[str]:
+    """Run as the host user on POSIX. Docker Desktop on Windows manages ownership itself."""
+    if hasattr(os, "getuid"):
+        return ["--user", f"{os.getuid()}:{os.getgid()}"]
+    return []
+
+
+def mount_args(source: Path, target: str, readonly: bool) -> list[str]:
+    src = str(source)
+    if "," in src or "," in target:
+        raise DockerError(f"paths containing commas cannot be mounted: {src}")
+    spec = f"type=bind,source={src},target={target}"
+    if readonly:
+        spec += ",readonly"
+    return ["--mount", spec]
+
+
+# The grace period for `docker stop` is 10 seconds; this leaves room on top of it.
+STOP_TIMEOUT_SECONDS = 30
+
+
+def _run_captured(args: list[str], timeout: float = 900) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout)
+    except FileNotFoundError:
+        raise DockerError("The docker command was not found. Install Docker and start it.") from None
+
+
+def _terminate_create_tree(proc: subprocess.Popen, *, force: bool = False, windows: bool | None = None) -> None:
+    """Stop the supervised helper and its Docker child without waiting on inherited output pipes."""
+    is_windows = os.name == "nt" if windows is None else windows
+    if is_windows:
+        try:
+            killed = subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            killed = None
+        if killed is not None and killed.returncode == 0:
+            return
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL if force else signal.SIGTERM)
+            return
+        except (OSError, TypeError):
+            pass
+    with suppress(OSError, ProcessLookupError):
+        proc.kill() if force else proc.terminate()
+
+
+def _run_create_supervised(
+    args: list[str], timeout: float, on_process: Callable[[int], None], permit_path: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """Persist the waiting helper and a durable permit marker before Docker create can run."""
+    helper = (
+        "import os, signal, subprocess, sys\n"
+        "child = None\n"
+        "permit = sys.argv[1]\n"
+        "def stop(*_):\n"
+        "    if child is not None and child.poll() is None: child.terminate()\n"
+        "    raise SystemExit(143)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        "if sys.stdin.buffer.read(1) != b'1': raise SystemExit(125)\n"
+        "if permit != '-':\n"
+        "    fd = os.open(permit, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n"
+        "    with os.fdopen(fd, 'wb') as marker: marker.flush(); os.fsync(marker.fileno())\n"
+        "child = subprocess.Popen(sys.argv[3:], stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n"
+        "out, err = child.communicate()\n"
+        "sys.stdout.buffer.write(out); sys.stderr.buffer.write(err)\n"
+        "raise SystemExit(child.returncode)\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", helper, str(permit_path) if permit_path is not None else "-", "--", *args],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=os.name != "nt",
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+    )
+    try:
+        on_process(proc.pid)
+        assert proc.stdin is not None
+        proc.stdin.write(b"1")
+        proc.stdin.close()
+        proc.stdin = None
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_create_tree(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired as wait_exc:
+            _terminate_create_tree(proc, force=True)
+            try:
+                stdout, stderr = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as final_exc:
+                stdout = final_exc.output or wait_exc.output or b""
+                stderr = final_exc.stderr or wait_exc.stderr or b""
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        with suppress(OSError):
+                            stream.close()
+        raise subprocess.TimeoutExpired(args, timeout, output=stdout, stderr=stderr) from exc
+    except BaseException:
+        with suppress(OSError):
+            if proc.stdin is not None:
+                proc.stdin.close()
+            proc.terminate()
+        with suppress(subprocess.SubprocessError, OSError):
+            proc.wait(timeout=5)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                with suppress(OSError):
+                    stream.close()
+        raise
+    return subprocess.CompletedProcess(
+        args, proc.returncode, stdout.decode(errors="replace"), stderr.decode(errors="replace")
+    )
+
+
+def check_daemon(context: DockerContext) -> tuple[bool, str]:
+    """Return (reachable, server_version_or_last_error_line)."""
+    proc = _run_captured([*_base(context), "info", "--format", "{{.ServerVersion}}"])
+    if proc.returncode == 0:
+        return True, proc.stdout.strip()
+    lines = (proc.stderr or proc.stdout).strip().splitlines()
+    return False, lines[-1] if lines else "docker info failed"
+
+
+def build_image(context: DockerContext, image: str, source_dir: Path) -> None:
+    with _BUILD_LOCK:
+        _build_image(context, image, source_dir)
+
+
+def _build_image(context: DockerContext, image: str, source_dir: Path) -> None:
+    if not (source_dir / "Dockerfile").is_file():
+        raise DockerError(
+            f"Dockerfile not found in {source_dir}. The package is incomplete; reinstall it, or set FLUFFLE_SOURCE."
+        )
+    proc = _run_captured([*_base(context), "build", "-q", "-t", image, str(source_dir)])
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout).strip()[-2000:]
+        raise DockerError(f"image build failed:\n{tail}")
+
+
+def _stop_cancelled_container(
+    proc: subprocess.Popen,
+    cancellation: threading.Event,
+    finished: threading.Event,
+    stop: Callable[[], bool],
+) -> None:
+    while not finished.wait(0.1):
+        if cancellation.is_set():
+            break
+    else:
+        return
+    # A cancel can race docker run before the daemon has registered the container name.
+    deadline = time.monotonic() + 2
+    while proc.poll() is None:
+        if stop():
+            return
+        if time.monotonic() >= deadline:
+            # Release the output reader even when the daemon could not confirm the stop.
+            with suppress(ProcessLookupError):
+                proc.kill()
+            return
+        finished.wait(0.1)
+
+
+def run_container(
+    args: list[str],
+    log_path: Path | None = None,
+    on_abort: Callable[[], bool] | None = None,
+    *,
+    cancellation: threading.Event | None = None,
+    recoverable_review: tuple[DockerContext, str] | None = None,
+    on_create_started: Callable[[], None] | None = None,
+    on_create_process: Callable[[int], None] | None = None,
+    on_create_settled: Callable[[], None] | None = None,
+    start_guard: Callable[[], AbstractContextManager[bool]] | None = None,
+) -> int:
+    """Run a container and return its exit code.
+
+    ``on_abort`` is called once the container has started and output capture then fails or is
+    interrupted. It stops the container by name, because killing only the attached CLI would leave it running.
+
+    Without ``log_path`` the container inherits stdio, so logins and progress are visible.
+    With it, every output line is also appended to ``log_path`` as it arrives, so the
+    dashboard can show the live log of a review in progress.
+    """
+    if log_path is None:
+        try:
+            return subprocess.run(args, check=False).returncode
+        except FileNotFoundError:
+            raise DockerError("The docker command was not found. Install Docker and start it.") from None
+    # Open the live log first: if the folder or file is not writable, fail before a container
+    # exists, so there is nothing to stop and no orphaned process to reap.
+    log = _open_log(log_path)
+    try:
+        if recoverable_review is not None:
+            context, name = recoverable_review
+            base = _base(context)
+            # Creating and starting separately ensures an in-flight create after
+            # worker death cannot start a review. Start uses the created ID.
+            if on_create_started is not None:
+                try:
+                    on_create_started()
+                except Exception as exc:
+                    raise DockerError("Could not save the pending Docker create state.") from exc
+            try:
+                create_args = [*base, "create", *args[len(base) + 1 :]]
+                if on_create_process is None:
+                    created = _run_captured(create_args, timeout=60)
+                else:
+                    permit_path = (
+                        context.config_dir.parent / "create-permitted" if isinstance(context, DockerTarget) else None
+                    )
+                    created = _run_create_supervised(create_args, 60, on_create_process, permit_path)
+            except subprocess.TimeoutExpired as exc:
+                raise CreatePendingError(
+                    "Docker timed out creating the review container; cleanup remains pending."
+                ) from exc
+            if created.returncode != 0 and on_create_process is not None:
+                # A transport failure can leave Docker processing the request after its client exits.
+                detail = created.stderr.strip()
+                raise CreatePendingError(detail or "Docker did not confirm creation of the review container.")
+            if on_create_settled is not None:
+                try:
+                    on_create_settled()
+                except Exception as exc:
+                    raise CleanupPendingError("Could not save the settled Docker create state.") from exc
+            if created.returncode != 0:
+                _remove_or_raise(context, name)
+                detail = created.stderr.strip()
+                raise DockerError(detail or "Docker could not create the review container.")
+            args = [*base, "start", "--attach", created.stdout.strip()]
+        with start_guard() if start_guard is not None else nullcontext(True) as permitted:
+            if cancellation is not None and cancellation.is_set():
+                permitted = False
+            if permitted:
+                try:
+                    proc = subprocess.Popen(
+                        args,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        errors="replace",
+                        bufsize=1,
+                        start_new_session=cancellation is not None,
+                    )
+                except OSError as exc:
+                    if recoverable_review is not None:
+                        _remove_or_raise(context, name)
+                    if isinstance(exc, FileNotFoundError):
+                        raise DockerError("The docker command was not found. Install Docker and start it.") from None
+                    raise
+        if not permitted:
+            if recoverable_review is not None:
+                _remove_or_raise(context, name)
+            return CANCELLED_BEFORE_START
+        stdout_ok = True
+        log_ok = True
+        watcher = None
+        finished = threading.Event()
+        if cancellation is not None and on_abort is not None:
+            watcher = threading.Thread(target=_stop_cancelled_container, args=(proc, cancellation, finished, on_abort))
+            watcher.start()
+        try:
+            # Popen was given stdout=PIPE, so stdout is always a stream here.
+            for line in proc.stdout:  # type: ignore[union-attr]
+                # A failed sink must not abandon the review: keep draining the container
+                # so it finishes, and report whichever sinks still work.
+                if stdout_ok:
+                    try:
+                        sys.stdout.write(line)
+                        sys.stdout.flush()
+                    except (OSError, ValueError):
+                        stdout_ok = False
+                if log_ok:
+                    try:
+                        log.write(line)
+                    except (OSError, ValueError):
+                        log_ok = False
+            rc = proc.wait()
+            if rc != 0 and recoverable_review is not None:
+                _remove_or_raise(context, name, exit_code=rc)
+            return rc
+        except BaseException:
+            # A read or interrupt failure leaves the attached CLI running. Reap it and stop the container it
+            # started. The steps are independent: a failed kill must not skip the container stop, and no
+            # cleanup failure replaces the original error, which is re-raised.
+            try:
+                proc.kill()
+                proc.wait()
+            except Exception as exc:
+                with suppress(OSError, ValueError):
+                    print(f"warning: could not stop the Docker CLI: {exc}", file=sys.stderr)
+            if on_abort is not None:
+                try:
+                    on_abort()
+                except Exception as exc:
+                    with suppress(OSError, ValueError):
+                        print(f"warning: could not stop the container: {exc}", file=sys.stderr)
+            raise
+        finally:
+            finished.set()
+            if watcher is not None:
+                watcher.join()
+            proc.stdout.close()  # type: ignore[union-attr]
+    finally:
+        try:
+            log.close()
+        except OSError as exc:
+            # A failed flush of the live log is a log problem, not a failed review.
+            with suppress(OSError, ValueError):
+                print(f"warning: could not finish the live log: {exc}", file=sys.stderr)
+
+
+def _open_log(path: Path) -> TextIO:
+    """Append with owner-only permissions so log offsets survive a quota retry."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    return os.fdopen(fd, "a", encoding="utf-8", buffering=1)
+
+
+def coderabbit_version(context: DockerContext, image: str) -> str:
+    args = [
+        *_base(context),
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        *user_args(),
+        *hardening_args(),
+        "--entrypoint",
+        "coderabbit",
+        image,
+        "--version",
+    ]
+    proc = _run_captured(args)
+    version = proc.stdout.strip()
+    if proc.returncode != 0 or not version:
+        raise DockerError("Could not read the CodeRabbit CLI version from the runner image.")
+    return version
+
+
+def probe_status(context: DockerContext, image: str, auth_home: Path) -> tuple[bool, str | None]:
+    """Return (logged_in, account_line). The account line may contain an email; callers decide whether to show it."""
+    args = [
+        *_base(context),
+        "run",
+        "--rm",
+        *user_args(),
+        *hardening_args(),
+        *mount_args(auth_home, "/auth-home", readonly=True),
+        image,
+        "status",
+    ]
+    proc = _run_captured(args)
+    accounts = [line.strip() for line in proc.stdout.splitlines() if ACCOUNT_LINE.match(line)]
+    if proc.returncode != 0 or not accounts:
+        return False, None
+    return True, accounts[0]
+
+
+def usage_command(context: DockerContext, image: str, auth_home: Path, *, agent: bool) -> list[str]:
+    return [
+        *_base(context),
+        "run",
+        "--rm",
+        *user_args(),
+        *hardening_args(),
+        *mount_args(auth_home, "/auth-home", readonly=True),
+        image,
+        "usage",
+        *(["--agent"] if agent else []),
+    ]
+
+
+def upstream_command(
+    *,
+    context: DockerContext,
+    image: str,
+    auth_home: Path,
+    repo: Path | None,
+    write_repo: bool,
+    writable_home: bool,
+    upstream_args: list[str],
+    common_dir: Path | None,
+) -> list[str]:
+    command = [
+        *_base(context),
+        "run",
+        "--rm",
+        "-i",
+        *user_args(),
+        *hardening_args(),
+        *mount_args(auth_home, "/auth-home", readonly=not writable_home),
+    ]
+    # Docker merges stdout and stderr in TTY mode. Keep them separate for redirected output.
+    if sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty():
+        command.append("-t")
+    if writable_home:
+        command.extend(["-e", "FLUFFLE_UPSTREAM_WRITABLE_HOME=1"])
+    if repo is not None:
+        command.extend(mount_args(repo, "/repo", readonly=not write_repo))
+    if common_dir is not None:
+        command.extend(mount_args(common_dir, str(common_dir), readonly=True))
+    return [*command, image, "upstream", *upstream_args]
+
+
+def login_command(context: DockerContext, image: str, auth_home: Path, extra: list[str]) -> list[str]:
+    interactive = ["-i", "-t"] if sys.stdin.isatty() else []
+    return [
+        *_base(context),
+        "run",
+        "--rm",
+        *interactive,
+        *user_args(),
+        *hardening_args(),
+        *mount_args(auth_home, "/auth-home", readonly=False),
+        image,
+        "login",
+        *extra,
+    ]
+
+
+def review_command(
+    *,
+    context: DockerContext,
+    image: str,
+    auth_home: Path,
+    review_dir: Path,
+    repo: Path,
+    profile: str,
+    limit: int,
+    wait: bool,
+    request_id: str,
+    review_args: list[str],
+    expected_head: str | None = None,
+    advisory_limit: bool = False,
+    name: str | None = None,
+    extra_mounts: list[Path] | None = None,
+) -> list[str]:
+    return [
+        *_base(context),
+        "run",
+        "--rm",
+        *user_args(),
+        *hardening_args(),
+        *(["--name", name] if name else []),
+        "-e",
+        f"REVIEWS_PER_HOUR={limit}",
+        *(["-e", "FLUFFLE_ADVISORY_LIMIT=1"] if advisory_limit else []),
+        "-e",
+        f"WAIT_FOR_SLOT={'1' if wait else '0'}",
+        "-e",
+        f"REQUEST_ID={request_id}",
+        "-e",
+        f"PROFILE_NAME={profile}",
+        *(["-e", f"FLUFFLE_PINNED_HEAD={expected_head}"] if expected_head else []),
+        *mount_args(auth_home, "/auth-home", readonly=True),
+        *mount_args(repo, "/repo", readonly=True),
+        *mount_args(review_dir, "/reviews", readonly=False),
+        *[arg for p in (extra_mounts or []) for arg in mount_args(p, str(p), readonly=True)],
+        image,
+        "review",
+        *review_args,
+    ]
+
+
+def container_logs(context: DockerContext, name: str) -> bytes | None:
+    """Everything a container has printed so far, or None if it does not exist.
+
+    Used for reviews that started before live logs were written to disk.
+    """
+    try:
+        proc = subprocess.run([*_base(context), "logs", name], capture_output=True, check=False, timeout=30)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout + proc.stderr
+
+
+def stop_container(context: DockerContext, name: str) -> bool:
+    """Ask Docker to stop a review container. True only when Docker confirms the stop.
+
+    The runner publishes its live entry before Docker has registered the container, so a stop
+    can fail for a moment; callers that must not report success early check this result.
+    """
+    try:
+        # --time 10 is Docker's grace period. The CLI request itself needs a cap of its own, or a dead
+        # daemon holds the caller for the full capture timeout.
+        proc = _run_captured([*_base(context), "stop", "--time", "10", name], timeout=STOP_TIMEOUT_SECONDS)
+        return proc.returncode == 0
+    except (subprocess.TimeoutExpired, DockerError, OSError):
+        # Never raise from here: a caller may be handling another error, and must not lose it.
+        return False
+
+
+# run_container returns this when a Stop arrived before the created container was started.
+CANCELLED_BEFORE_START = -1
+
+
+def daemon_id(context: DockerContext) -> str | None:
+    """The unique ID of the daemon a context reaches, or None when Docker cannot say."""
+    try:
+        proc = _run_captured([*_base(context), "info", "--format", "{{.ID}}"], timeout=10)
+    except (subprocess.TimeoutExpired, DockerError):
+        return None
+    found = proc.stdout.strip()
+    return found if proc.returncode == 0 and found else None
+
+
+def active_context(context: str | None) -> str | None:
+    """Name the Docker context a review starts on, so Stop and recovery reach the same daemon later."""
+    if context:
+        return context
+    # Without --context, the Docker CLI uses DOCKER_HOST before DOCKER_CONTEXT. That daemon has no
+    # context name, so grouped attempts record DOCKER_HOST itself.
+    if os.environ.get("DOCKER_HOST"):
+        return None
+    if os.environ.get("DOCKER_CONTEXT"):
+        return os.environ["DOCKER_CONTEXT"]
+    try:
+        proc = _run_captured(["docker", "context", "show"], timeout=5)
+    except (subprocess.TimeoutExpired, DockerError):
+        return None
+    name = proc.stdout.strip()
+    return name if proc.returncode == 0 and name else None
+
+
+def remove_review_container(context: DockerContext, name: str) -> bool:
+    """Remove a dead worker's exact container or confirm its absence on the daemon."""
+    base = _base(context)
+    try:
+        removed = _run_captured([*base, "rm", "--force", name], timeout=5)
+        if removed.returncode == 0:
+            return True
+        present = _run_captured([*base, "ps", "--all", "--quiet", "--filter", f"name=^/{name}$"], timeout=5)
+        return present.returncode == 0 and not present.stdout.strip()
+    except (subprocess.TimeoutExpired, DockerError, OSError):
+        return False
+
+
+def review_container_present(context: DockerContext, name: str) -> bool | None:
+    """Return whether the exact container exists, or None when Docker cannot answer."""
+    try:
+        result = _run_captured([*_base(context), "ps", "--all", "--quiet", "--filter", f"name=^/{name}$"], timeout=5)
+    except (subprocess.TimeoutExpired, DockerError, OSError):
+        return None
+    if result.returncode != 0:
+        return None
+    return bool(result.stdout.strip())
+
+
+def settle_uncertain_create(context: DockerContext, name: str) -> bool:
+    """Remove the old container or reserve its name against a late create on this daemon."""
+    base = _base(context)
+    try:
+        listed = _run_captured(
+            [
+                *base,
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                f"name=^/{name}$",
+                "--format",
+                '{{.ID}} {{.Label "' + _CREATE_FENCE_LABEL + '"}}',
+            ],
+            timeout=5,
+        )
+        if listed.returncode != 0:
+            return False
+        current = listed.stdout.split()
+        if current:
+            if current[1:] == ["true"]:
+                return True
+            # Concurrent recovery can install a fence. Only remove the observed container ID.
+            return _run_captured([*base, "rm", "--force", current[0]], timeout=5).returncode == 0
+
+        # Docker arbitrates the unique name atomically. If the original create wins,
+        # this command fails and the next recovery probe can remove the old container.
+        # Never start or automatically remove this marker. It has no credentials or mounts.
+        fenced = _run_captured(
+            [
+                *base,
+                "create",
+                "--pull=never",
+                "--name",
+                name,
+                "--label",
+                f"{_CREATE_FENCE_LABEL}=true",
+                "--network=none",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--entrypoint=/bin/false",
+                IMAGE_TAG,
+            ],
+            timeout=5,
+        )
+        return fenced.returncode == 0
+    except (subprocess.TimeoutExpired, DockerError, OSError):
+        return False

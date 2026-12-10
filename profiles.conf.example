@@ -1,0 +1,20 @@
+# Copy this file to ~/.fluffle/profiles.conf and set root to your repositories folder.
+# Keep the edited file private. A profiles.conf in the current directory also works.
+#
+# root     Directory that holds your repositories. Relative paths below are resolved from it.
+#          A relative root is resolved from this file's directory.
+# profile  <name> <hourly-review-target>
+#          Name is letters, digits, '-' and '_'. Use the name of the CodeRabbit account the
+#          profile signs in to, so you can tell them apart in the dashboard.
+# repo     <path-relative-to-root> <profile>
+#          Each repository is mapped to exactly one profile. Runs never switch profiles
+#          automatically; use `fluffle review --profile <name>` for a one-off override.
+
+root /path/to/your/code
+
+profile team-a 20
+profile team-b 20
+
+repo projects/service-one team-a
+repo projects/service-two team-a
+repo projects/website team-b

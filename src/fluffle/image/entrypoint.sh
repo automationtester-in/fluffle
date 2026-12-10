@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Container entrypoint. Runs inside a disposable Linux container; never on the host.
+# Commands: login | status | usage | upstream | review. Quota is enforced here under a flock, using the
+# same ledger file the host reads for `fluffle list`.
+set -euo pipefail
+umask 077
+
+command_name="${1:-review}"
+if [[ "$command_name" == "login" ]]; then
+  shift
+  exec coderabbit auth login "$@"
+elif [[ "$command_name" == "status" ]]; then
+  shift
+  exec coderabbit auth status "$@"
+elif [[ "$command_name" == "usage" || "$command_name" == "upstream" ]]; then
+  if [[ "$command_name" == "upstream" ]]; then shift; fi
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0=safe.directory
+  export GIT_CONFIG_VALUE_0=/repo
+  if [[ "${FLUFFLE_UPSTREAM_WRITABLE_HOME:-0}" != "1" ]]; then
+    state_home=$(mktemp -d /tmp/coderabbit-upstream.XXXXXX)
+    cp -a /auth-home/. "$state_home/"
+    export HOME="$state_home"
+  fi
+  exec coderabbit "$@"
+elif [[ "$command_name" != "review" ]]; then
+  echo "Unknown container command: $command_name" >&2
+  exit 64
+fi
+shift || true
+
+# Help needs no review directory or quota, so answer it before touching /reviews.
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  exec coderabbit review --help
+fi
+
+limit="${REVIEWS_PER_HOUR:-20}"
+if ! [[ "$limit" =~ ^[1-9][0-9]*$ ]]; then
+  echo "REVIEWS_PER_HOUR must be a positive integer." >&2
+  exit 64
+fi
+
+ledger=/reviews/.ledger
+mkdir -p /reviews
+touch "$ledger"
+chmod 600 "$ledger"
+
+exec 9>/reviews/.ledger.lock
+flock 9
+now=$(date +%s)
+awk -v cutoff="$((now - 3600))" '$1 > cutoff' "$ledger" > "$ledger.tmp"
+mv "$ledger.tmp" "$ledger"
+count=$(wc -l < "$ledger" | tr -d '[:space:]')
+
+if (( count >= limit )); then
+  oldest=$(awk 'NR == 1 { print $1; exit }' "$ledger")
+  wait_s=$((oldest + 3600 - now + 5))
+  if [[ "${WAIT_FOR_SLOT:-0}" == "1" ]]; then
+    echo "Profile allowance used ($count/$limit). Waiting ${wait_s}s for the next slot."
+    flock -u 9
+    sleep "$wait_s"
+    exec "$0" review "$@"
+  fi
+  if [[ "${FLUFFLE_ADVISORY_LIMIT:-0}" != "1" ]]; then
+    echo "Profile allowance used ($count/$limit). Next slot in about $((wait_s / 60)) minutes. Set WAIT_FOR_SLOT=1 to wait." >&2
+    exit 75
+  fi
+  echo "Fluffle's hourly target is reached ($count/$limit). Asking CodeRabbit to review anyway." >&2
+fi
+
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=safe.directory
+export GIT_CONFIG_VALUE_0=/repo
+cd /repo
+if [[ -n "${FLUFFLE_PINNED_HEAD:-}" ]]; then
+  current_head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+  if [[ "$current_head" != "$FLUFFLE_PINNED_HEAD" ]]; then
+    echo "The checkout moved after Fluffle pinned the local review base. No review was started; retry the review." >&2
+    exit 77
+  fi
+fi
+
+# The CLI writes runtime state (logs, stats, review cache) under $HOME. The credential
+# mount is read-only, so run from a writable copy in the container's tmpfs /tmp. The copy
+# lives only for this container and is never written back.
+state_home=/tmp/coderabbit-home
+mkdir -p "$state_home"
+export HOME="$state_home"
+
+# CodeRabbit validates inline API keys itself. The status command checks only stored logins.
+has_inline_key=false
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    --api-key|--api-key=*) has_inline_key=true; break ;;
+  esac
+done
+
+if [[ "$has_inline_key" == false ]]; then
+  cp -a /auth-home/. "$state_home/"
+  if ! coderabbit auth status >/dev/null 2>&1; then
+    echo "This profile is not logged in. Run: fluffle login <profile>" >&2
+    exit 78
+  fi
+fi
+
+stamp_id="${REQUEST_ID:-review}-$$-$RANDOM"
+echo "$now $stamp_id" >> "$ledger"
+# The host reads this marker after authentication checks and the ledger append.
+echo "Admitted: $((count + 1))/$limit reviews this hour."
+flock -u 9
+timestamp=$(date +%Y%m%d-%H%M%S%N)
+request_id="${REQUEST_ID:-${timestamp}-$$}"
+output="/reviews/${request_id}.txt"
+# Observe the checkout as close as possible to the CLI invocation.
+checkout_dir=.
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --dir) checkout_dir="${args[i+1]:-.}"; break ;;
+    --dir=*) checkout_dir="${args[i]#--dir=}"; break ;;
+  esac
+done
+checkout=$(git -C "$checkout_dir" symbolic-ref --quiet --short HEAD 2>/dev/null ||
+  git -C "$checkout_dir" rev-parse --short HEAD 2>/dev/null || printf 'UNKNOWN')
+version=$(coderabbit --version 2>/dev/null || true)
+head=$(git -C "$checkout_dir" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+printf 'Review CLI version: %s\n' "$version"
+printf 'Review head: %s\n' "$head"
+printf 'Review checkout: %s\n' "$checkout"
+temporary=$(mktemp "/reviews/.${request_id}.XXXXXX")
+trap 'rm -f "$temporary"' EXIT
+# Wait on a background pipeline so PID 1 can handle Docker's TERM and run the EXIT trap.
+capture_review() {
+  local statuses review_status
+  set +e
+  coderabbit review "$@" 2>&1 | tee "$temporary"
+  statuses=("${PIPESTATUS[@]}")
+  set -e
+  review_status="${statuses[0]}"
+  if (( statuses[1] != 0 )) || ! chmod 600 "$temporary" || ! mv -fT -- "$temporary" "$output"; then
+    echo "Could not save the complete review report." >&2
+    return "$((review_status == 0 ? 1 : review_status))"
+  fi
+  echo "Saved review to $output (exit $review_status)"
+  return "$review_status"
+}
+trap 'exit 143' TERM
+capture_review "$@" &
+status=0
+wait "$!" || status=$?
+# CodeRabbit's own plan limit refused the review: it never ran, so give the slot back.
+if (( status != 0 )) && [[ -f "$output" ]] && python3 - "$output" <<'PY'
+import json
+import sys
+
+try:
+    refused = False
+    review_started = False
+    with open(sys.argv[1], encoding="utf-8") as report:
+        for line in report:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") in {"finding", "complete"}:
+                review_started = True
+            if event.get("type") == "error" and event.get("errorType") == "rate_limit" and not review_started:
+                refused = True
+                break
+except OSError:
+    refused = False
+sys.exit(0 if refused else 1)
+PY
+then
+  exec 9>/reviews/.ledger.lock
+  flock 9
+  awk -v stamp_id="$stamp_id" '!removed && $2 == stamp_id { removed = 1; next } { print }' "$ledger" > "$ledger.tmp"
+  mv "$ledger.tmp" "$ledger"
+  flock -u 9
+  echo "CodeRabbit's own review limit is reached. This attempt did not use a Fluffle slot." >&2
+  exit 76
+fi
+exit "$status"

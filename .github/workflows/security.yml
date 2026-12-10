@@ -1,0 +1,131 @@
+name: Security
+
+on:
+  workflow_call:
+    secrets:
+      GITLEAKS_LICENSE:
+        required: false
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # weekly, Monday 05:17 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-gitleaks:
+    name: gitleaks (full history)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # On pull requests the action lists the PR's commits.
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Organization-owned repositories need a GITLEAKS_LICENSE secret for this action.
+      - uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+
+  secrets-trufflehog:
+    name: trufflehog (verified secrets, history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Pinned to a release tag. The action already fails the job on findings, so --fail is not passed.
+      - uses: trufflesecurity/trufflehog@v3.100.1
+        with:
+          extra_args: --only-verified
+
+  pii-scan:
+    name: PII and forbidden-file scan
+    runs-on: ubuntu-latest
+    steps:
+      # Scan the pull request's own head, not GitHub's synthetic merge commit. GitHub writes that commit
+      # for every run with the identity of the account that triggered it, and it never reaches main.
+      # Pushes to main scan main itself, so every commit that can land on main is still covered.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Scan the checked-out revision and its ancestry for personal data
+        env:
+          SCAN_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          # Addresses the owner has approved for the published history (comma-separated, set as a repository
+          # variable, never committed). Identity fields are scanned, so these must be listed.
+          FLUFFLE_PII_ALLOWED_EMAILS: ${{ vars.FLUFFLE_PII_ALLOWED_EMAILS }}
+        run: |
+          # Mask each approved address so it is redacted if a step log ever echoes the environment.
+          if [ -n "$FLUFFLE_PII_ALLOWED_EMAILS" ]; then
+            IFS=, read -ra approved <<< "$FLUFFLE_PII_ALLOWED_EMAILS"
+            for address in "${approved[@]}"; do
+              address="${address//[[:space:]]/}"
+              [ -n "$address" ] && echo "::add-mask::$address"
+            done
+          fi
+          # Fetch the complete ancestry without unrelated branches and their metadata.
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+            git fetch --unshallow --no-tags origin "$SCAN_SHA"
+          fi
+          # Scan the base the pull request lands on too, so both parents of GitHub's merge commit are covered.
+          if [ "$BASE_SHA" != "$SCAN_SHA" ]; then
+            git fetch --no-tags origin "$BASE_SHA"
+            git update-ref refs/scan/base "$BASE_SHA"
+          fi
+          # No CI denylist terms. The repository owner login is public account metadata already on every
+          # commit, so it is not a private identifier. Private identifiers belong in a local denylist.
+          : > "$RUNNER_TEMP/fluffle-pii-denylist"
+          FLUFFLE_PII_DENYLIST="$RUNNER_TEMP/fluffle-pii-denylist" python3 scripts/check_pii.py --history
+
+  python-security:
+    name: bandit and pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.21"
+          python-version: "3.13"
+      - run: uv run --locked bandit -r src scripts -ll
+      - name: Audit locked runtime dependencies
+        run: |
+          uv export --locked --no-dev --no-emit-project --format requirements-txt --output-file runtime-requirements.txt
+          uv run --locked pip-audit --progress-spinner off --disable-pip --require-hashes -r runtime-requirements.txt
+
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: python, actions
+      - uses: github/codeql-action/analyze@v3
+        with:
+          # Private verification can run analysis without a code scanning entitlement.
+          upload: ${{ (!github.event.repository.private || vars.FLUFFLE_CODEQL_UPLOAD == 'true') && 'always' || 'never' }}
+
+  dependency-review:
+    name: dependency review
+    # The GitHub dependency graph has to be enabled for this review to run at all; repositories that
+    # have not opted in keep the job idle instead of failing every pull request on a missing graph.
+    if: github.event_name == 'pull_request' && vars.FLUFFLE_DEPENDENCY_REVIEW == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/dependency-review-action@v4

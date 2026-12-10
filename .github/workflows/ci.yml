@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  workflow_call:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The same gate that the pre-push hook runs locally (scripts/check.py --mode full).
+  gate:
+    name: quality and secret gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.21"
+          python-version: "3.13"
+      # Versions are pinned so a new release cannot change the gate without a deliberate update.
+      - name: Install linters
+        run: |
+          uv sync --locked
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+      - name: Install gitleaks (pinned release, checksum verified)
+        run: |
+          VERSION=8.30.1
+          BASE=https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}
+          curl -fsSLO "$BASE/gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -fsSLO "$BASE/gitleaks_${VERSION}_checksums.txt"
+          grep " gitleaks_${VERSION}_linux_x64.tar.gz\$" gitleaks_${VERSION}_checksums.txt | sha256sum -c -
+          tar -xzf "gitleaks_${VERSION}_linux_x64.tar.gz" gitleaks
+          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+      - name: Run the gate (no skipped checks in CI)
+        run: uv run --locked python scripts/check.py --mode full
+
+      - name: The pre-commit hook blocks a committed secret
+        run: sh scripts/test-hooks.sh
+
+  test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.21"
+          python-version: ${{ matrix.python }}
+      - name: Install locked runtime dependencies
+        run: uv sync --locked --no-dev
+      - name: Unit tests
+        run: uv run --locked --no-dev python -m unittest discover -s tests -t . -v
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          uv run --locked --no-dev fluffle --version
+          uv run --locked --no-dev fluffle --help >/dev/null
+          uv run --locked --no-dev fluffle review --help >/dev/null
+          uv run --locked --no-dev fluffle doctor --help >/dev/null
+          uv run --locked --no-dev fluffle completion powershell >/dev/null
+          uv run --locked --no-dev python -m fluffle --version
+
+  package:
+    name: build Python distribution (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.9.21"
+          python-version: "3.14"
+      - name: Build and validate the wheel and source archive
+        shell: bash
+        run: |
+          uv lock --check
+          uv build
+          uv run --locked twine check --strict dist/*
+          uv tool run --isolated --from dist/*.whl fluffle --version
+          uv tool run --isolated --from dist/*.tar.gz fluffle --help >/dev/null
+
+  # The runner image must build for both architectures used by the team: Apple Silicon and
+  # x86-64 Linux. Built here without pushing; the amd64 build is also checked for a runnable CLI.
+  image:
+    name: runner image (${{ matrix.platform }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Build (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: src/fluffle/image
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: fluffle:ci
+          cache-from: type=gha,scope=fluffle-runner-${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=fluffle-runner-${{ matrix.platform }}
+      - name: Entrypoint rejects unknown commands
+        run: |
+          set +e
+          docker run --rm --platform ${{ matrix.platform }} fluffle:ci bogus >/dev/null 2>&1
+          test $? -eq 64
+      - name: Installed CLI matches the Dockerfile pin
+        shell: bash
+        run: |
+          expected=$(sed -n 's/^ARG CODERABBIT_VERSION=//p' src/fluffle/image/Dockerfile)
+          actual=$(docker run --rm --network none --platform ${{ matrix.platform }} --entrypoint coderabbit fluffle:ci --version)
+          test -n "$expected"
+          printf 'CodeRabbit CLI expected %s, installed %s\n' "$expected" "$actual"
+          test "$expected" = "$actual"
+      - name: Every CodeRabbit command has a Fluffle route
+        shell: bash
+        run: |
+          docker run --rm --network none --platform ${{ matrix.platform }} --entrypoint coderabbit fluffle:ci --help > cli-help.txt
+          PYTHONPATH=src python3 - <<'PYCODE'
+          import re
+          from pathlib import Path
+
+          from fluffle.docker import UPSTREAM_COMMANDS
+
+          commands = Path("cli-help.txt").read_text().split("Commands:\n", 1)[1].split("\n\n", 1)[0]
+          actual = set(re.findall(r"^  ([a-z][a-z-]*) +", commands, re.MULTILINE))
+          expected = UPSTREAM_COMMANDS | {"review", "update"}
+          if expected != actual:
+              raise SystemExit(
+                  f"Update Fluffle's upstream routes. New commands: {sorted(actual - expected)}. "
+                  f"Removed commands: {sorted(expected - actual)}."
+              )
+          PYCODE
+      - name: Entrypoint forwards upstream I/O, enforces quota, and detects report write failures
+        run: >-
+          docker run --rm -i --platform ${{ matrix.platform }} --entrypoint bash
+          --tmpfs /reviews:mode=1777 --tmpfs /auth-home:mode=1777
+          fluffle:ci < tests/test-runner-auth.sh

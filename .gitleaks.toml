@@ -1,0 +1,10 @@
+# gitleaks configuration. The default ruleset is kept; add narrow allowlist entries only when a
+# finding is a verified false positive, and say why in the commit message.
+title = "fluffle gitleaks config"
+
+[extend]
+useDefault = true
+
+# No allowlist entries. Tests deliberately contain no credential-shaped strings.
+# If a finding is a verified false positive, add a narrow [[allowlists]] block with a
+# path or regex, and explain it in the pull request.

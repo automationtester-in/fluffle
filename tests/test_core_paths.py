@@ -1,0 +1,1360 @@
+"""Edge and error paths in review, state, config and onboarding, without Docker or GitHub."""
+
+from __future__ import annotations
+
+import errno
+import os
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fluffle import docker, onboard, review, state
+from fluffle.config import ConfigError, parse_config
+from fluffle.state import State, file_lock, parse_utc_iso, pid_alive, utc_iso
+from tests.support import Workspace
+
+
+class ConfigErrorTests(unittest.TestCase):
+    """Every malformed profiles.conf line is refused with a line number."""
+
+    def check(self, text: str, message: str) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\n" + text, encoding="utf-8")
+            with self.assertRaises(ConfigError) as ctx:
+                parse_config(conf)
+        self.assertIn(message, str(ctx.exception))
+
+    def test_each_malformed_record_is_refused(self) -> None:
+        cases = {
+            "root again\n": "root is declared more than once",
+            "state a\nstate b\n": "state is declared more than once",
+            "state\n": "state needs a directory",
+            "context a\ncontext b\n": "context is declared more than once",
+            "context two words\n": "expected 'context",
+            "context\n": "expected 'context",
+            "profile only-name\n": "expected 'profile",
+            "profile bad!name 3\n": "invalid profile name",
+            "profile dup 3\nprofile dup 4\n": "duplicate profile",
+            "profile p zero\n": "reviews-per-hour must be a positive integer",
+            "profile p 0\n": "reviews-per-hour must be a positive integer",
+            "profile p 3\nrepo projects/a\n": "expected 'repo",
+            "profile p 3\nrepo ../escape p\n": "unsafe repository path",
+            "profile p 3\nrepo /abs p\n": "must be relative to root",
+            "profile p 3\nrepo projects/a p\nrepo projects/a p\n": "duplicate repository mapping",
+            "profile p 3\nrepo projects/a missing\n": "undefined profile",
+            "bogus line\n": "unknown record",
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text):
+                self.check(text, message)
+
+    def test_requests_is_a_valid_profile_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\nprofile Requests 5\n", encoding="utf-8")
+            self.assertIn("Requests", parse_config(conf).profiles)
+
+    def test_profile_record_with_a_leading_dash_is_refused_with_a_rename_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\nprofile -team 5\n", encoding="utf-8")
+            with self.assertRaisesRegex(
+                ConfigError, r"line 2: profile '-team' cannot start with '-'; rename it in profiles\.conf"
+            ):
+                parse_config(conf)
+
+    def test_repo_record_with_a_leading_dash_profile_is_refused_with_a_rename_message(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\nprofile normal 3\nrepo app -team\n", encoding="utf-8")
+            with self.assertRaisesRegex(
+                ConfigError, r"line 3: profile '-team' cannot start with '-'; rename it in profiles\.conf"
+            ):
+                parse_config(conf)
+
+    def test_profile_name_may_start_with_an_underscore(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\nprofile _team 5\n", encoding="utf-8")
+            self.assertIn("_team", parse_config(conf).profiles)
+
+    def test_root_needs_a_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text("root\n", encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                parse_config(conf)
+
+    def test_empty_json_encoded_root_needs_a_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text('root-json ""\n', encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root needs a directory"):
+                parse_config(conf)
+
+    def test_invalid_json_encoded_root_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text('root-json "not-json\n', encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+                parse_config(conf)
+
+    def test_non_string_json_encoded_root_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text('root-json "some path"\n', encoding="utf-8")
+            with mock.patch("fluffle.config.json.loads", return_value=42):
+                with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+                    parse_config(conf)
+
+    def test_missing_root_and_missing_directory_and_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text("profile p 3\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "missing 'root"):
+                parse_config(conf)
+
+    def test_json_encoded_root_rejects_nul(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text('root-json "bad\\u0000root"\n', encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+                parse_config(conf)
+
+    def test_deeply_nested_root_json_becomes_a_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text("root-json " + "[" * 1200 + "]" * 1200 + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+                parse_config(conf)
+
+    def test_huge_integer_root_json_becomes_a_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text("root-json " + "9" * 4301 + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+                parse_config(conf)
+
+    @unittest.skipIf(os.name == "nt", "Unknown home expansion differs on Windows")
+    def test_unavailable_home_root_becomes_a_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text("root ~fluffle-no-such-home-user/path\n", encoding="utf-8")
+            real_expanduser = Path.expanduser
+
+            def unavailable(path: Path) -> Path:
+                if str(path).startswith("~fluffle-no-such-home-user/"):
+                    raise RuntimeError("home directory not found")
+                return real_expanduser(path)
+
+            with (
+                mock.patch.object(Path, "expanduser", unavailable),
+                self.assertRaisesRegex(ConfigError, "usable directory"),
+            ):
+                parse_config(conf)
+
+    def test_missing_root_and_missing_config_become_config_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            conf.write_text("root does-not-exist\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root directory does not exist"):
+                parse_config(conf)
+            with self.assertRaisesRegex(ConfigError, "cannot read"):
+                parse_config(Path(tmp) / "absent.conf")
+
+    @unittest.skipIf(os.name == "nt", "Unknown home expansion differs on Windows")
+    def test_unavailable_home_state_becomes_a_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text("root code\nstate ~fluffle-no-such-home-user/state\n", encoding="utf-8")
+            real_expanduser = Path.expanduser
+
+            def unavailable(path: Path) -> Path:
+                if str(path).startswith("~fluffle-no-such-home-user/"):
+                    raise RuntimeError("home directory not found")
+                return real_expanduser(path)
+
+            with (
+                mock.patch.object(Path, "expanduser", unavailable),
+                self.assertRaisesRegex(ConfigError, "state is not a usable directory"),
+            ):
+                parse_config(conf)
+
+    def test_unreadable_root_check_becomes_a_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "code"
+            root.mkdir()
+            root = root.resolve()
+            conf = base / "profiles.conf"
+            conf.write_text("root code\n", encoding="utf-8")
+            real_stat = Path.stat
+
+            def inaccessible(path: Path, *args: object, **kwargs: object) -> os.stat_result:
+                if path == root:
+                    raise PermissionError("permission denied")
+                return real_stat(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "stat", inaccessible):
+                with self.assertRaises(ConfigError) as ctx:
+                    parse_config(conf)
+            message = str(ctx.exception)
+            self.assertIn("root is not accessible", message)
+            self.assertIn("point 'root' in profiles.conf", message)
+            self.assertNotIn("does not exist", message)
+
+    def test_root_that_is_a_file_is_refused_without_claiming_it_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "not-a-dir").write_text("x", encoding="utf-8")
+            conf = base / "profiles.conf"
+            conf.write_text("root not-a-dir\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "root is not a directory") as ctx:
+                parse_config(conf)
+            self.assertNotIn("does not exist", str(ctx.exception))
+
+    def test_relative_root_and_state_are_resolved_from_the_settings_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text("root code\nstate state-elsewhere\n", encoding="utf-8")
+            config = parse_config(conf)
+            self.assertEqual(config.root, (base / "code").resolve())
+            self.assertEqual(config.state_dir, (base / "state-elsewhere").resolve())
+
+    def test_home_relative_state_is_expanded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "profiles.conf"
+            (Path(tmp) / "code").mkdir()
+            conf.write_text(f"root {Path(tmp) / 'code'}\nstate ~/fluffle-state-test\n", encoding="utf-8")
+            config = parse_config(conf)
+            self.assertEqual(config.state_dir, (Path.home() / "fluffle-state-test").resolve())
+
+    def test_profile_lookup_for_an_unknown_name(self) -> None:
+        ws = Workspace(self)
+        with self.assertRaisesRegex(ConfigError, "Unknown profile"):
+            parse_config(ws.conf).profile("nobody")
+
+
+class StateEdgeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state = State(Path(self._tmp.name) / "state")
+
+    def test_parse_utc_handles_empty_and_bad_input(self) -> None:
+        self.assertIsNone(parse_utc_iso(None))
+        self.assertIsNone(parse_utc_iso("yesterday"))
+        self.assertEqual(parse_utc_iso("2026-12-01T12:00:00Z").hour, 12)
+
+    def test_request_ids_are_unique_and_well_formed(self) -> None:
+        a, b = state.make_request_id(), state.make_request_id()
+        self.assertNotEqual(a, b)
+        self.assertRegex(a, r"^\d{8}T\d{6}Z-\d+-[0-9a-f]{32}$")
+
+    def test_process_started_identifies_a_live_process(self) -> None:
+        own = state.process_started(os.getpid())
+        self.assertTrue(own)
+        self.assertEqual(state.process_started(os.getpid()), own)
+
+    def test_process_started_returns_none_when_ps_fallback_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            platform = mock.Mock()
+            platform.name = "posix"
+            platform.environ = os.environ
+            proc_path = Path(tmp)
+            outcomes = (
+                (subprocess.CompletedProcess([], 0, stdout="started", stderr=""), "started"),
+                (subprocess.CompletedProcess([], 0, stdout="", stderr=""), None),
+                (subprocess.CompletedProcess([], 1, stdout="", stderr=""), None),
+                (OSError("no ps"), None),
+                (subprocess.TimeoutExpired("ps", 5), None),
+            )
+            for outcome, expected in outcomes:
+                with (
+                    self.subTest(outcome=type(outcome).__name__),
+                    mock.patch.object(state, "os", platform),
+                    mock.patch.object(state.subprocess, "run", side_effect=[outcome]) as run,
+                ):
+                    self.assertEqual(state.process_started(1, proc_path), expected)
+                    run.assert_called_once()
+
+    def test_linux_process_marker_uses_boot_id_and_start_ticks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "self").mkdir()
+            (proc / "self" / "stat").write_text("1 (x) S", encoding="ascii")
+            self.assertIsNone(state.process_started(42, proc))
+            (proc / "sys/kernel/random").mkdir(parents=True)
+            (proc / "sys/kernel/random/boot_id").write_text("boot-1\n", encoding="ascii")
+            (proc / "42").mkdir()
+            fields = " ".join(str(n) for n in range(4, 24))  # field numbers after the state (3)
+            (proc / "42" / "stat").write_text(f"42 (odd ) name) S {fields}", encoding="ascii")
+            self.assertEqual(state._linux_process_started(42, proc), "boot-1:22")
+            (proc / "42" / "stat").write_text("42 (short) S 1 2", encoding="ascii")
+            self.assertIsNone(state._linux_process_started(42, proc))
+            (proc / "42" / "stat").write_text(f"42 (zombie) Z {fields}", encoding="ascii")
+            self.assertIsNone(state._linux_process_started(42, proc))
+            self.assertIsNone(state._linux_stat_fields(99, proc))
+
+    def test_pid_alive_on_posix(self) -> None:
+        with mock.patch.object(state, "os", mock.Mock(name="posix_os")) as platform:
+            platform.name = "posix"
+            probe = platform.kill
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertTrue(pid_alive(1, Path(tmp) / "no-proc"))
+            probe.side_effect = ProcessLookupError
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertFalse(pid_alive(1, Path(tmp) / "no-proc"))
+            probe.side_effect = PermissionError
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertTrue(pid_alive(1, Path(tmp) / "no-proc"))
+
+    def test_pid_alive_rejects_a_linux_zombie(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "self").mkdir()
+            (proc / "self" / "stat").write_text("1 (self) S 1", encoding="ascii")
+            (proc / "42").mkdir()
+            stat = proc / "42" / "stat"
+            stat.write_text("42 (worker) Z 1 2", encoding="ascii")
+            with mock.patch.object(state, "os", mock.Mock(name="posix_os")) as platform:
+                platform.name = "posix"
+                self.assertFalse(pid_alive(42, proc))
+                stat.write_text("42 (worker) S 1 2", encoding="ascii")
+                self.assertTrue(pid_alive(42, proc))
+                self.assertTrue(pid_alive(99, proc))
+
+    def test_pid_alive_on_unknown_platform_assumes_liveness(self) -> None:
+        with mock.patch.object(state, "os", mock.Mock()) as platform:
+            platform.name = "unknown"
+            self.assertTrue(pid_alive(999999999))
+
+    def test_lock_propagates_other_os_errors(self) -> None:
+        lock = self.state.root / "x.lock"
+        with mock.patch.object(state, "_lock_file_descriptor", side_effect=OSError(errno.EIO, "test error")):
+            with self.assertRaises(OSError) as caught:
+                with file_lock(lock):
+                    self.fail("entered without acquiring the lock")
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        with file_lock(lock):
+            self.assertTrue(lock.exists())
+
+    def test_running_entry_for_a_dead_process_is_removed(self) -> None:
+        self.state.mark_running(
+            "rid-dead",
+            {"profile": "p", "repository": "r", "branch": "b", "started_at_utc": utc_iso(), "pid": 999999999},
+        )
+        with (
+            mock.patch.object(state, "pid_alive", return_value=False),
+            mock.patch.object(state.os, "unlink", side_effect=OSError),
+        ):
+            self.assertEqual(self.state.list_running(), [])  # unlink failure is tolerated
+
+    def test_running_entry_started_too_long_ago_is_ignored(self) -> None:
+        self.state.mark_running(
+            "rid-old",
+            {
+                "profile": "p",
+                "repository": "r",
+                "branch": "b",
+                "started_at_utc": utc_iso(time.time() - 3 * 86400),
+                "pid": os.getpid(),
+            },
+        )
+        self.assertEqual(self.state.list_running(), [])
+
+    def test_running_info_handles_missing_and_non_object_files(self) -> None:
+        self.assertIsNone(self.state.running_info("missing"))
+        self.state.running_dir().mkdir(parents=True)
+        (self.state.running_dir() / "list.json").write_text("[1]", encoding="utf-8")
+        self.assertIsNone(self.state.running_info("list"))
+
+    def test_clear_running_tolerates_missing_files(self) -> None:
+        self.state.clear_running("never-existed")
+
+    def test_report_file_refuses_paths_outside_data(self) -> None:
+        self.assertIsNone(self.state.report_file(None))
+        self.assertIsNone(self.state.report_file("../../etc/passwd"))
+        self.assertIsNone(self.state.report_file("data/missing.txt"))
+
+
+class ReviewHelperTests(unittest.TestCase):
+    def test_linked_worktree_points_at_the_shared_git_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            (main_git / "worktrees" / "wt").mkdir(parents=True)
+            (main_git / "worktrees" / "wt" / "commondir").write_text("../..\n", encoding="utf-8")
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
+            wt = base / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text(f"gitdir: {main_git / 'worktrees' / 'wt'}\n", encoding="utf-8")
+            (main_git / "worktrees" / "wt" / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            (main_git / "worktrees" / "wt" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+
+    def test_worktree_without_commondir_is_not_usable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            (gitdir / "gitdir").write_text(f"{base / '.git'}\n", encoding="utf-8")
+            (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            # Git cannot use this admin directory without commondir, so it must not be mounted or admitted.
+            self.assertIsNone(review.git_common_dir(base))
+            self.assertTrue(review.linked_metadata_is_broken(base))
+
+    def test_metadata_that_does_not_link_back_is_never_mounted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            # No backlink at all.
+            self.assertIsNone(review.git_common_dir(base))
+            # A backlink that names some other checkout.
+            (gitdir / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
+            (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(base))
+
+    def test_relative_backlink_is_resolved_from_the_admin_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            admin = main_git / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
+            wt = base / "wt"
+            wt.mkdir()
+            dot_git = wt / ".git"
+            dot_git.write_text(f"gitdir: {admin}\n", encoding="utf-8")
+            (admin / "gitdir").write_text(os.path.relpath(dot_git, admin) + "\n", encoding="utf-8")
+            (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            self.assertFalse(review.linked_metadata_is_broken(wt))
+
+    def test_linked_metadata_is_broken_only_for_an_unmountable_pointer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertFalse(review.linked_metadata_is_broken(base))  # no .git at all
+            (base / ".git").mkdir()
+            self.assertFalse(review.linked_metadata_is_broken(base))  # an ordinary checkout
+            broken = base / "broken"
+            broken.mkdir()
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (broken / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            self.assertTrue(review.linked_metadata_is_broken(broken))
+
+    def test_separate_git_directory_is_mounted_and_is_not_broken(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store.git"
+            (store / "objects").mkdir(parents=True)
+            (store / "refs").mkdir()
+            (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (store / "config").write_text("[core]\n", encoding="utf-8")
+            checkout = base / "checkout"
+            checkout.mkdir()
+            (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(checkout), store.resolve())
+            self.assertFalse(review.linked_metadata_is_broken(checkout))
+            # HEAD must be a file: a directory of that name is not a Git directory.
+            (store / "HEAD").unlink()
+            (store / "HEAD").mkdir()
+            self.assertIsNone(review.git_common_dir(checkout))
+            (store / "HEAD").rmdir()
+            (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            # The runner receives exactly this directory, and docker mounts every extra path read-only.
+            self.assertEqual(review._extra_mounts(checkout), [store.resolve()])
+            # Git recognises a Git directory by HEAD, objects and refs alone, so a missing config is accepted too.
+            (store / "config").unlink()
+            self.assertEqual(review.git_common_dir(checkout), store.resolve())
+
+    def test_a_backlink_naming_another_checkout_is_refused_even_if_it_looks_like_a_git_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            store = base / "store.git"
+            (store / "objects").mkdir(parents=True)
+            (store / "refs").mkdir()
+            (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (store / "config").write_text("[core]\n", encoding="utf-8")
+            (store / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
+            checkout = base / "checkout"
+            checkout.mkdir()
+            (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(checkout))
+            self.assertTrue(review.linked_metadata_is_broken(checkout))
+
+    def test_linked_worktree_whose_common_directory_is_not_a_repository_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            admin = main_git / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            wt = base / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+            (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            # The common directory has no HEAD and no objects yet.
+            self.assertIsNone(review.git_common_dir(wt))
+            self.assertTrue(review.linked_metadata_is_broken(wt))
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+
+    def test_a_backlink_that_is_not_utf8_is_a_broken_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            (gitdir / "gitdir").write_bytes(b"\xff\xfe not utf-8")
+            self.assertIsNone(review.git_common_dir(base))
+            self.assertTrue(review.linked_metadata_is_broken(base))
+
+    def test_git_metadata_presence_checks_the_ordinary_structure_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            linked = base / "linked"
+            linked.mkdir()
+            (linked / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8")
+            self.assertFalse(review._git_metadata_present(linked))  # a .git file never counts as an ordinary structure
+            ordinary = base / "ordinary"
+            (ordinary / ".git" / "objects").mkdir(parents=True)
+            (ordinary / ".git" / "refs").mkdir()
+            (ordinary / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertTrue(review._git_metadata_present(ordinary))
+            empty = base / "empty"
+            (empty / ".git").mkdir(parents=True)
+            self.assertFalse(review._git_metadata_present(empty))
+
+    def test_a_backlink_with_an_embedded_nul_is_a_broken_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            gitdir = base / "gd"
+            gitdir.mkdir()
+            (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+            (gitdir / "gitdir").write_text("bad\x00path\n", encoding="utf-8")
+            (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(base))
+            self.assertTrue(review.linked_metadata_is_broken(base))
+
+    def test_a_linked_admin_directory_without_its_head_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            main_git = base / "main" / ".git"
+            admin = main_git / "worktrees" / "wt"
+            admin.mkdir(parents=True)
+            (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (main_git / "objects").mkdir()
+            (admin / "commondir").write_text("../..\n", encoding="utf-8")
+            wt = base / "wt"
+            wt.mkdir()
+            (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+            (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
+            (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            (admin / "HEAD").unlink()  # admin HEAD absent: Git could not use this worktree
+            self.assertIsNone(review.git_common_dir(wt))
+            self.assertFalse(review.admit_metadata(wt).usable)
+
+    def test_not_a_linked_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            self.assertIsNone(review.git_common_dir(base))  # no .git at all
+            (base / ".git").write_text("something else\n", encoding="utf-8")
+            self.assertIsNone(review.git_common_dir(base))
+            (base / ".git").write_text("gitdir: /x\n", encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=OSError):
+                self.assertIsNone(review.git_common_dir(base))
+
+    def test_file_count_for_uncommitted_and_for_a_base(self) -> None:
+        with mock.patch.object(review, "_git", return_value=" M a\n?? b\n"):
+            self.assertEqual(review.changed_file_count(Path("."), ["--uncommitted"]), 2)
+            self.assertEqual(review.changed_file_count(Path("."), ["--base", "main"]), 2)
+            self.assertEqual(review.changed_file_count(Path("."), ["--base=main"]), 2)
+        with mock.patch.object(review, "_git", return_value=None):
+            self.assertIsNone(review.changed_file_count(Path("."), ["--base", "x"]))
+            self.assertIsNone(review.changed_file_count(Path("."), ["--uncommitted"]))
+        self.assertIsNone(review.changed_file_count(Path("."), ["--dir", "src"]))
+
+    def test_git_helper_returns_none_on_failure_or_missing_git(self) -> None:
+        with mock.patch.object(review.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(review._git(Path("."), "status"))
+        failed = subprocess.CalledProcessError(1, "git")
+        with mock.patch.object(review.subprocess, "run", side_effect=failed):
+            self.assertIsNone(review._git(Path("."), "status"))
+
+    def test_current_branch_defaults_to_head_when_detached(self) -> None:
+        with mock.patch.object(review, "_git", return_value=None):
+            self.assertEqual(review.current_branch(Path(".")), "UNKNOWN")
+        with mock.patch.object(review, "_git", return_value="main"):
+            self.assertEqual(review.current_branch(Path(".")), "main")
+
+
+class WaitForSlotTests(unittest.TestCase):
+    def test_queue_heartbeat_preserves_wait_time_and_cancel_marker(self) -> None:
+        ws = Workspace(self, limit=1)
+        old = 1_700_000_000
+        now = old + state.RUNNING_STALE_SECONDS + 60
+        seen = []
+
+        def poll(_seconds: float) -> None:
+            record = ws.state.running_info("rid-heartbeat")
+            seen.append(record)
+            if len(seen) == 2:
+                self.assertEqual(ws.state.list_running(now=now), [{**record, "started_epoch": old}])
+                ws.state.request_cancel("rid-heartbeat")
+
+        with (
+            mock.patch.object(ws.state, "window_stamps", return_value=[old]),
+            mock.patch.object(review, "utc_iso", side_effect=[utc_iso(old), utc_iso(old), utc_iso(now), utc_iso(now)]),
+            mock.patch.object(review.time, "sleep", side_effect=poll),
+            self.assertRaises(review.WaitCancelledError),
+        ):
+            review._wait_for_slot(ws.state, "team-a", 1, "rid-heartbeat", "projects/app", "main")
+        self.assertEqual([row["started_at_utc"] for row in seen], [utc_iso(old)] * 2)
+        self.assertIsNone(ws.state.running_info("rid-heartbeat"))
+        self.assertFalse(ws.state.cancel_requested("rid-heartbeat"))
+
+    def test_interrupt_while_waiting_clears_the_queued_entry(self) -> None:
+        ws = Workspace(self, limit=1)
+        ws.stamp("team-a", 1)
+        with mock.patch.object(review.time, "sleep", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                review._wait_for_slot(ws.state, "team-a", 1, "rid-q", "projects/app", "main")
+        self.assertIsNone(ws.state.running_info("rid-q"))
+
+    def test_other_errors_while_waiting_also_clear_the_entry(self) -> None:
+        ws = Workspace(self, limit=1)
+        ws.stamp("team-a", 1)
+        with mock.patch.object(review.time, "sleep", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                review._wait_for_slot(ws.state, "team-a", 1, "rid-r", "projects/app", "main")
+        self.assertIsNone(ws.state.running_info("rid-r"))
+
+    def test_error_before_announcing_leaves_nothing_behind(self) -> None:
+        ws = Workspace(self, limit=1)
+        with mock.patch.object(ws.state, "window_stamps", side_effect=RuntimeError("io")):
+            with self.assertRaises(RuntimeError):
+                review._wait_for_slot(ws.state, "team-a", 1, "rid-s", "projects/app", "main")
+
+
+class RunReviewBranchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.source = self.ws.base / "image"
+        self.source.mkdir()
+        (self.source / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    def call(self, **overrides) -> int:
+        kwargs = dict(
+            repo_arg=str(self.ws.root / "projects/app"),
+            profile_override=None,
+            wait=False,
+            dry_run=False,
+            max_files=150,
+            review_args=[],
+            docker_context=None,
+            source_dir=self.source,
+        )
+        kwargs.update(overrides)
+        return review.run_review(self.ws.config(), self.ws.state, **kwargs)
+
+    def test_preflight_refuses_a_repository_with_no_commits(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(review, "_git", return_value=None):
+            with self.assertRaisesRegex(ConfigError, "preflight"):
+                self.call(preflight=True)
+
+    def test_wait_then_keyboard_interrupt_returns_interrupted(self) -> None:
+        self.ws.stamp("team-a", 2)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "_wait_for_slot", side_effect=KeyboardInterrupt),
+        ):
+            self.assertEqual(self.call(wait=True), review.EXIT_INTERRUPTED)
+
+    def test_wait_refreshes_the_branch_before_the_container_starts(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0),
+            mock.patch.object(review, "_wait_for_slot"),
+            mock.patch.object(review, "current_branch", side_effect=["main", "feature"]),
+        ):
+            self.call(wait=True)
+        self.assertEqual(self.ws.state.read_runs()[-1]["branch"], "feature")
+
+    def test_base_is_checked_in_the_selected_worktree_before_and_after_waiting(self) -> None:
+        nested = (self.ws.root / "projects/app/nested").resolve()
+        nested.mkdir()
+        base_checks = []
+
+        def git(path: Path, *args: str) -> str | None:
+            if args[:2] == ("cat-file", "-e"):
+                base_checks.append(path)
+                return "" if path == nested else None
+            return "main"
+
+        with (
+            mock.patch.object(review, "_git", side_effect=git),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0),
+            mock.patch.object(review, "_wait_for_slot"),
+        ):
+            for args in (["--dir", "nested"], ["--dir=/repo/nested"]):
+                self.assertEqual(self.call(wait=True, review_args=[*args, "--base-commit", "1234567"]), 0)
+        self.assertEqual(base_checks, [nested] * 4)
+
+    def test_directory_outside_the_mount_or_missing_is_refused(self) -> None:
+        with mock.patch.object(docker, "build_image") as build_image:
+            for directory in ("/outside", "../outside", "missing"):
+                with self.subTest(directory=directory), self.assertRaisesRegex(ConfigError, "mounted repository"):
+                    self.call(review_args=["--dir", directory, "--base", "main"])
+        build_image.assert_not_called()
+
+    def test_a_base_deleted_while_waiting_is_refused_before_any_container(self) -> None:
+        def wait_and_lose_the_base(state, profile, limit, request_id, rel, branch, cancellation):
+            state.mark_running(request_id, {"profile": profile, "status": "waiting", "pid": 1})
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "_wait_for_slot", side_effect=wait_and_lose_the_base),
+            mock.patch.object(review, "base_problem", side_effect=[None, "base branch 'release' is gone."]),
+        ):
+            with self.assertRaisesRegex(ConfigError, "is gone"):
+                self.call(wait=True, review_args=["--base", "release"])
+        run.assert_not_called()
+        self.assertEqual(self.ws.state.list_running(), [])
+        self.assertEqual(self.ws.state.read_runs(), [])
+
+    def test_a_queued_review_cancelled_from_outside_is_dropped_without_a_container(self) -> None:
+        rid = "20261201T120000Z-7-7"
+        self.ws.stamp("team-a", 2)
+        self.ws.state.request_cancel(rid)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "make_request_id", return_value=rid),
+            mock.patch("sys.stderr"),
+        ):
+            rc = self.call(wait=True)
+        self.assertEqual(rc, review.EXIT_INTERRUPTED)
+        run.assert_not_called()
+        self.assertEqual(self.ws.state.list_running(), [])
+        self.assertFalse(self.ws.state.cancel_requested(rid))
+
+    def test_a_cancel_that_arrives_as_a_slot_opens_is_honoured_before_the_container(self) -> None:
+        rid = "20261201T120000Z-8-8"
+        self.ws.state.request_cancel(rid)  # the slot is free, so the wait loop never runs
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "make_request_id", return_value=rid),
+            mock.patch("sys.stderr"),
+        ):
+            rc = self.call(wait=True)
+        self.assertEqual(rc, review.EXIT_INTERRUPTED)
+        run.assert_not_called()
+        self.assertFalse(self.ws.state.cancel_requested(rid))
+
+    def test_a_stop_accepted_during_the_git_checks_is_honoured_before_the_container(self) -> None:
+        rid = "20261201T120000Z-9-9"
+        checks: list[object] = []
+
+        def base_check_then_stop(repo, args):
+            checks.append(repo)
+            if len(checks) == 2:  # the check after the wait runs while the entry still says waiting
+                self.ws.state.request_cancel(rid)
+            return None
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "make_request_id", return_value=rid),
+            mock.patch.object(review, "base_problem", side_effect=base_check_then_stop),
+            mock.patch("sys.stderr"),
+        ):
+            rc = self.call(wait=True)
+        self.assertEqual(rc, review.EXIT_INTERRUPTED)
+        run.assert_not_called()
+        self.assertEqual(self.ws.state.list_running(), [])
+        self.assertFalse(self.ws.state.cancel_requested(rid))
+
+    def test_a_capture_failure_that_docker_cannot_stop_is_reported(self) -> None:
+        def failing_run(cmd, log_path=None, on_abort=None):
+            on_abort()
+            raise OSError("pipe broke")
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=failing_run),
+            mock.patch.object(docker, "stop_container", return_value=False),
+            mock.patch("sys.stderr") as err,
+        ):
+            rc = self.call()
+        self.assertEqual(rc, 1)
+        text = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
+        self.assertIn("has not confirmed", text)
+
+    def test_interrupt_during_the_container_stops_it_and_records_interrupted(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=KeyboardInterrupt),
+            mock.patch.object(docker, "stop_container") as stop,
+        ):
+            rc = self.call()
+        self.assertEqual(rc, review.EXIT_INTERRUPTED)
+        stop.assert_called_once()
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "interrupted")
+
+    def test_interrupt_whose_stop_docker_does_not_confirm_says_how_to_stop_it(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=KeyboardInterrupt),
+            mock.patch.object(docker, "stop_container", return_value=False),
+            mock.patch("sys.stderr") as err,
+        ):
+            rc = self.call()
+        self.assertEqual(rc, review.EXIT_INTERRUPTED)
+        text = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
+        self.assertIn("has not confirmed", text)
+        self.assertRegex(text, r"stop\W+fluffle-")
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "interrupted")
+
+    def test_dashboard_request_id_correlates_the_container_and_history(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run_container,
+        ):
+            self.assertEqual(self.call(request_id="launch-1"), 0)
+        self.assertIn("REQUEST_ID=launch-1", run_container.call_args.args[0])
+        self.assertEqual(self.ws.state.read_runs()[-1]["request_id"], "launch-1")
+
+    def test_invalid_dashboard_request_id_is_rejected_before_launch(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image") as build_image,
+            self.assertRaisesRegex(ConfigError, "Invalid dashboard request ID"),
+        ):
+            self.call(request_id="../bad")
+        build_image.assert_not_called()
+
+    def test_history_prefers_the_checkout_observed_in_the_container(self) -> None:
+        def run(_cmd, *, log_path, on_abort) -> int:
+            log_path.write_text("Admitted: 1/5 reviews this hour.\nReview checkout: feature\n", encoding="utf-8")
+            return 0
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=run),
+            mock.patch.object(review, "current_branch", return_value="main"),
+        ):
+            self.assertEqual(self.call(), 0)
+        self.assertEqual(self.ws.state.read_runs()[-1]["branch"], "feature")
+
+    def test_old_runner_output_keeps_the_host_checkout_label(self) -> None:
+        log = self.ws.base / "old-runner.log"
+        log.write_text("Admitted: 1/5 reviews this hour.\n", encoding="utf-8")
+        self.assertEqual(review._runner_metadata(log), {})
+
+    def test_failure_is_recorded_as_failure(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=3):
+            self.assertEqual(self.call(), 3)
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "failure")
+
+    def test_a_live_log_failure_is_recorded_as_a_failure(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=OSError("unwritable")),
+            mock.patch("sys.stderr"),
+        ):
+            self.assertEqual(self.call(), 1)
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "failure")
+
+    def test_success_with_a_report_records_the_report_path(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            with mock.patch.object(review, "make_request_id", return_value="20261201T120000Z-9-9"):
+                self.ws.state.review_dir("team-a").mkdir(parents=True, exist_ok=True)
+                (self.ws.state.review_dir("team-a") / "20261201T120000Z-9-9.txt").write_text("ok\n", encoding="utf-8")
+                self.assertEqual(self.call(), 0)
+        row = self.ws.state.read_runs()[-1]
+        self.assertEqual(row["result"], "success")
+        self.assertTrue(row["output_path"].endswith("20261201T120000Z-9-9.txt"))
+
+    def test_agent_completion_updates_history_and_preserves_the_provider_exit(self) -> None:
+        cases = [
+            ('{"type":"complete","status":"review_completed"}', 0, "success", 0),
+            ('{"type":"complete","status":"review_completed","outcome":"failed"}', 0, "incomplete", 1),
+            ('{"type":"complete","status":"review_completed","unreviewedFileCount":1}', 1, "incomplete", 1),
+            ('{"type":"complete","status":"review_completed","gate":{"status":"incomplete"}}', 1, "incomplete", 1),
+            ('{"type":"complete","status":"review_completed","gate":{"status":"blocked"}}', 2, "blocked", 2),
+            ('{"type":"complete","status":"review_completed","gate":{"status":"blocked"}}', 0, "blocked", 1),
+            ('{"type":"complete","status":"review_completed"}', 1, "failure", 1),
+            ('{"type":"complete","status":"review_skipped"}', 0, "skipped", 0),
+            ('{"type":"complete","status":"review_completed","reused":true}', 0, "reused", 0),
+            ('{"type":"finding"}', 0, "incomplete", 1),
+        ]
+        for event, exit_code, result, expected_exit in cases:
+
+            def run_container(_command, *, log_path, on_abort, event=event, exit_code=exit_code):
+                log_path.write_text("wrapper output\n{broken json}\n" + event + "\n", encoding="utf-8")
+                return exit_code
+
+            with (
+                self.subTest(event=event),
+                mock.patch.object(docker, "build_image"),
+                mock.patch.object(docker, "run_container", side_effect=run_container),
+            ):
+                self.assertEqual(self.call(review_args=["--agent"]), expected_exit)
+                row = self.ws.state.read_runs()[-1]
+                self.assertEqual(row["result"], result)
+                self.assertEqual(row["exit_code"], str(exit_code))
+
+    def test_batch_poll_can_finish_without_cancelling(self) -> None:
+        cancellation = mock.Mock()
+        cancellation.wait.return_value = False
+        review._poll_for_slot(cancellation)
+        cancellation.wait.assert_called_once_with(review.WAIT_POLL_SECONDS)
+
+    def test_batch_reports_unconfirmed_active_stop(self) -> None:
+        cancellation = mock.Mock()
+        cancellation.is_set.side_effect = [False, True]
+
+        def cancelled(_command, *, log_path, on_abort, cancellation):
+            on_abort()
+            return 143
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=cancelled),
+            mock.patch.object(docker, "stop_container", return_value=False),
+            mock.patch("sys.stderr"),
+        ):
+            self.assertEqual(self.call(cancellation=cancellation), 130)
+
+    def test_agent_run_records_runner_scope_timing_and_coverage(self) -> None:
+        head = "a" * 40
+        base = "b" * 40
+
+        def run_container(_command, *, log_path, on_abort):
+            log_path.write_text(
+                f"Review CLI version: 0.9.7\nReview head: {head}\nReview checkout: topic\n"
+                '{"type":"review_context","reviewType":"committed","baseBranch":"main"}\n'
+                '{"type":"complete","status":"review_completed","outcome":"completed","reused":false,'
+                '"reviewedFiles":["one","two"],"unreviewedFileCount":0,"gate":{"status":"passed"},'
+                '"persistence":{"status":"saved"}}\n',
+                encoding="utf-8",
+            )
+            return 0
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=run_container),
+            mock.patch.object(review, "_git", return_value=base),
+        ):
+            self.assertEqual(
+                self.call(
+                    request_id="evidence-1",
+                    review_args=["--base-commit", base, "-t", "committed", "--agent", "--api-key", "synthetic"],
+                ),
+                0,
+            )
+        evidence = self.ws.state.read_evidence("evidence-1")
+        self.assertEqual(evidence["provider"], "coderabbit")
+        self.assertEqual(evidence["cli_version"], "0.9.7")
+        self.assertEqual(evidence["head_commit"], head)
+        self.assertEqual(evidence["requested_base_commit"], base)
+        self.assertEqual(evidence["requested_scope"], {"base_commit": base, "type": "committed"})
+        self.assertEqual(evidence["mode"], "agent")
+        self.assertEqual(evidence["review_type"], "committed")
+        self.assertEqual(evidence["reported_base_branch"], "main")
+        self.assertEqual((evidence["reviewed_files"], evidence["unreviewed_files"]), (2, 0))
+        self.assertEqual((evidence["gate_status"], evidence["persistence_status"]), ("passed", "saved"))
+        self.assertFalse(evidence["reused"])
+        self.assertGreaterEqual(evidence["duration_seconds"], 0)
+
+    def test_requested_scope_records_only_review_options(self) -> None:
+        repo = self.ws.root / "projects/app"
+        base = "a" * 40
+        with mock.patch.object(review, "_git", side_effect=[None, base]) as git:
+            scope, resolved = review._review_scope(
+                repo, ["--base=main", "--dir", ".", "--uncommitted", "--include-untracked", "--api-key=synthetic"]
+            )
+        self.assertEqual(scope, {"base": "main", "dir": ".", "uncommitted": True, "include_untracked": True})
+        self.assertEqual(resolved, base)
+        self.assertIn("origin/main^{commit}", git.call_args.args)
+        with mock.patch.object(review, "_git", return_value=base) as git:
+            self.assertEqual(review._review_scope(repo, ["--base", "main"])[1], base)
+            git.assert_called_once()
+
+    def test_requested_base_commit_uses_the_selected_nested_directory(self) -> None:
+        repo = (self.ws.root / "projects/app").resolve()
+        nested = repo / "nested"
+        nested.mkdir()
+        outer_commit = "a" * 40
+        nested_commit = "b" * 40
+
+        def resolve(path: Path, *args: str) -> str | None:
+            if args == ("rev-parse", "--verify", "--quiet", "main^{commit}"):
+                return nested_commit if path == nested else outer_commit
+            return None
+
+        with mock.patch.object(review, "_git", side_effect=resolve):
+            self.assertIsNone(review.base_problem(repo, ["--dir", "nested", "--base", "main"]))
+            scope, resolved = review._review_scope(repo, ["--dir", "nested", "--base", "main"])
+
+        self.assertEqual(scope, {"dir": "nested", "base": "main"})
+        self.assertEqual(resolved, nested_commit)
+        self.assertNotEqual(resolved, outer_commit)
+
+    def test_requested_scope_keeps_directory_if_it_is_unavailable(self) -> None:
+        repo = self.ws.root / "projects/app"
+        self.assertEqual(review._review_scope(repo, ["--dir", "missing"]), ({"dir": "missing"}, None))
+
+    def test_confirmed_dashboard_stop_records_interruption_and_raw_exit(self) -> None:
+        def stopped(_cmd, **_kwargs):
+            self.ws.state.request_cancel("stop-1")
+            return 143
+
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", side_effect=stopped):
+            self.assertEqual(self.call(request_id="stop-1"), review.EXIT_INTERRUPTED)
+        row = self.ws.state.read_runs()[-1]
+        self.assertEqual((row["result"], row["exit_code"]), ("interrupted", "143"))
+        self.assertFalse(self.ws.state.cancel_requested("stop-1"))
+
+    def test_docker_launch_error_clears_live_state(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=docker.DockerError("offline")),
+            self.assertRaisesRegex(docker.DockerError, "offline"),
+        ):
+            self.call(request_id="failed-launch")
+        self.assertIsNone(self.ws.state.running_info("failed-launch"))
+
+    def test_saved_agent_report_can_succeed_with_a_persistence_warning(self) -> None:
+        rid = "agent-report"
+        report = self.ws.state.review_dir("team-a") / f"{rid}.txt"
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0),
+            mock.patch.object(review, "make_request_id", return_value=rid),
+            mock.patch("sys.stderr") as error,
+        ):
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(
+                '{"type":"complete","status":"review_completed","persistence":{"status":"failed"}}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(self.call(review_args=["--agent"]), 0)
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "success")
+        self.assertTrue(
+            any("could not save its local review state" in str(call) for call in error.write.call_args_list)
+        )
+
+    def test_agent_auxiliary_commands_keep_the_original_exit_behavior(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            for subcommand in ("findings", "--usage", "--show-prompts"):
+                with self.subTest(subcommand=subcommand):
+                    self.assertEqual(self.call(review_args=[subcommand, "--agent"]), 0)
+                    self.assertEqual(self.ws.state.read_runs()[-1]["result"], "success")
+
+    def test_missing_agent_output_is_incomplete(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(review_args=["--agent"]), 1)
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "incomplete")
+
+    def test_scope_warning_is_printed_for_a_large_scope(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0),
+            mock.patch.object(review, "changed_file_count", return_value=500),
+            mock.patch.object(review, "base_problem", return_value=None),
+            mock.patch("sys.stderr") as err,
+        ):
+            self.call(review_args=["--base", "main"], max_files=150)
+        self.assertTrue(any("500" in str(c.args[0]) for c in err.write.call_args_list if c.args))
+
+    def test_profile_override_for_an_unmapped_repository(self) -> None:
+        unmapped = self.ws.add_repo("projects/loose")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            rc = self.call(repo_arg=str(unmapped), profile_override="team-b")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.ws.state.read_runs()[-1]["profile"], "team-b")
+
+    def test_profile_override_on_a_mapped_repository_runs_on_the_override_and_keeps_the_mapping(self) -> None:
+        # projects/app is mapped to team-a. The override applies to this run only.
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            rc = self.call(profile_override="team-b")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.ws.state.read_runs()[-1]["profile"], "team-b")
+        self.assertEqual(self.ws.config().repos["projects/app"].profile, "team-a")
+        self.assertEqual(self.ws.state.window_stamps("team-a"), [])
+
+    def test_override_onto_a_full_profile_still_uses_the_selected_account(self) -> None:
+        self.ws.state.ensure_profile("team-b")
+        self.ws.stamp("team-b", 2)
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run_container,
+        ):
+            rc = self.call(profile_override="team-b")
+        self.assertEqual(rc, 0)
+        self.assertIn("FLUFFLE_ADVISORY_LIMIT=1", run_container.call_args.args[0])
+        self.assertEqual(self.ws.state.read_runs()[-1]["profile"], "team-b")
+
+    def test_a_container_quota_refusal_in_wait_mode_waits_again_and_records_one_run(self) -> None:
+        # The host saw a free slot, but another review took it before the container's own check.
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "_wait_for_slot") as wait_for_slot,
+            mock.patch.object(docker, "run_container", side_effect=[review.EXIT_QUOTA, 0]) as run_container,
+            mock.patch.object(review.time, "sleep"),
+            mock.patch("sys.stderr") as err,
+        ):
+            rc = self.call(wait=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(wait_for_slot.call_count, 2)
+        self.assertEqual(run_container.call_count, 2)
+        text = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
+        self.assertIn("Waiting again", text)
+        runs = self.ws.state.read_runs()
+        self.assertEqual([row["result"] for row in runs], ["success"])
+
+    def test_the_live_entry_stays_queued_during_the_pause_after_a_container_refusal(self) -> None:
+        # During the pause the review must stay visible (Stop and the log keep working), as "waiting".
+        seen_during_pause: list[list[str]] = []
+
+        def pause(_seconds: float) -> None:
+            seen_during_pause.append([info.get("status") for info in self.ws.state.list_running()])
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "_wait_for_slot"),
+            mock.patch.object(docker, "run_container", side_effect=[review.EXIT_QUOTA, 0]),
+            mock.patch.object(review, "time", wraps=review.time) as review_time,
+        ):
+            review_time.sleep.side_effect = pause
+            rc = self.call(wait=True)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_during_pause, [["waiting"]])
+        self.assertEqual(self.ws.state.list_running(), [])
+
+    def test_interrupt_during_quota_retry_clears_the_waiting_entry(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "_wait_for_slot"),
+            mock.patch.object(docker, "run_container", return_value=review.EXIT_QUOTA) as run_container,
+            # subprocess also uses time.sleep when waiting for a child on some platforms.
+            mock.patch.object(review, "time", wraps=review.time, sleep=mock.Mock(side_effect=KeyboardInterrupt)),
+        ):
+            self.assertEqual(self.call(wait=True), review.EXIT_INTERRUPTED)
+        run_container.assert_called_once()
+        self.assertEqual(list(self.ws.state.running_dir().glob("*.json")), [])
+        self.assertEqual(self.ws.state.read_runs(), [])
+
+    def test_the_container_is_never_told_to_wait_itself(self) -> None:
+        # The host does all the waiting, so the container's own check must answer at once.
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(review, "_wait_for_slot"),
+            mock.patch.object(docker, "run_container", return_value=0) as run_container,
+        ):
+            self.call(wait=True)
+        cmd = run_container.call_args.args[0]
+        self.assertIn("WAIT_FOR_SLOT=0", cmd)
+        self.assertNotIn("WAIT_FOR_SLOT=1", cmd)
+
+    def test_select_repo_rejects_a_path_outside_the_root_and_a_non_git_folder(self) -> None:
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(outside, ignore_errors=True))
+        (outside / ".git").mkdir()
+        with self.assertRaisesRegex(ConfigError, "inside the configured root"):
+            review.select_repo(self.ws.config(), str(outside), None)
+        plain = self.ws.root / "plain"
+        plain.mkdir()
+        with self.assertRaisesRegex(ConfigError, "not a Git repository"):
+            review.select_repo(self.ws.config(), str(plain), None)
+        with self.assertRaisesRegex(ConfigError, "does not exist"):
+            review.select_repo(self.ws.config(), str(self.ws.root / "nope"), None)
+
+
+class OnboardEdgeTests(unittest.TestCase):
+    def test_gh_missing_timeout_and_not_signed_in(self) -> None:
+        with mock.patch.object(onboard.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(onboard.GhError, "not installed"):
+                onboard._gh(["api"])
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(onboard.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 1)),
+        ):
+            with self.assertRaisesRegex(onboard.GhError, "did not answer"):
+                onboard._gh(["api"])
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(onboard.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "x")),
+        ):
+            with self.assertRaisesRegex(onboard.GhError, "not signed in"):
+                onboard._gh(["api"])
+
+    def test_gh_status_is_read_even_when_it_exits_non_zero(self) -> None:
+        proc = subprocess.CompletedProcess([], 1, "", "Logged in to github.com account a (keyring)\n")
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(onboard.subprocess, "run", return_value=proc),
+        ):
+            self.assertIn("account a", onboard._gh(["auth", "status"], merge_stderr=True))
+
+    def test_identity_needs_an_account_name(self) -> None:
+        with mock.patch.object(onboard, "_gh", return_value="  \n"):
+            with self.assertRaisesRegex(onboard.GhError, "no account name"):
+                onboard.gh_identity()
+
+    def test_origin_slug_handles_missing_git_timeouts_and_no_remote(self) -> None:
+        repo = Path(".")
+        with mock.patch.object(onboard.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(onboard.origin_slug(repo))
+        with mock.patch.object(onboard.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 1)):
+            self.assertIsNone(onboard.origin_slug(repo))
+        with mock.patch.object(onboard.subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", "")):
+            self.assertIsNone(onboard.origin_slug(repo))
+
+    def test_ssh_host_resolution_paths(self) -> None:
+        self.assertEqual(onboard.resolve_ssh_host("github.com"), "github.com")
+        with mock.patch.object(onboard.shutil, "which", return_value=None):
+            self.assertEqual(onboard.resolve_ssh_host("alias"), "alias")
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/ssh"),
+            mock.patch.object(onboard.subprocess, "run", side_effect=OSError),
+        ):
+            self.assertEqual(onboard.resolve_ssh_host("alias"), "alias")
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/ssh"),
+            mock.patch.object(onboard.subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 1)),
+        ):
+            self.assertEqual(onboard.resolve_ssh_host("alias"), "alias")
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/ssh"),
+            mock.patch.object(
+                onboard.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "user x\nhostname github.com\n", ""),
+            ),
+        ):
+            self.assertEqual(onboard.resolve_ssh_host("alias"), "github.com")
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/ssh"),
+            mock.patch.object(
+                onboard.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "user x\n", "")
+            ),
+        ):
+            self.assertEqual(onboard.resolve_ssh_host("alias"), "alias")
+
+    def test_parse_remote_refuses_non_matching_text(self) -> None:
+        self.assertIsNone(onboard.parse_github_remote("not a url at all", resolve_host=lambda h: h))
+
+    def test_cached_identity_refreshes_after_its_lifetime(self) -> None:
+        onboard._IDENTITY_CACHE.update({"at": 0.0, "value": None})
+        first = onboard.GhIdentity(login="a")
+        with mock.patch.object(onboard, "gh_identity", return_value=first) as gh:
+            self.assertIs(onboard.cached_identity(), first)
+            self.assertIs(onboard.cached_identity(), first)
+        self.assertEqual(gh.call_count, 1)
+        second = onboard.GhIdentity(login="b")
+        onboard._IDENTITY_CACHE["at"] = time.time() - onboard.IDENTITY_TTL_SECONDS - 1
+        with mock.patch.object(onboard, "gh_identity", return_value=second):
+            self.assertIs(onboard.cached_identity(), second)
+
+    def test_resolve_repo_failure_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root / "app" / ".git").mkdir(parents=True)
+            (root / "plain").mkdir()
+            self.assertEqual(onboard.resolve_repo(root, "app"), root / "app")
+            self.assertEqual(onboard.resolve_repo(root, str(root / "app")), root / "app")
+            with self.assertRaisesRegex(ConfigError, "not a folder"):
+                onboard.resolve_repo(root, "missing")
+            with self.assertRaisesRegex(ConfigError, "not a Git repository"):
+                onboard.resolve_repo(root, "plain")
+            other = Path(tempfile.mkdtemp()).resolve()
+            self.addCleanup(lambda: __import__("shutil").rmtree(other, ignore_errors=True))
+            (other / ".git").mkdir()
+            with self.assertRaisesRegex(ConfigError, "outside the root"):
+                onboard.resolve_repo(root, str(other))
+            (root / "cwdrepo" / ".git").mkdir(parents=True)
+            self.assertEqual(onboard.resolve_repo(root, "cwdrepo", cwd=root), root / "cwdrepo")
+
+    def test_owner_relation_is_none_for_a_stranger(self) -> None:
+        self.assertIsNone(onboard.owner_relation("nobody", onboard.GhIdentity(login="me")))
+
+    def test_create_config_writes_a_parsable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "code"
+            root.mkdir()
+            conf = Path(tmp) / "nested" / "profiles.conf"
+            onboard.create_config(conf, root)
+            self.assertEqual(parse_config(conf).root, root.resolve())
+
+    def test_add_mapping_restores_the_file_when_the_result_does_not_parse(self) -> None:
+        ws = Workspace(self)
+        before = ws.conf.read_text(encoding="utf-8")
+        real_parse = onboard.parse_config
+
+        def parse_then_break(path, *, text=None):
+            if text and "repo projects/brand-new team-a" in text:
+                raise ConfigError("broken generated config")
+            return real_parse(path, text=text)
+
+        ws.add_repo("projects/brand-new")
+        with mock.patch.object(onboard, "parse_config", side_effect=parse_then_break):
+            with self.assertRaisesRegex(ConfigError, "broken generated config"):
+                onboard.add_mapping(ws.conf, "team-a", 2, "projects/brand-new")
+        self.assertEqual(ws.conf.read_text(encoding="utf-8"), before)
+
+    def test_add_mapping_adds_a_newline_when_the_file_lacks_one(self) -> None:
+        ws = Workspace(self)
+        ws.conf.write_text(ws.conf.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+        ws.add_repo("projects/extra")
+        onboard.add_mapping(ws.conf, "team-a", 2, "projects/extra")
+        self.assertEqual(parse_config(ws.conf).repos["projects/extra"].profile, "team-a")
+
+
+class DockerExtraTests(unittest.TestCase):
+    def test_probe_status_handles_a_run_that_fails_to_start(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(docker, "_run_captured", side_effect=docker.DockerError("no docker")):
+                with self.assertRaises(docker.DockerError):
+                    docker.probe_status(None, "img", Path(tmp))
+
+    def test_check_daemon_when_docker_is_missing(self) -> None:
+        with mock.patch.object(docker.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaises(docker.DockerError):
+                docker.check_daemon(None)
+
+
+if __name__ == "__main__":
+    unittest.main()
