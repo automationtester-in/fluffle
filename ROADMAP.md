@@ -11,7 +11,8 @@ several profiles under a single request ID. What ships today is listed in
   milestone is done, unless the item says it can run in parallel.
 - An item is done only when every acceptance check (**AC**) under it passes, the full gate
   passes (`uv run --locked python scripts/check.py --mode full`), and the docs listed under
-  **Docs** describe the new behavior. Mark it `[x]` in the same pull request.
+  **Docs** describe the new behavior. Mark it `[x]` in the same pull request, except steps 4
+  and 5, which are recorded privately and ticked after the release.
 - Do not record commit IDs, run IDs, or account names here. Keep release evidence (SHA,
   CI run links, live-acceptance notes) in the owner's private release record.
 - A finding that is deferred instead of fixed needs a written owner decision in the same
@@ -125,17 +126,29 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   (exit 77).
   AC: the CI image job exercises both and fails if either behavior changes.
 
-### 3. Candidate checks on one exact commit
+### 3. Publishing setup
 
-Any source change after step 3 starts begins again at 3.1, docs included.
+- [ ] **3.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
+  passes.
+- [ ] **3.2 Repository settings.** GitHub private vulnerability reporting is on; the `pypi`
+  environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
+- [ ] **3.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section, dated for the planned release day, replaces the pre-release
+  sections, with no entry that contradicts current behavior.
 
-- [ ] **3.1 Hosted CI and Security green on the candidate SHA.** Every CI job (gate, test
+### 4. Candidate checks on one exact commit
+
+Steps 1 to 3 must be merged first, so the candidate commit already contains the final docs,
+package metadata, and changelog. Any source change after step 4 starts, docs included, begins
+again at 4.1. Record step 4 and 5 results in the owner's private release record, not in this file,
+so recording them does not change the candidate. Tick them here in one commit after the release.
+
+- [ ] **4.1 Hosted CI and Security green on the candidate SHA.** Every CI job (gate, test
   matrix, package builds, both runner images) and every Security job.
-- [ ] **3.2 Installed-package checks.** `uv build`, `twine check --strict`; install the wheel
+- [ ] **4.2 Installed-package checks.** `uv build`, `twine check --strict`; install the wheel
   and the sdist on macOS, Linux, and Windows; `fluffle --version` and `--help` work; the sdist
   contains `LICENSE` and `fluffle/image/*` and no state or settings; record checksums;
   `scripts/check_pii.py --history` is clean.
-- [ ] **3.3 Live two-profile acceptance (owner-run, real accounts).** Record privately with
+- [ ] **4.3 Live two-profile acceptance (owner-run, real accounts).** Record privately with
   SHA, CodeRabbit CLI version, date, and outcome per step:
   1. `fluffle setup` passes on a clean user account.
   2. `fluffle status --show-account` shows two different CodeRabbit identities.
@@ -149,15 +162,6 @@ Any source change after step 3 starts begins again at 3.1, docs included.
   8. Killing the worker mid-review leaves Retry blocked until cleanup is confirmed.
   The second profile may review on CodeRabbit's free allowance; its findings confirm
   Fluffle's mechanics only.
-
-### 4. Publishing setup
-
-- [ ] **4.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
-  passes.
-- [ ] **4.2 Repository settings.** GitHub private vulnerability reporting is on; the `pypi`
-  environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
-- [ ] **4.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section replaces the pre-release
-  sections, with no entry that contradicts current behavior.
 
 ### 5. Release
 
@@ -193,8 +197,11 @@ In order.
    with safe defaults. AC: the flags appear in the review command; docs explain sizing for
    Colima.
 9. **API key off the command line.** Accept the key from a file, stdin, or environment and
-   pass it to Docker by name, so it is not in `docker` argv or `docker inspect`.
-   AC: a canary-key test finds the key nowhere in captured argv or the state folder.
+   deliver it to the container as a private file on a tmpfs or read-only mount that the
+   entrypoint reads, not as a container environment variable (Docker keeps those in
+   `docker inspect`).
+   AC: a canary-key test finds the key nowhere in captured argv, `docker inspect` output, or the
+   state folder.
 10. **Git config from the reviewed checkout.** Decide and document the trust model: repo-local
     Git settings (for example `core.fsmonitor`) can run commands when Git runs on that
     checkout. Harden Fluffle's own host Git calls and the runner's Git environment.

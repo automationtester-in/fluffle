@@ -119,7 +119,7 @@ report files alongside it in the state directory.
 
 ## Acceptance checks
 
-These are verified by tests; the live run is roadmap step 3.3.
+These are verified by tests; the live run is roadmap step 4.3.
 
 
 - A CLI start appears in the dashboard under the same request ID, and the CLI

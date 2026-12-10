@@ -47,8 +47,9 @@ Result: one run ID, a live log while it runs, the report, and evidence in
 ### 5. A busy profile
 
 - **Default:** at the hourly target Fluffle warns and still submits. If CodeRabbit refuses
-  under its plan limit, the run is recorded as `rate_limited` with the reset time, and the
-  local slot is refunded.
+  under its plan limit with a structured refusal (add `--agent` to ask for one), the run is
+  recorded as `rate_limited` with the reset time, and the local slot is refunded. A plain-text
+  refusal keeps the local slot and may have no reset time.
 - **`--wait`:** the host waits for a free slot; the dashboard shows the approximate position.
 - **Another account for one run:** `fluffle review ~/code/app --profile other`. The mapping
   does not change, and Fluffle never switches profiles on its own.

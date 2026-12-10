@@ -60,7 +60,7 @@ review to run; without it, the job fails instead of skipping.
 For release-candidate acceptance, confirm that CI and Security pass on the candidate commit,
 including the Windows package installation. Clone the repository into an isolated checkout and
 run `fluffle add` with temporary configuration and state to verify GitHub owner detection. Then
-run the live two-profile checklist in roadmap step 3.3 and record the results privately. Check
+run the live two-profile checklist in roadmap step 4.3 and record the results privately. Check
 applicable account-scoped CodeRabbit commands separately with the intended profile. Record which
 commands succeeded and which need a repository installation or additional access. Dependency
 review runs only on pull requests with the opt-in variable set, so its absence on a tag run is

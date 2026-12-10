@@ -124,7 +124,8 @@ finishes. All `request` commands print JSON.
 Fluffle resolves the base and head when you start the request. By default it reviews
 committed changes. Use `--uncommitted` to review local changes against the saved
 HEAD and add `--include-untracked` to include files that Git does not ignore. In that mode
-`--base` is still required but unused; pass `--base HEAD` (roadmap 2.4). The checkout needs at
+`--base` is still required and must name a commit that exists, because Fluffle resolves and saves
+it, but the review compares against HEAD. Pass `--base HEAD` (roadmap 2.4). The checkout needs at
 least one commit. The saved input lives in
 private Fluffle state. Adding a reviewer or retrying
 uses that input even after you switch branches. Each attempt has a run ID for
