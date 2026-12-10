@@ -130,7 +130,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
 
 - [ ] **3.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
   passes.
-- [ ] **3.2 Repository settings.** GitHub private vulnerability reporting is on; the `pypi`
+- [ ] **3.2 Repository settings.** GitHub private vulnerability reporting is on (done); the `pypi`
   environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
 - [ ] **3.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section, dated for the planned release day, replaces the pre-release
   sections, with no entry that contradicts current behavior.
