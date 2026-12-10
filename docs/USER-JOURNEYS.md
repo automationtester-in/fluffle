@@ -1,69 +1,144 @@
 # Fluffle user journeys
 
-## Fluffle 0.0.1
+Each journey says what you do and what Fluffle shows. **Shipped** journeys work in the current
+code; a few have known issues, linked to the roadmap item that fixes them. **Planned**
+journeys are not built yet. The full command list is in [Features](FEATURES.md).
 
-| Journey | What the user does | What Fluffle shows |
+## Shipped
+
+### 1. Set up the machine
+
+1. Run `fluffle setup --check` to see what is missing, then `fluffle setup`.
+2. Fluffle creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers the install or
+   start command for your system, and builds the runner image.
+3. `fluffle doctor` confirms Python, Docker, settings, and permissions.
+
+On Linux after an apt or dnf install, start the Docker daemon and add yourself to the
+`docker` group yourself ([roadmap 0.1 item 12](../ROADMAP.md#milestone-01-reliability-and-everyday-use)).
+
+### 2. First run in the dashboard
+
+1. `fluffle dash --serve --open`.
+2. In **Provider setup**, choose the repository root, create a CodeRabbit profile, run the
+   displayed sign-in command in a terminal, and select **Check CodeRabbit sign-in**.
+3. Map a local checkout to its default profile.
+
+Result: the dashboard shows the profile, its sign-in state, and the checkout's default reviewer.
+
+### 3. First run in the terminal
+
+1. `fluffle add ~/code/app`. On first run Fluffle creates `profiles.conf` with the
+   checkout's parent folder as `root`.
+2. Fluffle reads the GitHub owner of `origin` through `gh` and proposes a profile named after
+   it. Confirm, then sign in when asked. With `--yes`, it skips the sign-in and prints the
+   command to run.
+3. No GitHub remote, or no matching account: `fluffle add ~/code/app --profile NAME`.
+
+### 4. Review the current checkout
+
+1. `fluffle review ~/code/app --uncommitted --dry-run` to see the container command.
+2. `fluffle review ~/code/app --uncommitted` (or `--base main`, `--dir src`, and other
+   CodeRabbit options).
+3. `fluffle runs --last 5`, then `fluffle logs ID`.
+
+Result: one run ID, a live log while it runs, the report, and evidence in
+`fluffle runs --json` and the dashboard.
+
+### 5. A busy profile
+
+- **Default:** at the hourly target Fluffle warns and still submits. If CodeRabbit refuses
+  under its plan limit, the run is recorded as `rate_limited` with the reset time, and the
+  local slot is refunded.
+- **`--wait`:** the host waits for a free slot; the dashboard shows the approximate position.
+- **Another account for one run:** `fluffle review ~/code/app --profile other`. The mapping
+  does not change, and Fluffle never switches profiles on its own.
+
+### 6. A repository with no matching CodeRabbit account
+
+Map it to an existing profile with `fluffle add REPO --profile NAME`. CodeRabbit may apply its
+free allowance; the result says what CodeRabbit reviewed.
+
+### 7. Send one saved change to several profiles
+
+1. `fluffle request start ~/code/app --base main --profile team-a --profile team-b`, or
+   **New review request** in the dashboard.
+2. Fluffle saves the Git objects (and a checksummed patch with `--uncommitted`), assigns one
+   request ID and one run ID per profile, and runs the attempts. The command waits until
+   all attempts finish and prints JSON.
+3. Read any finished report while others run: the request page in the dashboard, or
+   `fluffle logs RUN_ID`.
+
+For local edits, pass `--base HEAD` with `--uncommitted`; HEAD is always the effective base
+([roadmap 2.4](../ROADMAP.md#2-release-blocking-fixes)).
+
+### 8. Add a reviewer after switching branches
+
+`fluffle request add REQ --profile team-c`, or **Add reviewer to saved change** on the request page. The new
+attempt reviews the saved change, not the current checkout.
+
+### 9. Retry or stop an attempt
+
+- Retry: `fluffle request retry REQ RUN_ID` or **Retry saved attempt**. A new run ID links to the old one.
+  If the worker died, Retry waits until Fluffle confirms the old container is gone.
+- Stop: `fluffle request stop REQ [RUN_ID]` for all attempts or one; `fluffle stop ID` for a
+  single review. The dashboard shows "Stop requested" until Docker confirms
+  ([roadmap 2.5](../ROADMAP.md#2-release-blocking-fixes)).
+
+### 10. Review the latest checkout again
+
+Select **Run again on current checkout** on a history row. It runs a whole-repository review
+on the same profile; the original scope options are not reused yet
+([roadmap 2.7](../ROADMAP.md#2-release-blocking-fixes)).
+
+### 11. Many reviews at once
+
+Write a jobs file (one `<repo> [--profile NAME] [CodeRabbit options]` per line) and run
+`fluffle batch jobs.txt --jobs 4`. Ctrl+C cancels waiting jobs and stops running ones. The
+summary lists each job's exit code.
+
+### 12. Account housekeeping
+
+- `fluffle status --show-account` shows which CodeRabbit account each profile uses.
+- `fluffle login PROFILE --relogin` replaces a saved session.
+- `fluffle usage PROFILE` shows CodeRabbit's allowance.
+- `fluffle upstream PROFILE -- auth org` and other allowlisted CodeRabbit commands.
+
+### 13. Share or keep a snapshot
+
+`fluffle dashboard` writes a self-contained `dashboard.html` in the state folder. It contains
+private repository names and results; keep it private.
+
+## Not yet possible
+
+These have no command today. Each is a roadmap item.
+
+| Want | Today | Roadmap |
 | --- | --- | --- |
-| Set up a repository | Open **Profiles** (Provider setup), add a CodeRabbit profile, sign in with the displayed terminal command, and map a local Git checkout. | The dashboard shows the selected profile, verifies its CodeRabbit sign-in, and saves the default reviewer for the checkout. |
-| Use CodeRabbit for an unmatched repository | Map the checkout to an existing CodeRabbit profile when the GitHub owner has no matching CodeRabbit account. | Reviews use the selected profile and may use CodeRabbit's free allowance for unmatched repositories. Fluffle does not switch profiles automatically. |
-| Review and inspect | Run `fluffle review REPO` or start a review in the live dashboard. Open the log while it runs and the report when it finishes. | One review ID, a live log, the result, and available evidence in dashboard history and `fluffle runs --json`. |
-| Handle quota or choose another account | Use the mapped profile or explicitly pass `--profile NAME`. Add `--wait` to opt into waiting. | An hourly-target warning and the provider’s result, or a waiting state. The profile mapping changes only through configuration. |
-| Stop a review | Select **Stop** or run `fluffle stop ID`. | A cancellation request for a queued review, or Docker's stop result and the retained log for a started run. |
-| Review the latest checkout again | Select **Run again on current checkout** on a history row. | A fresh review on the same repository and profile using the checkout at launch time. |
+| Remap, unmap, change a limit, or move `root` from the CLI | Edit `profiles.conf` or use the dashboard to remap | 0.1 item 6 |
+| Delete old reports, logs, and saved inputs | Delete files by hand | 0.1 item 2 |
+| Readable `request show` / `list` output, detached `request start` | JSON only, blocking | 0.1 item 7 |
+| Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
+| Use the dashboard on a shared machine | Not safe | 2.8 |
 
-[CodeRabbit CLI guide](CODERABBIT.md) · [Dashboard guide](DASHBOARD.md)
-
-## Planned multi-review journeys
+## Planned: more than one provider
 
 ### Set up a provider profile
 
-A developer adds a named profile for the provider and completes its setup.
-CodeRabbit uses its existing login, PR-Agent needs an approved model endpoint,
-and a hosted PR reviewer may require a GitHub App and repository enablement.
-The CLI and dashboard identify which setup steps are required for the selected
-repository. After setup, the developer can reuse the profile. Fluffle keeps its
-credentials outside the checkout and reports.
+You add a named profile for a provider and finish its setup. CodeRabbit uses its existing
+login, PR-Agent needs an approved model endpoint, and a hosted PR reviewer may need a GitHub
+App and repository enablement. Fluffle keeps every credential outside the checkout and reports.
 
-A Git repository mapping identifies the checkout and its default reviewer.
-Each provider profile has its own sign-in and eligibility, even when two
-profiles are used for the same Git account or repository.
+### One request, several providers
 
-### Run several reviews in one go
+You choose a CodeRabbit profile and a PR-Agent profile for one saved change. Each attempt shows
+its provider, the context it received, whether it completed, and its coverage. A full quota on
+one profile never moves its attempt to another account.
 
-A developer selects a repository and Git scope, then chooses two CodeRabbit
-profiles or a mix of supported providers in the CLI or dashboard. Fluffle saves
-the change, assigns one request ID, and shows each run under its own ID as it
-queues, starts, or is refused. A full quota on one profile does not redirect
-that run to another account or block eligible reviewers. The developer can
-inspect an early report while the others run.
+### Import an existing hosted review
 
-Each saved request covers one repository and change. Reviews of different
-repositories can run in parallel under their own request IDs. To review a
-new revision of the same repository, start a new request for that input.
+You import a hosted PR review through an authorized profile. Fluffle links the result and marks
+it unverified when the provider does not say which revision it reviewed.
 
-### Collect and revisit results
+Plan and acceptance criteria: [roadmap milestone 0.2](../ROADMAP.md#milestone-02-a-second-provider).
 
-A developer opens or searches for one request and sees all its attempts by
-provider and profile on a page with a stable URL. They can read each report and inspect its evidence as
-soon as it is available. An incomplete review still shows its findings.
-Reused results are labelled. When hosted reviews are supported, Fluffle
-will also show unverified revisions and evidence of any difference in input.
-
-### Add another reviewer after changing branches
-
-The developer opens a past request and chooses **Add reviewer**. Fluffle checks
-the provider's eligibility against that request and runs it on the saved
-change. If the input has expired or the requested provider needs a different
-input, Fluffle explains the constraint. A developer who wants the current
-checkout reviewed can start a new request.
-
-### Recover from a failed run or collect an existing PR review
-
-The developer retries a failed run on the same frozen change with the same
-reviewer, preserving the earlier attempt. For a hosted review that already
-exists, the developer imports it using an authorized profile. Fluffle links
-the result and verifies its revision when the provider supplies enough
-evidence. A hosted review with unknown revision is marked as unverified.
-
-[Request view and acceptance criteria](DASHBOARD.md#review-requests) ·
-[Roadmap](../ROADMAP.md#next-multi-review-requests)
+[Features](FEATURES.md) · [Dashboard guide](DASHBOARD.md) · [CodeRabbit guide](CODERABBIT.md)

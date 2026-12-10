@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Documentation: the roadmap is now an ordered 0.0.1 checklist with acceptance checks. New
+  `docs/FEATURES.md` lists every shipped command, the current exit codes, and known issues.
+  User journeys describe grouped requests as shipped. README, AGENTS, ARCHITECTURE, DASHBOARD,
+  SECURITY, CONTRIBUTING, and RELEASING were corrected against the code (exit codes, advisory
+  hourly target, dashboard trust boundary, state layout, the `profiles.conf` example's inline
+  comments).
 - Fixes from the full review of main: a linked worktree's Git metadata is
   mounted only when it links back to its checkout; a request is no longer
   refused for an LFS word in a `.gitattributes` comment; a failed state write
@@ -177,7 +183,7 @@
 - Dashboard reads live data on every request.
 - Dashboard: live output of each running review in a full-screen log view (from a file written by the runner, or `docker logs` for reviews started earlier); the same view shows a finished review's report with a copy button.
 - Dashboard: sortable run table; running and queued reviews are listed under "Running now", with queued ones marked "waiting for a slot".
-- Dashboard: start a review from a repository path (inside the configured root), stop a running or queued review, and run a finished review again. Start never waits; it is refused at once when the profile is at its limit.
+- Dashboard: start a review from a repository path (inside the configured root), stop a running or queued review, and run a finished review again. Start never waits. (Superseded: at the local target the review is now submitted with a warning.)
 - A repository that has no profile mapping can be reviewed with `--profile NAME` for that run; the mapping file is unchanged.
 - Container output is also written to a per-review log file while the review runs.
 - The command is `fluffle`. Short subcommands include `runs`, `dash`, and `check`.

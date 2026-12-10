@@ -1,129 +1,234 @@
 # Roadmap
 
-Fluffle runs reviews from a local Git checkout and keeps the evidence with the
-result. The next product milestone is one request for a frozen change, with
-multiple provider accounts and a traceable result for each run.
+Fluffle runs CodeRabbit CLI reviews of local Git checkouts in disposable Docker containers,
+with one named profile per CodeRabbit account. It can also send one saved change to
+several profiles under a single request ID. What ships today is listed in
+[Features](docs/FEATURES.md) and [User journeys](docs/USER-JOURNEYS.md).
 
-## Fluffle 0.0.1
+## How to use this roadmap
 
-- The release candidate implements named CodeRabbit profiles, per-profile
-  quotas, batch scheduling and cancellation, CLI passthrough, and a local
-  dashboard with live logs, history, report viewing, start, and stop.
-- The public repository is `automationtester-in/fluffle`. Its history is a
-  fresh start, so the public history carries only the project identity.
-  PR #8 (`4a770e6`) fixed CI/PII-scan issues; PR #9 (`8f09294`) reconciled
-  private grouped/dashboard work; PR #11 (`a96a11d`) restored generic
-  identity checks with an approved-address allowance from the
-  `FLUFFLE_PII_ALLOWED_EMAILS` repository variable; PR #12 (`54716f2`, current
-  `main`) fixed 11 full-review findings and follow-up CodeRabbit rounds. The
-  full local gate passes at 100% branch coverage on `main`. Hosted CI on
-  public `main` must stay green before release.
-- Still open before release: configure PyPI Trusted Publishing, refresh the
-  provenance and artifacts for the final commit, and get explicit owner
-  approval for tagging and publication. The private owner-profile and
-  two-profile acceptance runs were private-era checks; repeat them on the
-  public release commit.
-- **Release scope (owner decision, 3 Dec 2026).** 0.0.1 is the first public
-  release and ships only after grouped requests are merged to main: the
-  dashboard plus multi-account CodeRabbit must be production ready, and the
-  dashboard must show the provider of each attempt under one request ID. Existing functionality, release checks, and
-  user journeys are documented in the [release guide](docs/RELEASING.md),
-  [CodeRabbit guide](docs/CODERABBIT.md), and [dashboard guide](docs/DASHBOARD.md).
+- Work the items **in order**. An item starts only when every item above it in the same
+  milestone is done, unless the item says it can run in parallel.
+- An item is done only when every acceptance check (**AC**) under it passes, the full gate
+  passes (`uv run --locked python scripts/check.py --mode full`), and the docs listed under
+  **Docs** describe the new behavior. Mark it `[x]` in the same pull request.
+- Do not record commit IDs, run IDs, or account names here. Keep release evidence (SHA,
+  CI run links, live-acceptance notes) in the owner's private release record.
+- A finding that is deferred instead of fixed needs a written owner decision in the same
+  item, with the reason.
+- **Owner approval is required before any tag or publication.** Nothing in this file
+  authorizes a release by itself.
 
-## Next: Multi-review requests
+## Release scope (owner decision, 3 Dec 2026)
 
-1. **Frozen input and request storage implemented locally.** A request saves
-   Git objects, resolved base and head, and a checksummed patch for local
-   edits. Each attempt has its own run ID. Legacy report lookup still works.
-2. **Grouped CLI and dashboard are on main.** They share one coordinator for
-   start, add, retry, and stop. The dashboard shows each attempt's provider
-   and profile, and a request allows one active attempt per profile. Recovery
-   checks the worker's PID and process start time, and confirms container
-   cleanup on the daemon the attempt used. `fluffle setup`, CodeRabbit
-   plan-limit handling, and remote-less `--uncommitted` reviews are included.
-   All grouped-request work from the private development history is on main;
-   the temporary Linux runner override from that history was removed. The CI
-   fixes merged as PR #8 (`4a770e6`): all 25 hosted checks passed on its head
-   `6b4183d`, and a Fluffle review of that head returned no findings.
-3. **Complete grouped acceptance.** Keep the required CI green on main, and
-   run one live two-profile request. The second profile reviews on
-   CodeRabbit's free allowance, so its findings only confirm Fluffle's
-   mechanics.
-4. **Add a second provider through the same flow.** Promote PR-Agent after the
-   pilot acceptance checks pass. Show which context each provider received,
-   whether the run completed, available coverage, and whether the result was
-   reused. Retain the provider's original output and usage where available.
-5. **Pilot hosted PR reviews and Greptile.** Establish how each provider
-   authenticates, reads or triggers reviews, reports coverage, and identifies
-   the reviewed revision. Import existing results when supported. Enable
-   hosted triggers once verified and authorized. Show any revision or scope
-   mismatch alongside the result.
+0.0.1 is the first public release. It ships only after grouped requests are on `main`: the
+dashboard plus multi-account CodeRabbit must be production ready, and the dashboard must
+show the provider of each attempt under one request ID. Grouped requests are on `main`.
+The release still needs the fixes, live acceptance, and publishing setup below.
 
-## Production readiness follow-up
+## Milestone 0.0.1: first release
 
-- **Dashboard development.** The local dashboard supports first-run
-  repository roots, CodeRabbit profile setup and sign-in checks, repository
-  mapping, grouped reviewer selection, searchable request history, and inline
-  original reports. Wire in a second provider after it passes the pilot.
-  Keep automated synthesis out of this milestone.
-- The dashboard review follow-up is on main, with the redesign on top. That
-  includes the eight verified review fixes: relogin option normalization, NUL
-  path handling, stale-settings regression tests, recovery-test cleanup,
-  hard-link portability, and async harness completion and timeout behavior.
-  Public release remains gated on zero review findings, fresh green hosted
-  checks, live two-profile acceptance, and owner approval.
+### 1. Documentation matches the code
 
-- The installed wheel passed synthetic CLI and dashboard checks with two
-  profiles, frozen local input, retries, cancellation, quota expiry, provider
-  refusal, a timed-out Docker create, and recovery after daemon access returned.
-  The live two-profile acceptance and hosted checks remain release gates.
-- Both runner architectures built with CodeRabbit CLI 0.9.7 and passed the
-  runner smoke test. The image isolates installer dependencies and caches
-  package metadata and CI layers by architecture. In one before/after pass,
-  cold builds took 80.27/27.23 seconds on arm64 and 123.04/169.27 seconds
-  on native amd64. Warm builds took 1.40/1.64 and 26.53/27.14 seconds,
-  respectively. Docker's reported image size fell from 129,420,767 to
-  128,771,471 bytes on the arm64 host and from 471,206,427 to 469,067,687
-  bytes on the amd64 host. The two Docker stores report size differently.
-- Grouped retry can recover from an uncertain create on the original daemon by
-  removing the old container or reserving its name. Plain-text provider failures
-  without a structured refusal keep their quota stamp. Single live-checkout
-  reviews depend on the source staying stable while the provider reads them.
+- [x] **1.1 Docs truth pass.** README, AGENTS, ARCHITECTURE, DASHBOARD, USER-JOURNEYS,
+  FEATURES, RELEASING, SECURITY, CONTRIBUTING, CODERABBIT, PR-AGENT, and this roadmap describe
+  current behavior. Known defects are listed in [Known issues](docs/FEATURES.md#known-issues)
+  until fixed.
+  AC: no doc calls shipped behavior "planned"; no doc cites a commit that is not in public
+  history; every relative link and anchor resolves.
+- [ ] **1.2 Link check in the gate.** Add a check to `scripts/check.py` that fails on a broken
+  relative link or anchor in `*.md` and `docs/*.md`.
+  AC: a test feeds a broken link and a broken anchor and both fail the gate.
+  Docs: CONTRIBUTING (gate contents).
 
-[Dashboard behavior](docs/DASHBOARD.md#review-requests) ·
-[User journeys](docs/USER-JOURNEYS.md#planned-multi-review-journeys) ·
-[Request model](docs/ARCHITECTURE.md#multi-review-requests)
+### 2. Release-blocking fixes
 
-## In parallel: PR-Agent pilot
+One pull request each, gate green, docs updated in the same pull request. Order is by risk.
 
-- A separate PR-Agent 0.51.0 image has passed offline checks for empty and
-  missing patch inputs and a review without model credentials.
-- With an approved model endpoint and a scrubbed patch, verify a completed
-  result, malformed or missing output, model and credential failures, clipped
-  coverage, outbound destinations, and reported usage.
-- Compare a few known-defect and clean cases against CodeRabbit using the same
-  frozen change. Record the context each received and review the findings
-  manually. Once the pilot passes, expose an explicit provider and profile on
-  the shared review command. A native PR-Agent command can expose
-  provider-specific options. A native CodeRabbit command can retain
-  `upstream` as an alias.
-- [Pilot plan](docs/PR-AGENT.md) · [Reviewer research](docs/REVIEWER-RESEARCH.md)
+- [ ] **2.1 Distinct profiles stay distinct on case-insensitive filesystems.** Today
+  `TeamA` and `teama` are separate profiles in `profiles.conf` but share one credential and
+  report directory on macOS and Windows default volumes.
+  AC: config parsing, `fluffle add`, and dashboard profile creation reject a name that
+  case-folds to an existing profile; an existing conflicting config fails `check-config`,
+  `login`, `review`, and `request start` with a message naming both profiles; tests cover
+  each entry point.
+  Docs: README (profile names), `profiles.conf.example`.
+- [ ] **2.2 Private state from the first write.** The state root, request store, and
+  `dashboard.html` snapshot must be created private (0700 directories, 0600 files on POSIX)
+  even when the first action is `request start` or `fluffle dash`.
+  AC: tests create state through each first-write path under a permissive umask and assert
+  the modes; an existing permissive snapshot is replaced with a private one.
+  Docs: ARCHITECTURE (security model), SECURITY.
+- [ ] **2.3 Reserve internal state names.** A profile named `evidence` (or any other name
+  used under `data/`) must not share a directory with Fluffle's own records.
+  AC: the reserved names are refused with a clear message, or evidence moves to a hidden
+  namespace with migration of existing records; tests cover both a new and an existing state
+  folder.
+  Docs: ARCHITECTURE (files on disk), README (profile names).
+- [ ] **2.4 Local-edits requests do not need `--base`.** `request start --uncommitted`
+  reviews against saved HEAD, so a base is unused. Today it is required, resolved, packed,
+  and shown as "Saved base".
+  AC: `fluffle request start . --uncommitted --profile a` succeeds and records base = head;
+  the dashboard form hides or disables the base field for local edits; `--base` stays
+  required for committed scope; existing records display the effective base; tests cover
+  CLI, API, and page.
+  Docs: README (saved change), DASHBOARD, USER-JOURNEYS.
+- [ ] **2.5 Grouped Stop reports what happened.** Separate "stop requested", "Docker
+  confirmed the stop", and "stopped" in CLI output, API responses, and the page. Record the
+  stop intent even when the current Docker context cannot be read. `fluffle stop RUN_ID` uses
+  the attempt's saved Docker target for grouped attempts. Its not-found hint points to
+  `fluffle runs`, not `fluffle status`.
+  AC: tests for an unreadable context, a Docker stop that returns false, and a stop after a
+  context switch.
+  Docs: DASHBOARD, README (stop).
+- [ ] **2.6 One exit-code contract.** Define the exit codes for `review`, `batch`, and
+  `request` and make the code match. Today `review` can no longer return 75, returns
+  undocumented 76 and 77, and `request` maps every refusal to 75 and returns the highest
+  code across attempts.
+  AC: a table-driven test asserts each command's code for success, review failure, local
+  target refusal (`--wait`), provider plan limit, HEAD moved, not signed in, bad input, and
+  interrupted; the README and ARCHITECTURE tables are generated from or checked against the
+  same table.
+  Docs: README (exit codes, troubleshooting), ARCHITECTURE.
+- [ ] **2.7 Run again keeps the original scope.** The dashboard's **Run again on current
+  checkout** and standalone **Start** send only repository and profile, so a scoped review
+  (`--base`, `--dir`, `--agent`) becomes a whole-repository review.
+  AC: a rerun replays the recorded scope arguments (never an API key); a test reruns a
+  `--base X --dir Y --agent` review and asserts the same arguments; the button text says
+  what it does.
+  Docs: DASHBOARD, USER-JOURNEYS.
+- [ ] **2.8 Dashboard access on a shared machine.** The live dashboard checks `Host` and a
+  fixed `X-Fluffle` header. Another OS user on the same machine can read reports and start
+  reviews on your profiles. Add a per-launch secret token required on every endpoint, and
+  check `Origin` and `Sec-Fetch-Site` on POST.
+  AC: requests without the token get 403 on `/api/*`, `/report/*`, and every POST; `--open`
+  and the printed URL carry the token; tests cover each route.
+  Docs: SECURITY, DASHBOARD, ARCHITECTURE. Owner may instead decide "single-user machines
+  only" and record that in SECURITY; write the decision here.
+- [ ] **2.9 One bad saved request does not break the list.** A truncated or wrong-shaped
+  `request.json` currently makes `request list` and the dashboard data endpoint fail.
+  AC: the bad record is skipped and named in a warning; other requests and their Stop
+  controls stay available; tests cover invalid JSON and valid JSON with the wrong shape.
+- [ ] **2.10 Settings found in the current directory.** Fluffle loads `./profiles.conf`
+  when present. A checkout you did not write can ship one and change `root`, `state`, and
+  the Docker `context`. Decide: remove current-directory discovery, or require an opt-in and
+  always print the settings path in use.
+  AC: a test shows the new rule; `setup --check` and `doctor` print the effective settings
+  path, and `setup --check` honors `--config` and `FLUFFLE_CONFIG`.
+  Docs: README (where settings live), `profiles.conf.example`.
+- [ ] **2.11 Coverage rule holds.** `# pragma: no cover` currently excludes POSIX
+  permission code (`state.py`, `onboard.py`) and two non-Windows lines. Either measure them
+  or change AGENTS rule 5 with a written reason.
+  AC: `grep -rn "pragma: no cover" src/` shows only lines that rule 5 allows.
+- [ ] **2.12 Runner tests cover the default path.** `tests/test-runner-auth.sh` never runs
+  the default advisory limit (`FLUFFLE_ADVISORY_LIMIT=1`) or the pinned-HEAD check
+  (exit 77).
+  AC: the CI image job exercises both and fails if either behavior changes.
+
+### 3. Candidate checks on one exact commit
+
+Any source change after step 3 starts begins again at 3.1, docs included.
+
+- [ ] **3.1 Hosted CI and Security green on the candidate SHA.** Every CI job (gate, test
+  matrix, package builds, both runner images) and every Security job.
+- [ ] **3.2 Installed-package checks.** `uv build`, `twine check --strict`; install the wheel
+  and the sdist on macOS, Linux, and Windows; `fluffle --version` and `--help` work; the sdist
+  contains `LICENSE` and `fluffle/image/*` and no state or settings; record checksums;
+  `scripts/check_pii.py --history` is clean.
+- [ ] **3.3 Live two-profile acceptance (owner-run, real accounts).** Record privately with
+  SHA, CodeRabbit CLI version, date, and outcome per step:
+  1. `fluffle setup` passes on a clean user account.
+  2. `fluffle status --show-account` shows two different CodeRabbit identities.
+  3. `fluffle request start . --base main --profile A --profile B` gives one request ID and
+     two run IDs, both visible in the dashboard with provider and profile.
+  4. One attempt is stopped while the other completes; its report is readable with
+     `fluffle logs RUN` and in the dashboard.
+  5. After a branch switch, `fluffle request add REQ --profile C` reviews the saved input.
+  6. `fluffle request retry` creates a new run ID linked to the previous attempt.
+  7. A request with `--uncommitted --include-untracked` restores the same patch checksum.
+  8. Killing the worker mid-review leaves Retry blocked until cleanup is confirmed.
+  The second profile may review on CodeRabbit's free allowance; its findings confirm
+  Fluffle's mechanics only.
+
+### 4. Publishing setup
+
+- [ ] **4.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
+  passes.
+- [ ] **4.2 Repository settings.** GitHub private vulnerability reporting is on; the `pypi`
+  environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
+- [ ] **4.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section replaces the pre-release
+  sections, with no entry that contradicts current behavior.
+
+### 5. Release
+
+- [ ] **5.1 Owner approval recorded** for the exact SHA and version.
+- [ ] **5.2 Tag `v0.0.1` and dispatch Publish** with the tag.
+- [ ] **5.3 Post-install check.** `uv tool run --isolated --from fluffle==0.0.1 fluffle --version`
+  works, `fluffle coderabbit-version` builds the bundled image, and PyPI shows the expected
+  files and attestations.
+
+## Milestone 0.1: reliability and everyday use
+
+In order.
+
+1. **Batch fairness.** A job for a free profile must not wait behind a full profile.
+   AC: with two workers and limit 1, jobs A1, A2, B1 start B1 while A1 runs; results stay in
+   input order; cancellation test with eligible and blocked jobs.
+2. **Retention.** `fluffle prune [--older-than]` for reports, evidence, logs, launch logs,
+   saved inputs, packs, `docker-targets/`, and create-fence containers, with defined history
+   behavior once input is gone. AC: a test per artifact type; the dashboard shows "input
+   expired"; Retry and Add are disabled for expired input.
+3. **Pack integrity.** Verify a cached pack before reuse and drop it when restore fails.
+   AC: a corrupted-pack test falls back to a fresh capture.
+4. **`fluffle logs` falls back to the retained log** when no report exists.
+   AC: a cancelled run with only a log prints it.
+5. **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
+   `upstream` resolve a root-relative path the same way. AC: one test per command.
+6. **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
+   `profile set-limit`, and `root set`, using the existing lock, backup, and rollback.
+   `fluffle add --profile other` on a mapped repo offers to remap instead of failing.
+7. **Readable request output.** Tables for `request show` and `request list`, `--json` for
+   the current output, help text for `--base` and `--profile`, and `request start --detach`.
+8. **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
+   with safe defaults. AC: the flags appear in the review command; docs explain sizing for
+   Colima.
+9. **API key off the command line.** Accept the key from a file, stdin, or environment and
+   pass it to Docker by name, so it is not in `docker` argv or `docker inspect`.
+   AC: a canary-key test finds the key nowhere in captured argv or the state folder.
+10. **Git config from the reviewed checkout.** Decide and document the trust model: repo-local
+    Git settings (for example `core.fsmonitor`) can run commands when Git runs on that
+    checkout. Harden Fluffle's own host Git calls and the runner's Git environment.
+    AC: a test checkout with a hostile `core.fsmonitor` runs nothing during review or capture.
+11. **Dashboard scale.** Paginate history and evidence instead of rereading everything every
+    4 seconds. AC: a 5,000-run fixture stays under a stated response time.
+12. **Linux setup.** After installing Docker with apt or dnf, start the daemon and explain the
+    `docker` group; do not suggest `podman machine start` on Linux.
+13. **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the
+    dashboard's first-run screen point to the same next step.
+14. **Non-GitHub remotes.** Document today's GitHub-only owner detection; then support
+    GitLab and Bitbucket owner inference or a clear manual path.
+
+## Milestone 0.2: a second provider
+
+1. **PR-Agent pilot** ([plan](docs/PR-AGENT.md)). With an approved model endpoint and a
+   scrubbed patch, verify a completed result, malformed or missing output, model and
+   credential failures, clipped coverage, outbound destinations, and reported usage.
+   Compare known-defect and clean cases against CodeRabbit on the same saved change.
+   AC: a written pilot report with pass or fail per criterion.
+2. **Provider in requests.** Add an explicit provider and profile to attempts. One request
+   can hold a CodeRabbit and a PR-Agent attempt; evidence shows the context each received,
+   whether it completed, coverage, and reuse. CodeRabbit-only requests keep working.
+3. **Hosted PR reviewers.** Per provider (Graphite, Greptile, others from
+   [research](docs/REVIEWER-RESEARCH.md)): prove authorized access, result retrieval tied to a
+   revision, a visible unknown or mismatched scope state, and triggers only after
+   authorization. Import existing results when supported.
 
 ## Later
 
-- Keep cubic as a commercial fallback. Treat Greptile as a committed-change
-  benchmark and Graphite as a candidate for hosted PR review. Evaluate other
-  providers after validating two-provider comparisons.
-- The dashboard shows where a review waits among the same profile's waiting runs.
-- Add an opt-in notification when a review finishes.
-- Add pruning for old logs, reports, and saved inputs. Define what remains
-  readable in history after the input is removed. Verify a cached Git pack's
-  digest before reusing it, and drop the entry when restoring it fails.
-- Queue positions are ordered by start time. A waiting review can take a slot
-  out of that order, so label positions as approximate or derive them from
-  admission order.
-- Support per-repository defaults for review scope, base branch, and selected
-  profiles.
-- Evaluate lower-footprint review execution. Prefer a secure remote Docker
-  worker over removing container isolation; document phases, risks, and
-  acceptance checks in [Remote and container-free execution](docs/REMOTE-EXECUTION.md).
+- Opt-in notification when a review finishes.
+- Per-repository defaults for scope, base branch, and profiles.
+- Remote Docker worker, following the phases and acceptance list in
+  [Remote and container-free execution](docs/REMOTE-EXECUTION.md). Container-free execution
+  stays experimental until it meets the same isolation criteria.
+- Keep cubic as a commercial fallback; evaluate other providers after two-provider
+  comparisons work.

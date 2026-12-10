@@ -3,7 +3,11 @@
 Use `fluffle dashboard --serve` for the live dashboard at `http://127.0.0.1:8765/`.
 Use `fluffle dashboard` to write a read-only HTML snapshot to the state folder.
 The live dashboard can start and stop reviews, stream logs, and open reports.
-[Current user journeys](USER-JOURNEYS.md#fluffle-001)
+[User journeys](USER-JOURNEYS.md#shipped) · [Features](FEATURES.md#dashboard)
+
+The live dashboard does not authenticate local users. Any program or user on the same
+machine that can reach the port can read reports and start reviews on your profiles. Use it
+only on a machine where you are the only user ([roadmap 2.8](../ROADMAP.md#2-release-blocking-fixes)).
 
 ## Layout
 
@@ -72,14 +76,19 @@ The standalone history table shows one row per review started outside a saved re
 **Evidence** for the provider version, requested scope, coverage when reported,
 and elapsed time. Live refresh keeps Evidence open and preserves focus on its
 summary while the row stays visible. **Run again on current checkout** uses
-the same repository and profile. It reads the checkout at launch time.
+the same repository and profile. It reads the checkout at launch time and reviews the whole
+repository with CodeRabbit's default options: the original `--base`, `--dir`, and `--agent`
+are not reused ([roadmap 2.7](../ROADMAP.md#2-release-blocking-fixes)). The standalone
+**Start** form behaves the same way. Use `fluffle review` for a scoped review.
 
 ## Review requests
 
 Select **New review request** to choose the repository, base revision, and one or
 more reviewer profiles. The checklist groups profiles by provider and shows
 each profile's free slots and next slot when full. Select **Review local edits against saved HEAD** to review the working-tree
-changes against the saved HEAD. Select **Include untracked files** to include files that Git does not ignore.
+changes against the saved HEAD. The base revision field is still required in this mode but
+is not used; HEAD is the effective base ([roadmap 2.4](../ROADMAP.md#2-release-blocking-fixes)).
+Select **Include untracked files** to include files that Git does not ignore.
 Waiting is off by default. The selection summary shows which profiles have reached their rolling-hour target. By default
 the request still asks CodeRabbit to review and records the provider’s result. Fluffle uses
 the profiles you choose.
@@ -100,7 +109,8 @@ local target. Retry becomes available after any required container cleanup
 and while the reviewer has no active attempt. **Previous attempt** jumps to
 the original run. **Set up a review of the latest checkout** opens a fresh form
 for that repository. Choose a base revision and reviewers before starting it.
-**Stop run** applies to the selected attempt. **Stop outstanding runs** targets
+**Stop run** applies to the selected attempt. "Stop requested" means Fluffle recorded the
+stop; Docker may not have confirmed it yet. **Stop outstanding runs** targets
 the request's active and queued attempts. If the launch process exits before
 claiming an attempt, Fluffle marks it as failed. If a worker dies during a
 review, Retry becomes available after Docker confirms the old container is
@@ -108,6 +118,9 @@ gone. A read-only HTML snapshot lists saved attempts and links to the original
 report files alongside it in the state directory.
 
 ## Acceptance checks
+
+These are verified by tests; the live run is roadmap step 3.3.
+
 
 - A CLI start appears in the dashboard under the same request ID, and the CLI
   can look up a dashboard request and all its runs. Older review IDs still
@@ -124,4 +137,4 @@ report files alongside it in the state directory.
   private source out of browser state beyond what the user needs to view.
 
 [Request model](ARCHITECTURE.md#multi-review-requests) ·
-[Milestones](../ROADMAP.md#next-multi-review-requests)
+[Roadmap](../ROADMAP.md)

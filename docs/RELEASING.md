@@ -43,10 +43,10 @@ the artifacts. Documentation edits also change the source tree. A README edit
 can change wheel metadata. Rebuild and verify artifacts whenever source
 changes, and rerun checks that depend on the changed contents.
 
-Private hosted verification and public publication are separate decisions.
-Confirm the private repository and permission to use it before creating or
-pushing. Confirm the canonical public destination before setting package
-project URLs. Keep publication on hold until explicitly approved.
+The repository is public. Publication stays on hold until the owner approves the exact commit
+and version. Follow the order in [ROADMAP.md](../ROADMAP.md#milestone-001-first-release): fixes,
+then candidate checks on one SHA, then publishing setup, then approval. Any source change after
+candidate checks start, including a docs change, restarts them.
 
 CodeQL runs analysis on private and public repositories. Public repositories
 upload results to GitHub code scanning. Set the repository variable
@@ -57,22 +57,24 @@ alike. Set it on a repository whose dependency graph is enabled. A private
 repository also needs GitHub Code Security or GitHub Advanced Security for the
 review to run; without it, the job fails instead of skipping.
 
-For private acceptance, confirm that CI and Security pass on the hosted
-candidate commit, including the Windows package installation. Clone the
-private repository into an isolated checkout and run `fluffle add` with
-temporary configuration and state to verify GitHub owner detection. Check
-applicable account-scoped CodeRabbit commands separately with the intended
-profile. Record which commands succeeded and which need a repository
-installation or additional access.
+For release-candidate acceptance, confirm that CI and Security pass on the candidate commit,
+including the Windows package installation. Clone the repository into an isolated checkout and
+run `fluffle add` with temporary configuration and state to verify GitHub owner detection. Then
+run the live two-profile checklist in roadmap step 3.3 and record the results privately. Check
+applicable account-scoped CodeRabbit commands separately with the intended profile. Record which
+commands succeeded and which need a repository installation or additional access. Dependency
+review runs only on pull requests with the opt-in variable set, so its absence on a tag run is
+expected.
 
 ## Publish an approved release
 
-1. Confirm the GitHub repository and PyPI project name. Set the canonical project URLs in
-   `pyproject.toml` once the GitHub destination is confirmed, and update the lock if needed.
+1. Confirm the PyPI project name. Add `[project.urls]` to `pyproject.toml` (it is missing today)
+   and update the lock if needed.
 2. Enable GitHub private vulnerability reporting. Configure the protected `pypi` environment
    and register the repository, `publish.yml` workflow, and environment with PyPI Trusted Publishing.
 3. Confirm the quality, platform, image, package, and security jobs pass on the commit to release.
-   Update the changelog and tag that commit `v<version>`. The workflow checks that the tag matches
+   Update the changelog. With the owner's recorded approval for this commit and version, tag it
+   `v<version>`. The workflow checks that the tag matches
    the installed package version.
 4. Manually dispatch **Publish to PyPI** against the tag. The workflow builds and validates the
    archives and reruns CI and the security workflow against the tag before the publishing job

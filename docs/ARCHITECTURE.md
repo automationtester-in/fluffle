@@ -3,15 +3,17 @@
 ## Review lifecycle
 
 `fluffle` is a host-side program that starts a short-lived Docker container for each CodeRabbit
-review. The host decides *whether* a review may start (profile, quota, repository mapping). The
-container decides nothing else: it runs `coderabbit review` on a read-only bind mount of the repository,
-using one profile's credentials, and writes its output to a folder the host reads.
+review. The host resolves the profile and repository mapping, checks the scope, and waits for a
+slot only with `--wait`. The container checks sign-in and the pinned HEAD, records the review in the
+profile's ledger (warning at the target unless `--wait` is set), runs `coderabbit review` on a
+read-only bind mount of the repository with one profile's credentials, and writes the report to
+the profile's report folder.
 
 ```
  fluffle review <repo>
       │
       ▼
- cli.py ──► review.py ──► checks: repo mapped to a profile, quota, Git repository
+ cli.py ──► review.py ──► checks: repo mapped to a profile, scope, Git repository; waits only with --wait
       │          │
       │          ├──► state.py: running entry (running/<id>.json)
       │          │
@@ -19,8 +21,8 @@ using one profile's credentials, and writes its output to a folder the host read
       │     docker.py: docker run --rm (read-only repo, profile credentials, reviews folder)
       │          │         │
       │          │         └── image: entrypoint.sh
-      │          │               ├── flock on the profile ledger (the quota is enforced here)
-      │          │               └── coderabbit review ... ──► reviews/<id>.txt
+      │          │               ├── flock on the profile ledger (advisory by default; refuses only with --wait)
+      │          │               └── coderabbit review ... ──► data/<profile>/<id>.txt
       │          │
       │          ▼
       │     state.py: run index (data/runs.csv), finished entry removed from running/
@@ -47,12 +49,16 @@ Only `--write-repo` makes the selected repository writable.
 | `cli.py` | argument parsing, each command, the front page, error-to-exit-code mapping | The argument parser supplies help and shell completion before loading profile settings. |
 | `config.py` | `profiles.conf` parser | Records: `root`, escaped `root-json`, `state`, `context`, `profile`, `repo`. Errors name the line. |
 | `review.py` | one review from start to result | `select_repo` is the only place a repository is matched to a profile. `_wait_for_slot` only runs with `--wait`. |
-| `batch.py` | jobs file parser and per-profile concurrency | This module bounds concurrent jobs globally and per profile. |
-| `docker.py` | every `docker` invocation | Hardening flags are defined here and nowhere else. |
+| `batch.py` | jobs file parser and per-profile concurrency | Bounds concurrent jobs within one batch, globally and per profile. Standalone reviews have no global cap. |
+| `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per profile. |
+| `request_store.py` | saved inputs: Git packs, patches, request and attempt records | Captures and restores frozen input; refuses LFS, submodule edits, and replace refs. |
+| `setup.py` | `fluffle setup`: Git and Docker checks, install and start commands, image build | Runs fixed package-manager and runtime commands only after confirmation or `--yes`. |
+| `gitenv.py` | environment for Git commands in checkouts Fluffle does not own | Removes `GIT_DIR`, `GIT_WORK_TREE`, and similar variables. Does not neutralize repo-local Git config. |
+| `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
 | `onboard.py` | GitHub identity, remote parsing, `profiles.conf` writes | `gh` is the only source of identity. Writes keep a `.bak` and roll back if the result does not parse. |
 | `dashboard.py` | HTTP server on 127.0.0.1 and the page template | Host check, action header, and a strict CSP. The page has no external resources. |
-| `image/entrypoint.sh` | in-container quota check and `coderabbit review` | Runs as a non-root user. Exit 64 for unknown commands, 75 for quota. |
+| `image/entrypoint.sh` | in-container sign-in, HEAD and quota checks, then `coderabbit review` | Runs as the host user's UID on POSIX (the image default user elsewhere). Exits: 64 bad input, 75 slot taken with `--wait`, 76 CodeRabbit plan limit, 77 HEAD moved after pinning, 78 not signed in, 143 on TERM. |
 
 ## Files on disk
 
@@ -63,8 +69,16 @@ secrets/<profile>/home/     CodeRabbit login for one profile. Read-only into rev
 data/<profile>/.ledger      epoch-second and unique reservation ID per review started; the hourly quota reads it.
 data/<profile>/<id>.txt     the output of one review.
 data/runs.csv               the run index: one row per container run.
-data/evidence/<id>.json    structured evidence for new runs.
-data/.fluffle-requests/     grouped request snapshots, records, runs, and Git packs.
+data/<profile>/.coderabbit-limit.json  the last structured CodeRabbit plan refusal and its reset time.
+data/<profile>/.ledger.lock lock for the ledger.
+data/.runs.lock             lock for the run index.
+data/evidence/<id>.json    structured evidence for new runs. Shares data/ with profile folders, so a
+                            profile named `evidence` collides with it (roadmap 2.3).
+data/.fluffle-requests/     grouped requests: records/<id>/ (request.json, runs.json, objects.pack,
+                            changes.patch) and packs/ (shared Git packs).
+docker-targets/<req>/<run>/ private Docker client config (including TLS material) pinned for one attempt.
+running/.transition.lock    lock for running-entry state changes.
+dashboard.html              the static snapshot written by `fluffle dashboard`.
 running/<id>.json          a review in progress, or queued (status: waiting).
 running/<id>.log           the live output of a review in progress; moved to logs/ when it ends.
 running/<id>.cancel        stop intent for a queued or running review.
@@ -78,8 +92,10 @@ available. On upgrade, `records`, `runs`, `packs`, and the lock move from the fo
 
 Settings folder (default `~/.fluffle`): `profiles.conf`.
 
-Everything under `secrets/` is credential material. Nothing reads it except the runner, and nothing
-prints or copies it.
+Everything under `secrets/` is credential material. Review containers mount it read-only. `login`
+and `upstream` use a temporary writable copy, and `status --show-account` prints the account
+identity in your terminal. `docker-targets/` can also hold Docker TLS material. Nothing in the state
+folder is pruned automatically (roadmap 0.1 item 2).
 
 ## Quota
 
@@ -101,17 +117,28 @@ prints or copies it.
 
 ## Security model
 
-- Each review container mounts only its profile's credential folder, read-only, and the repository,
-  read-only. Git metadata for linked worktrees is mounted read-only too.
+- Each review container mounts its profile's credential folder and the repository read-only, and
+  the profile's report folder (`data/<profile>`) read-write. Git metadata for linked worktrees is
+  mounted read-only too.
 - Containers run with `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited tmpfs,
-  and the host user's UID.
+  and the host user's UID on POSIX. They have unrestricted network access, which CodeRabbit
+  needs, and no CPU, memory, or process limits (roadmap 0.1 item 8). The hardening protects the
+  host from the container; it does not stop the CodeRabbit CLI from sending source to CodeRabbit,
+  which is its job.
+- Git runs inside the container on your checkout, so repo-local Git settings apply. Review only
+  checkouts you trust (roadmap 0.1 item 10).
 - The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a custom
   header on every action request. Report and log text is inserted with `textContent`.
   Profile creation and mapping use the onboarding settings lock and backup. Sign-in verification
   returns a boolean for the selected profile. Any login challenge or credential goes through the terminal.
+  The dashboard has no per-user authentication: another OS user on the same machine can call it
+  (roadmap 2.8).
 - The browser login runs in a container with only that profile's credential folder mounted.
-- `--api-key` is passed through and redacted in dry-run output. It is visible to other processes of
-  the same user while the review runs.
+- `--api-key` is passed through and redacted in dry-run output. It is not written to evidence, but it
+  is in the `docker` command line and `docker inspect` output while the review runs (roadmap 0.1
+  item 9).
+- State is created with private modes by `fluffle setup` and the first profile run. A first
+  `request start` or `fluffle dash` can create it with default modes (roadmap 2.2).
 
 ## Multi-review requests
 
@@ -155,19 +182,22 @@ still running in the same worker. Recovery checks the runner's history before
 enabling Retry and keeps the original run ID, report and log.
 
 [Dashboard acceptance criteria](DASHBOARD.md#acceptance-checks) ·
-[Multi-review roadmap](../ROADMAP.md#next-multi-review-requests)
+[Roadmap](../ROADMAP.md)
 
 ## Platform notes
 
 - macOS and Linux use the POSIX file modes and user IDs. Windows has no POSIX modes; the
-  state folder is protected by the user's profile permissions and disk encryption. Those lines
-  carry `pragma: no cover` and are exercised by the Windows CI job.
+  state folder is protected by the user's profile permissions; disk encryption is recommended.
+  Some POSIX permission lines carry `pragma: no cover` and are not measured by coverage on any
+  platform (roadmap 2.11).
 - Docker Desktop, Colima and Docker Engine all work with `--docker-context` (or `context` in
   `profiles.conf`).
 
 ## Testing
 
-- Run tests with `uv run --locked python -m unittest discover -s tests -t .`. No test starts a container, calls GitHub, or touches the network.
+- Run tests with `uv run --locked python -m unittest discover -s tests -t .`. No unit test starts a container or calls GitHub or another external service; some tests use
+  local Git, bash, Node, and loopback HTTP. The CI image job runs `tests/test-runner-auth.sh` against
+  a real container.
 - `tests/support.py` builds a temporary workspace (settings, a root folder, a state folder).
 - Docker, `gh` and `ssh` are replaced by patches at the module level in `docker.py`,
   `onboard.py` and `cli.py`.

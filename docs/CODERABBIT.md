@@ -95,6 +95,8 @@ Fluffle refunds its reservation when CodeRabbit reports a structured rate
 limit before review starts. If a text-mode failure provides no structured
 refusal, Fluffle keeps the reservation because it cannot tell how far the
 provider got. Pass `--agent` for machine-readable review output.
+Grouped request attempts always run in agent mode with the profile's saved sign-in;
+`--api-key` and other review options apply only to `fluffle review` and `batch`.
 
 For managed reviews with `--agent`, Fluffle reads CodeRabbit's terminal event and keeps the
 original process exit code and report. Plain-text reviews use the process exit code. The

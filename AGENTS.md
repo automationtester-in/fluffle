@@ -8,10 +8,17 @@ contradicts this file.
 
 `fluffle` runs CodeRabbit CLI reviews of local git repositories.
 Each review runs in a disposable Docker container. Each CodeRabbit account is a *profile*, and each
-profile has an hourly target tracked in a ledger. A local dashboard shows live logs, reports,
-and lets a person start, stop and re-run reviews. Onboarding reads the GitHub account from `gh`.
+profile has a local hourly target tracked in a ledger (advisory unless `--wait` is set). A *grouped
+request* saves one change (Git objects plus an optional patch) and sends it to several profiles under
+one request ID, with one run ID per attempt. A local dashboard shows live logs, reports, and evidence,
+and lets a person set up profiles, start, stop, retry, and re-run reviews. `fluffle setup` prepares
+Git, Docker, and the runner image; `fluffle upstream` forwards allowlisted CodeRabbit commands.
+Onboarding reads the GitHub account from `gh`.
 
-Only change the product name, package, or command when the owner explicitly asks. See `ROADMAP.md`.
+What exists today: [docs/FEATURES.md](docs/FEATURES.md). What to build next, in order:
+[ROADMAP.md](ROADMAP.md).
+
+Only change the product name, package, or command when the owner explicitly asks.
 
 ## Where things are
 
@@ -20,18 +27,29 @@ Only change the product name, package, or command when the owner explicitly asks
 | `src/fluffle/cli.py` | Command parsing, every `fluffle` command, the front page. |
 | `src/fluffle/review.py` | One review: profile selection, quota check, container run, run index. |
 | `src/fluffle/batch.py` | Parsing a jobs file and running jobs under per-profile limits. |
-| `src/fluffle/docker.py` | Every Docker call. Nothing else runs `docker`. |
+| `src/fluffle/grouped.py` | Grouped requests: start, add, retry, stop, and recovery. Shared by CLI and dashboard. |
+| `src/fluffle/request_store.py` | Saved inputs: Git pack capture and restore, patches, request and attempt records. |
+| `src/fluffle/setup.py` | `fluffle setup`: Git and Docker checks, install and start commands, image build. |
+| `src/fluffle/gitenv.py` | Environment for Git commands in checkouts Fluffle does not own. |
+| `src/fluffle/docker.py` | Every runtime Docker call. No other module in `src/fluffle` runs `docker` (`setup.py` runs install and start commands; CI calls Docker directly). |
 | `src/fluffle/state.py` | Files on disk: ledger, run index, live state, locks. |
 | `src/fluffle/config.py` | `profiles.conf` parsing and validation. |
 | `src/fluffle/onboard.py` | GitHub identity from `gh`, remote parsing, the `profiles.conf` write. |
 | `src/fluffle/dashboard.py` | The dashboard server and the page (HTML, CSS and JavaScript in one template). |
 | `src/fluffle/image/` | The runner image: `Dockerfile` and `entrypoint.sh`. Shipped inside the package. |
 | `tests/` | Unit tests. `tests/support.py` builds a temporary workspace. |
+| `tests/test-runner-auth.sh` | Runner image behavior tests. Need Docker; run in the CI image job. |
+| `.github/workflows/` | CI, Security, and the manual Publish workflow. |
 | `scripts/check.py` | The quality and secret gate. Hooks and CI both call it. |
 | `scripts/check_pii.py` | Personal-data and forbidden-file scanner. |
 | `scripts/install-hooks.sh`, `scripts/test-hooks.sh` | Turn on the git hooks; prove the secret check refuses a commit. |
 | `docs/ARCHITECTURE.md` | How the pieces fit. Read before a structural change. |
-| `ROADMAP.md` | What is planned and what is open. |
+| `docs/FEATURES.md` | Every shipped command and feature, exit codes, and known issues. |
+| `docs/USER-JOURNEYS.md` | What a user does and sees, shipped and planned. |
+| `docs/DASHBOARD.md`, `docs/CODERABBIT.md` | Dashboard behavior; CodeRabbit command routing and evidence. |
+| `docs/RELEASING.md` | Building, checking, and publishing a release. |
+| `docs/PR-AGENT.md`, `docs/REVIEWER-RESEARCH.md`, `docs/REMOTE-EXECUTION.md` | Research and pilots for future work. |
+| `ROADMAP.md` | The ordered plan. Work items in order; each has acceptance checks. |
 
 Settings and state for a real user live **outside** the repository: `profiles.conf` (default
 `~/.fluffle/profiles.conf`) and the private state folder (default `~/.fluffle/state`). Never commit either.
@@ -64,7 +82,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [the release guide](docs/RE
 4. **No secrets, ever.** Tokens in tests are assembled at run time, so no secret-shaped string is
    stored. `gitleaks` is the check. Do not add gitleaks allowlist entries without a written reason.
 5. **Coverage stays at 100 %** (branch coverage). New code needs tests in the same change. A line
-   marked `# pragma: no cover` must be Windows-only, with the reason in the comment.
+   marked `# pragma: no cover` must be Windows-only, with the reason in the comment. Any other
+   exclusion needs an explicit owner decision. Some existing POSIX exclusions break this rule;
+   roadmap item 2.11 removes them.
 6. **Keep the gate green.** Run `check.py --mode full` before you say a change is done. Do not skip a
    check and call it passing. Report any check that did not run.
 7. **Commit freely; push only when asked.** Commit finished, gate-green work on a branch without
@@ -75,8 +95,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [the release guide](docs/RE
 9. **Dashboard security.** Action endpoints require the `X-Fluffle` header and the loopback host
    check. Do not relax either. Report text is inserted with `textContent`, never as HTML.
 10. **Documentation moves with code.** A change to a command, a setting, or the install steps also
-    updates `README.md`, `CHANGELOG.md`, and the relevant doc. The skill for the runner is
-    `~/.agents/skills/fluffle/SKILL.md`, outside this repository; mention it when you change a command.
+    updates `README.md`, `CHANGELOG.md`, `docs/FEATURES.md`, and the relevant doc. Fixing a known
+    issue removes it from `docs/FEATURES.md#known-issues`. Maintainers keep a separate runner skill
+    outside this repository; contributors can ignore it.
+11. **Follow the roadmap in order.** Take the first open item in `ROADMAP.md` unless the owner says
+    otherwise. Meet every acceptance check, mark the item `[x]` in the same change, and do not add
+    commit IDs or private evidence to the roadmap. Never tag or publish without the owner's approval.
 
 ## Conventions
 
@@ -85,7 +109,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [the release guide](docs/RE
 - `ruff format` and `ruff check` clean. Line length 120.
 - Errors that a person can fix raise `ConfigError` with a sentence that says what to do next.
 - New `fluffle` commands: declare options in `build_parser` so help and completion use the same definitions. Register commands
-  that need profile state in `COMMANDS` and include common commands in `cmd_home`.
+  that need profile state in `COMMANDS` and list common commands in `cmd_home` (it currently omits
+  `setup`, `list`, `batch`, and `usage`).
   Add tests in `tests/test_cli_commands.py`.
 - Tests drive `main()` for command behaviour, and use the fixtures in `tests/support.py`.
   Patch `docker.*` and `onboard.*`; never start a real container or call `gh` in a test.

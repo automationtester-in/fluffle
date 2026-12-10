@@ -1,11 +1,16 @@
 # Copy this file to ~/.fluffle/profiles.conf and set root to your repositories folder.
-# Keep the edited file private. A profiles.conf in the current directory also works.
+# Keep the edited file private. A profiles.conf in the current directory is also used, so do
+# not run Fluffle inside a checkout you did not write. Comments must be on their own line.
 #
 # root     Directory that holds your repositories. Relative paths below are resolved from it.
 #          A relative root is resolved from this file's directory.
 # profile  <name> <hourly-review-target>
-#          Name is letters, digits, '-' and '_'. Use the name of the CodeRabbit account the
-#          profile signs in to, so you can tell them apart in the dashboard.
+#          Name starts with a letter, digit or '_', then letters, digits, '-' and '_'. Use the
+#          name of the CodeRabbit account the profile signs in to. Do not use two names that
+#          differ only in case, and do not use 'evidence'.
+# state    <folder>  Optional. Where reports, credentials and quota data live.
+# context  <name>    Optional. Docker context to use, for example colima or desktop-linux.
+#          --state-dir / FLUFFLE_STATE_DIR and --docker-context / FLUFFLE_DOCKER_CONTEXT override them.
 # repo     <path-relative-to-root> <profile>
 #          Each repository is mapped to exactly one profile. Runs never switch profiles
 #          automatically; use `fluffle review --profile <name>` for a one-off override.

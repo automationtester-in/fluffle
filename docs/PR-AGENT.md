@@ -55,4 +55,4 @@ If the pilot passes, expose PR-Agent through the shared review command with an e
 and profile. A native `fluffle pr-agent` command can expose provider-specific options and output.
 In the shared flow, attach each result to the request for the frozen change
 and record which patch and context the provider received.
-[Dashboard request view](DASHBOARD.md#planned-request-view)
+[Dashboard request view](DASHBOARD.md#review-requests)

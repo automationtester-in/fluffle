@@ -1,0 +1,135 @@
+# Fluffle features
+
+What the current code does. Planned work is in the [roadmap](../ROADMAP.md); tasks a user can
+complete are in [user journeys](USER-JOURNEYS.md).
+
+Fluffle has one review provider today: the CodeRabbit CLI, running inside Fluffle's runner
+image. A *profile* is one CodeRabbit account with its own sign-in and hourly target.
+
+## Machine setup and diagnostics
+
+| Feature | Command | Notes |
+| --- | --- | --- |
+| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. `--check` changes nothing. |
+| Check the environment | `fluffle doctor` | Python, Docker, settings, and permissions. |
+| Validate settings | `fluffle check-config` (`check`) | Parses `profiles.conf` and prints mappings. Warns when a profile's target exceeds the plan CodeRabbit reports. |
+| Runner version | `fluffle coderabbit-version` | The CodeRabbit CLI version in the runner image (pinned in `image/Dockerfile`). |
+| Shell completion | `fluffle completion bash\|zsh\|fish\|powershell` | Works without settings or Docker. |
+
+## Profiles, accounts, and mapping
+
+| Feature | Command | Notes |
+| --- | --- | --- |
+| Map a checkout | `fluffle add REPO [--profile NAME] [--limit N] [-y]` | Infers the profile from the `origin` GitHub owner using `gh` (your accounts, your organizations, other `gh` accounts, SSH host aliases via `ssh -G`). On first run, creates `profiles.conf` with the repository's parent as `root`. Offers sign-in for a new profile. |
+| Sign in | `fluffle login PROFILE [--relogin]` | CodeRabbit's browser sign-in inside a disposable container. `--relogin` signs out and verifies before signing in again. |
+| Sign-in state | `fluffle status [PROFILE] [--show-account]` | `--show-account` prints the CodeRabbit identity in the terminal. |
+| Profiles and usage | `fluffle list [--json]` | Profiles, sign-in state, hourly use, provider plan limit if known, repositories. |
+| Provider allowance | `fluffle usage PROFILE [--agent]` | CodeRabbit's own allowance and billing-period usage. |
+| Provider commands | `fluffle upstream [--repo] [--write-repo] [--persist-home] PROFILE -- CMD` | Runs an allowlisted CodeRabbit command (for example `auth org`, `usage`, `config`, `pullrequest`) in the runner. `review` and `update` are refused. |
+
+Owner detection works for GitHub remotes only. For any other remote, pass `--profile`.
+
+## Reviewing the current checkout
+
+| Feature | Command | Notes |
+| --- | --- | --- |
+| One review | `fluffle review REPO [--profile] [--wait] [--preflight] [--dry-run] [--max-files N] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, `--agent`, and `--api-key` pass through. |
+| Dry run | `--dry-run` | Prints the container command with `--api-key` redacted. |
+| Scope checks | automatic | Refuses broken worktree metadata and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
+| Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
+| Many reviews | `fluffle batch FILE [--jobs N] [--wait]` | One job per line. Per-profile concurrency is capped at the profile's target. Ctrl+C cancels waiting jobs and stops active ones. |
+| Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
+
+## Hourly target and provider limits
+
+- Each profile has a local hourly target (default 20 per rolling hour), counted in a ledger
+  inside the container under a file lock.
+- **Default is advisory.** At the target, Fluffle warns and submits anyway. CodeRabbit decides.
+- `--wait` makes the host wait for a free slot and retry if another review took it first.
+- A structured CodeRabbit plan refusal is recorded as `rate_limited`, refunds the local slot,
+  and shows the reset time in `list` and the dashboard. A plain-text refusal keeps the slot.
+- Fluffle never switches profiles automatically.
+
+## Saved changes reviewed by several profiles (grouped requests)
+
+| Feature | Command | Notes |
+| --- | --- | --- |
+| Start | `fluffle request start REPO --base REF --profile A [--profile B ...] [--uncommitted] [--include-untracked] [--wait]` | Saves Git objects, base and head, and a checksummed patch for local edits. One request ID; one run ID per attempt. Blocks until every attempt finishes. Output is JSON. |
+| Inspect | `fluffle request show REQ`, `fluffle request list` | JSON. |
+| Add a reviewer | `fluffle request add REQ --profile C [--wait]` | Uses the saved input even after a branch switch. |
+| Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
+| Stop | `fluffle request stop REQ [RUN]` | All attempts or one. |
+
+- Any configured profile can review a request, mapped to the checkout or not.
+- One active attempt per profile per request.
+- Grouped attempts run CodeRabbit in agent mode and use the profile's saved sign-in
+  (`--api-key` is not supported here).
+- Each attempt is pinned to the Docker daemon it started on. Recovery checks the worker's
+  process identity and confirms container cleanup on that daemon before Retry.
+- Refused inputs: Git LFS (any tracked LFS attribute), edits inside a submodule, replace refs.
+
+## History and results
+
+| Feature | Command | Notes |
+| --- | --- | --- |
+| Run index | `fluffle history` (`runs`) `[-n/--last N] [--wide] [--json]` | `--json` includes evidence. |
+| Output | `fluffle logs ID` | The finished report, or the live log of a running review. |
+| Stop | `fluffle stop ID` | A queued review is cancelled; a started one is stopped through Docker. |
+| Evidence | automatic | Per run: requested scope, observed base, provider review type, completion status. |
+
+## Dashboard
+
+`fluffle dashboard` (`dash`) writes a static `dashboard.html`. `--serve [--open]` serves a live
+page on `127.0.0.1` (port 8765 by default).
+
+- First run: choose the repository root, create a CodeRabbit profile, copy the sign-in
+  command, check sign-in, map a checkout.
+- Start, stop, and rerun single reviews; create, add to, retry, and stop grouped requests.
+- Live logs, inline reports (up to 5 MiB; larger reports link to the file), evidence,
+  approximate queue position for waiting reviews, per-profile quota bars.
+- Search and filter history; stable request and attempt links.
+- Security: loopback only, `Host` check, `X-Fluffle` header on actions, CSP with per-page
+  nonce, report text inserted as text. No per-user authentication (see Known issues).
+
+Details: [dashboard guide](DASHBOARD.md).
+
+## Exit codes (current behavior)
+
+| Code | `fluffle review` | `fluffle request` |
+| --- | --- | --- |
+| 0 | Success or dry run | Every attempt succeeded |
+| 1 | Review or infrastructure failure | Highest code across attempts |
+| 2 | Usage or settings error; nothing started | Same |
+| 64 | Bad runner input | — |
+| 75 | Only from the runner when `--wait` is set and the slot was taken; the host waits again | Any refusal, including a provider plan limit |
+| 76 | CodeRabbit plan limit (slot refunded) | Mapped to 75 |
+| 77 | HEAD moved after it was pinned | — |
+| 78 | Profile not signed in | Same |
+| 130 | Interrupted | Same; one stopped attempt makes the request return 130 |
+
+The roadmap item [2.6](../ROADMAP.md#2-release-blocking-fixes) will replace this with one
+contract.
+
+## Known issues
+
+Tracked in the [roadmap](../ROADMAP.md). Until fixed:
+
+- Profile names that differ only by case share one credential and report folder on
+  case-insensitive filesystems (macOS and Windows defaults). Use names that differ in letters.
+- The first `request start` or `fluffle dash` can create state with default permissions.
+  Run `fluffle setup` first.
+- Do not name a profile `evidence`.
+- `request start --uncommitted` still requires `--base`; the value is ignored and HEAD is used.
+  Pass `--base HEAD`.
+- Dashboard **Run again** and **Start** review the whole repository with default options; the
+  original `--base`, `--dir`, and `--agent` are not reused.
+- The live dashboard does not authenticate local users. Use it only on a machine where you
+  are the only user.
+- A damaged `request.json` makes `request list` and the dashboard fail.
+- A `profiles.conf` in the current directory is used automatically.
+- In `batch`, a job for a free profile can wait behind a job for a full profile.
+- `fluffle logs` does not show a retained log when no report exists; the dashboard does.
+- Root-relative paths work for `request start` and `add` but not for `review` and `batch`
+  run from outside the root. Use absolute paths.
+- Review containers have no CPU, memory, or process limits.
+- Nothing prunes old reports, logs, saved inputs, or create-fence containers.

@@ -21,13 +21,21 @@ uv run --locked ruff check .
 uv run --locked python scripts/check.py --mode full
 ```
 
-The full gate checks branch coverage, formatting, lint, forbidden files, secrets, and the
-container entrypoint. It requires 100% branch coverage. When changing hooks, also run
+The full gate runs the tests with 100% branch coverage, Ruff format and lint, the PII and
+forbidden-file scan, gitleaks on the working tree and Git history, ShellCheck on the container
+entrypoint, and Bandit. The staged mode (used by the pre-commit hook) scans staged files
+for PII and secrets but runs tests and Ruff on the working tree. The entrypoint's behavior tests
+(`tests/test-runner-auth.sh`) need Docker and run in the CI image job, not in the local gate. The
+Git-history PII scan is a separate command: `uv run --locked python scripts/check_pii.py --history`.
+Some dashboard tests run JavaScript with Node and skip when Node is missing; install Node to run
+them. When changing hooks, also run
 `sh scripts/test-hooks.sh`. It exercises the hooks in a temporary repository.
 
 Use synthetic paths, account names, and repositories in code, tests, and issue reports.
 Keep credentials, reports, personal information, and screenshots with live data out of Git.
-Add a private, ignored `.pii-denylist` if you want to scan for local identifiers.
+Add a private, ignored `.pii-denylist` if you want to scan for local identifiers, or point
+`FLUFFLE_PII_DENYLIST` at a list kept elsewhere. `FLUFFLE_PII_ALLOWED_EMAILS` (comma-separated)
+lists addresses the owner approved for publication; keep them out of tracked files.
 
 Tests use temporary directories and mock Docker, GitHub, and network services. If a change
 affects platform behavior, state which systems you tested. Follow
@@ -38,6 +46,11 @@ affects platform behavior, state which systems you tested. Follow
 Keep the Dockerfile and entrypoint under `src/fluffle/image/`. Explain changes to mounts,
 environment variables, and container capabilities in the pull request. A CodeRabbit CLI
 upgrade should include the result of the runner image build and a version check.
+
+## Roadmap
+
+Work comes from [ROADMAP.md](ROADMAP.md), in order. A pull request that completes an item marks it
+`[x]` and meets its acceptance checks. Do not add commit IDs or private evidence to the roadmap.
 
 ## Security reports and releases
 
