@@ -94,8 +94,9 @@ Settings folder (default `~/.fluffle`): `profiles.conf`.
 
 Everything under `secrets/` is credential material. Review containers mount it read-only. `login`
 and `upstream` use a temporary writable copy, and `status --show-account` prints the account
-identity in your terminal. `docker-targets/` can also hold Docker TLS material. Nothing in the state
-folder is pruned automatically (roadmap 0.1 item 2).
+identity in your terminal. `docker-targets/` can also hold Docker TLS material. Retained logs in `logs/` are
+deleted after seven days, when a later review finishes. Nothing else in the state folder is pruned
+automatically (roadmap 0.1 item 2).
 
 ## Quota
 

@@ -86,8 +86,9 @@ Use `fluffle --docker-context <context> doctor` to check a particular context.
 The default settings file is `~/.fluffle/profiles.conf` on macOS, Linux, and Windows.
 Fluffle checks `--config`, `FLUFFLE_CONFIG`, and an existing `./profiles.conf` before using it.
 Because a `profiles.conf` in the current directory is used automatically, do not run Fluffle from
-inside a checkout you did not write (roadmap 2.10). `fluffle setup --check` currently inspects only
-the default settings file.
+inside a checkout you did not write (roadmap 2.10). `fluffle setup --check` uses the
+Docker context from the selected settings file, but its "settings file exists" check looks only at
+the default `~/.fluffle/profiles.conf` (roadmap 2.10).
 Fluffle stores reports, credentials and quota data in `~/.fluffle/state` by default.
 Set `--state-dir`, `FLUFFLE_STATE_DIR` or the `state` record to override it, in that order.
 
@@ -311,7 +312,7 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 
 ## The dashboard
 
-`fluffle dashboard` writes a self-contained `dashboard.html` into the state directory. It has no network dependencies.
+`fluffle dashboard` writes a read-only `dashboard.html` into the state directory. It has no network dependencies and links to report files by relative path, so move them together.
 
 `fluffle dashboard --serve` serves a live page on `http://127.0.0.1:8765/`.
 

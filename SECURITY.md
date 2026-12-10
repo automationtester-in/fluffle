@@ -31,7 +31,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 - A `profiles.conf` in the current directory is used automatically. Do not run Fluffle from
   inside a checkout you did not write.
 - The first `request start` or `fluffle dash` can create the state folder with default
-  permissions. Run `fluffle setup` first so it is created private. `dashboard.html` contains
+  permissions. Create the effective state folder with mode 0700 before you use them; `fluffle setup`
+  does this only for the default `~/.fluffle`, not for a custom `state` path. `dashboard.html` contains
   repository names and results.
 - The runner downloads CodeRabbit's installer when building the image. The installer verifies
   the pinned CLI release's signed checksums. The download still relies on the vendor's

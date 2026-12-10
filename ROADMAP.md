@@ -151,7 +151,10 @@ so recording them does not change the candidate. Tick them here in one commit af
 - [ ] **4.3 Live two-profile acceptance (owner-run, real accounts).** Record privately with
   SHA, CodeRabbit CLI version, date, and outcome per step:
   1. `fluffle setup` passes on a clean user account.
-  2. `fluffle status --show-account` shows two different CodeRabbit identities.
+  2. Create profiles A and B (`fluffle add REPO --profile A`, then a second profile in
+     `profiles.conf` or the dashboard), sign each in with `fluffle login A` and
+     `fluffle login B`, and confirm `fluffle status --show-account` shows two different
+     CodeRabbit identities.
   3. In a second terminal, run `fluffle request start . --base main --profile A --profile B`
      (it waits until both attempts finish). It gives one request ID and two run IDs, both
      visible in the dashboard with provider and profile.

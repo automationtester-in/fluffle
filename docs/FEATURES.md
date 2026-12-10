@@ -117,7 +117,8 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - Profile names that differ only by case share one credential and report folder on
   case-insensitive filesystems (macOS and Windows defaults). Use names that differ in letters.
 - The first `request start` or `fluffle dash` can create state with default permissions.
-  Run `fluffle setup` first.
+  Create the state folder yourself with mode 0700 first (`fluffle setup` only does this for the
+  default `~/.fluffle`).
 - Do not name a profile `evidence`.
 - `request start --uncommitted` still requires `--base`; the value is ignored and HEAD is used.
   Pass `--base HEAD`.
@@ -132,4 +133,5 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - Root-relative paths work for `request start` and `add` but not for `review` and `batch`
   run from outside the root. Use absolute paths.
 - Review containers have no CPU, memory, or process limits.
-- Nothing prunes old reports, logs, saved inputs, or create-fence containers.
+- Nothing prunes old reports, launch logs, saved inputs, or create-fence containers. Retained
+  review logs are deleted after seven days.

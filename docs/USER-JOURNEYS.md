@@ -106,7 +106,8 @@ summary lists each job's exit code.
 
 ### 13. Share or keep a snapshot
 
-`fluffle dashboard` writes a self-contained `dashboard.html` in the state folder. It contains
+`fluffle dashboard` writes a read-only `dashboard.html` index in the state folder. It links to the
+report files by relative path, so keep them next to it if you move it. It contains
 private repository names and results; keep it private.
 
 ## Not yet possible

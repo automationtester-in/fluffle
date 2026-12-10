@@ -45,7 +45,8 @@ changes, and rerun checks that depend on the changed contents.
 
 The repository is public. Publication stays on hold until the owner approves the exact commit
 and version. Follow the order in [ROADMAP.md](../ROADMAP.md#milestone-001-first-release): fixes,
-then candidate checks on one SHA, then publishing setup, then approval. Any source change after
+then publishing setup (package URLs, repository settings, changelog), then candidate checks on one
+SHA, then approval. Any source change after
 candidate checks start, including a docs change, restarts them.
 
 CodeQL runs analysis on private and public repositories. Public repositories

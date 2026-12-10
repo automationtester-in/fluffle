@@ -86,8 +86,9 @@ are not reused ([roadmap 2.7](../ROADMAP.md#2-release-blocking-fixes)). The stan
 Select **New review request** to choose the repository, base revision, and one or
 more reviewer profiles. The checklist groups profiles by provider and shows
 each profile's free slots and next slot when full. Select **Review local edits against saved HEAD** to review the working-tree
-changes against the saved HEAD. The base revision field is still required in this mode but
-is not used; HEAD is the effective base ([roadmap 2.4](../ROADMAP.md#2-release-blocking-fixes)).
+changes against the saved HEAD. The base revision field is still required in this mode
+and must name a revision that exists, because Fluffle resolves it; enter `HEAD`. The review
+compares against HEAD ([roadmap 2.4](../ROADMAP.md#2-release-blocking-fixes)).
 Select **Include untracked files** to include files that Git does not ignore.
 Waiting is off by default. The selection summary shows which profiles have reached their rolling-hour target. By default
 the request still asks CodeRabbit to review and records the provider’s result. Fluffle uses
