@@ -83,8 +83,8 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   context switch.
   Docs: DASHBOARD, README (stop).
 - [ ] **2.6 One exit-code contract.** Define the exit codes for `review`, `batch`, and
-  `request` and make the code match. Today `review` can no longer return 75, returns
-  undocumented 76 and 77, and `request` maps every refusal to 75 and returns the highest
+  `request` and make the code match. Today `review` never returns 75 but returns 76 and 77,
+  while `request` maps every refusal, including a plan limit, to 75 and returns the highest
   code across attempts.
   AC: a table-driven test asserts each command's code for success, review failure, local
   target refusal (`--wait`), provider plan limit, HEAD moved, not signed in, bad input, and

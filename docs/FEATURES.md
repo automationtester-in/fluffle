@@ -25,7 +25,7 @@ image. A *profile* is one CodeRabbit account with its own sign-in and hourly tar
 | Sign-in state | `fluffle status [PROFILE] [--show-account]` | `--show-account` prints the CodeRabbit identity in the terminal. |
 | Profiles and usage | `fluffle list [--json]` | Profiles, sign-in state, hourly use, provider plan limit if known, repositories. |
 | Provider allowance | `fluffle usage PROFILE [--agent]` | CodeRabbit's own allowance and billing-period usage. |
-| Provider commands | `fluffle upstream [--repo] [--write-repo] [--persist-home] PROFILE -- CMD` | Runs an allowlisted CodeRabbit command (for example `auth org`, `usage`, `config`, `pullrequest`) in the runner. `review` and `update` are refused. |
+| Provider commands | `fluffle upstream [--repo REPO] [--write-repo] [--persist-home] PROFILE -- CMD` | Runs an allowlisted CodeRabbit command (for example `auth org`, `usage`, `config`, `pullrequest`) in the runner. `review` and `update` are refused. |
 
 Owner detection works for GitHub remotes only. For any other remote, pass `--profile`.
 
@@ -33,7 +33,7 @@ Owner detection works for GitHub remotes only. For any other remote, pass `--pro
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| One review | `fluffle review REPO [--profile] [--wait] [--preflight] [--dry-run] [--max-files N] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, `--agent`, and `--api-key` pass through. |
+| One review | `fluffle review REPO [--profile NAME] [--wait] [--preflight] [--dry-run] [--max-files N] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, `--agent`, and `--api-key` pass through. |
 | Dry run | `--dry-run` | Prints the container command with `--api-key` redacted. |
 | Scope checks | automatic | Refuses broken worktree metadata and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |

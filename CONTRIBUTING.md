@@ -28,7 +28,8 @@ for PII and secrets but runs tests and Ruff on the working tree. The entrypoint'
 (`tests/test-runner-auth.sh`) need Docker and run in the CI image job, not in the local gate. The
 Git-history PII scan is a separate command: `uv run --locked python scripts/check_pii.py --history`.
 Some dashboard tests run JavaScript with Node and skip when Node is missing; install Node to run
-them. When changing hooks, also run
+them. The test summary in the gate output shows the number of skipped tests; report skips as
+checks that did not run (AGENTS.md rule 6). When changing hooks, also run
 `sh scripts/test-hooks.sh`. It exercises the hooks in a temporary repository.
 
 Use synthetic paths, account names, and repositories in code, tests, and issue reports.

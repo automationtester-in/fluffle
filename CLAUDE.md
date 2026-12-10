@@ -4,8 +4,8 @@ Read `AGENTS.md` first. It is the source of truth for this repository: layout, c
 conventions. Everything below is only what is specific to Claude Code.
 
 - Before you say a change is done, run `uv run --locked python scripts/check.py --mode full` and report the result.
-- Before you finish a task that changes the repository, read `ROADMAP.md` and update the item you
-  touched (AGENTS.md rule 11).
+- When a task completes or advances a roadmap item, update that item in `ROADMAP.md` before you
+  finish (AGENTS.md rule 11).
 - For a CodeRabbit review, maintainers use their `fluffle` skill if installed; otherwise use
   `fluffle review`. Never run `coderabbit` directly.
 - Commit finished, gate-green work on a branch without asking; push only when asked. Use the

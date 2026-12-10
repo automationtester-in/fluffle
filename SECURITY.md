@@ -5,6 +5,7 @@
 Use GitHub's **Report a vulnerability** option on the repository's Security tab. That form is not
 enabled yet (roadmap 3.2). Until it is, open a public issue that asks the maintainer for a private
 contact and contains no details of the problem. Do not describe a vulnerability in a public issue.
+Conduct reports use the same route (see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)).
 
 Include the affected version, platform, command or endpoint, and the impact you observed.
 Use placeholders for repository names, paths, and profile identities. Keep credentials

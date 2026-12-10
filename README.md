@@ -247,7 +247,11 @@ Current behavior. Roadmap item 2.6 will make these one contract across commands.
 
 ## Parallel reviews and batches
 
-Several reviews can run at once, and different profiles run in parallel. Within a batch, each profile runs at most its hourly target concurrently. Each container records its slot under a file lock on the profile's ledger, so the count is exact. The target is enforced only with `--wait`; without it, Fluffle warns and submits. In a batch, a job for a free profile can currently wait behind a job for a full profile (roadmap 0.1 item 1).
+Several reviews can run at once, and different profiles run in parallel. Two separate rules apply:
+
+- **Concurrency (batch only, always on):** within one `fluffle batch`, at most N jobs run at the same time for a profile, where N is the number in the profile's `profile` record, and at most `--jobs` run overall.
+- **Rolling-hour target (all reviews):** each container records its start under a file lock on the profile's ledger, so the count is exact. Without `--wait`, Fluffle warns at the target and submits anyway. With `--wait`, it waits for a free slot.
+ In a batch, a job for a free profile can currently wait behind a job for a full profile (roadmap 0.1 item 1).
 
 Put the jobs in a file (outside the repository if it names your repositories), one per line:
 
