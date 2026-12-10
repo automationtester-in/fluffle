@@ -152,12 +152,16 @@ so recording them does not change the candidate. Tick them here in one commit af
   SHA, CodeRabbit CLI version, date, and outcome per step:
   1. `fluffle setup` passes on a clean user account.
   2. `fluffle status --show-account` shows two different CodeRabbit identities.
-  3. `fluffle request start . --base main --profile A --profile B` gives one request ID and
-     two run IDs, both visible in the dashboard with provider and profile.
-  4. One attempt is stopped while the other completes; its report is readable with
-     `fluffle logs RUN` and in the dashboard.
-  5. After a branch switch, `fluffle request add REQ --profile C` reviews the saved input.
-  6. `fluffle request retry` creates a new run ID linked to the previous attempt.
+  3. In a second terminal, run `fluffle request start . --base main --profile A --profile B`
+     (it waits until both attempts finish). It gives one request ID and two run IDs, both
+     visible in the dashboard with provider and profile.
+  4. While both attempts run, stop B's attempt from the first terminal with
+     `fluffle request stop REQ RUN_B`. A's attempt completes, and its report is readable with
+     `fluffle logs RUN_A` and in the dashboard.
+  5. Switch branches, then `fluffle request retry REQ RUN_B`. The retry has a new run ID linked
+     to the stopped attempt and reviews the saved input, not the new branch.
+  6. If a third profile C is configured, `fluffle request add REQ --profile C` also reviews the
+     saved input. Without one, record this step as not run; synthetic tests cover it.
   7. A request with `--uncommitted --include-untracked` restores the same patch checksum.
   8. Killing the worker mid-review leaves Retry blocked until cleanup is confirmed.
   The second profile may review on CodeRabbit's free allowance; its findings confirm
