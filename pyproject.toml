@@ -40,6 +40,7 @@ fluffle = "fluffle.cli:main"
 dev = [
   "bandit==1.9.4",
   "coverage==7.18.0",
+  "markdown-it-py==4.3.0",
   "pip-audit==2.10.1",
   "ruff==0.17.6",
   "twine==7.0.0",

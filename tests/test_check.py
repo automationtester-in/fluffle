@@ -1,6 +1,9 @@
 """The test subprocess must use fixture repositories even when Git invokes the gate."""
 
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from scripts import check
@@ -25,3 +28,54 @@ class CheckEnvironmentTests(unittest.TestCase):
                 self.assertEqual(check.run(lint_step, skip_missing=False), "pass")
                 lint_env = run.call_args.kwargs["env"]
                 self.assertEqual(lint_env["GIT_INDEX_FILE"], "hook-index")
+
+
+class MarkdownLinkGateTests(unittest.TestCase):
+    def _gate(self, root: Path, mode: str) -> tuple[int, str]:
+        step = next(step for step in check.steps(mode) if step.name == "Markdown links and heading anchors")
+        result = subprocess.run(
+            [*step.cmd, "--root", str(root)], cwd=check.ROOT, capture_output=True, text=True, check=False
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def test_configured_gate_fails_for_broken_path_and_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text(
+                "[missing](absent.md) and [bad anchor](target.md#no-such-heading)\n\n"
+                '![diagram](missing.png) or <a href="missing.html">HTML</a>\n',
+                encoding="utf-8",
+            )
+            (root / "target.md").write_text("# Available heading\n", encoding="utf-8")
+
+            for mode in ("staged", "full"):
+                with self.subTest(mode=mode):
+                    status, output = self._gate(root, mode)
+                    self.assertEqual(status, 1)
+                    self.assertIn("broken relative link: absent.md", output)
+                    self.assertIn("broken heading anchor #no-such-heading", output)
+                    self.assertIn("broken relative link: missing.png", output)
+                    self.assertIn("broken relative link: missing.html", output)
+
+    def test_configured_gate_accepts_relative_root_duplicate_unicode_and_code_links(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text(
+                "[root](/docs/guide.md#café_test)\n"
+                "[relative](docs/guide.md#same-heading-1)\n"
+                "[explicit](docs/guide.md#stable)\n"
+                "[image heading](docs/guide.md#-title)\n"
+                "\n~~~md\n[ignored](not-a-link.md)\n<a href='ignored.html'>Example</a>\n~~~\n",
+                encoding="utf-8",
+            )
+            docs = root / "docs"
+            docs.mkdir()
+            (docs / "logo.png").touch()
+            (docs / "guide.md").write_text(
+                '# Same heading\n# Same heading\n# Café_Test\n# ![Logo](logo.png) Title\n\n<a name="stable"></a>\n',
+                encoding="utf-8",
+            )
+
+            status, output = self._gate(root, "staged")
+
+        self.assertEqual(status, 0, output)

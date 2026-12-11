@@ -515,6 +515,7 @@ dependencies = [
 dev = [
     { name = "bandit" },
     { name = "coverage" },
+    { name = "markdown-it-py" },
     { name = "pip-audit" },
     { name = "ruff" },
     { name = "twine" },
@@ -531,6 +532,7 @@ requires-dist = [
 dev = [
     { name = "bandit", specifier = "==1.9.4" },
     { name = "coverage", specifier = "==7.18.0" },
+    { name = "markdown-it-py", specifier = "==4.3.0" },
     { name = "pip-audit", specifier = "==2.10.1" },
     { name = "ruff", specifier = "==0.17.6" },
     { name = "twine", specifier = "==7.0.0" },
