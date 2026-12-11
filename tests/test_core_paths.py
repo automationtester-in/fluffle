@@ -41,6 +41,7 @@ class ConfigErrorTests(unittest.TestCase):
             "profile only-name\n": "expected 'profile",
             "profile bad!name 3\n": "invalid profile name",
             "profile dup 3\nprofile dup 4\n": "duplicate profile",
+            "profile TeamA 3\nprofile teama 4\n": "profile 'teama' differs from 'TeamA' only by case",
             "profile p zero\n": "reviews-per-hour must be a positive integer",
             "profile p 0\n": "reviews-per-hour must be a positive integer",
             "profile p 3\nrepo projects/a\n": "expected 'repo",

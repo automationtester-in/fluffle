@@ -1382,6 +1382,39 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("existing profile", cap.text)
 
+    def test_a_new_profile_that_only_differs_by_case_is_refused(self) -> None:
+        before = self.ws.conf.read_text(encoding="utf-8")
+        with mock.patch.object(cli, "_logged_in", return_value=(True, None)):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "TEAM-A", "--yes"))
+        self.assertEqual(rc, 2)
+        self.assertIn("'TEAM-A' differs from 'team-a' only by case", cap.errtext)
+        self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+
+
+class ProfileNameCaseCollisionTests(unittest.TestCase):
+    """A settings file that holds two names differing only by case fails every command that loads it."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.ws.conf.write_text(
+            f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile TeamA 2\nprofile teama 2\n"
+            "repo projects/app TeamA\n",
+            encoding="utf-8",
+        )
+
+    def test_every_command_names_both_profiles_and_changes_nothing(self) -> None:
+        for argv in (
+            self.ws.argv("check-config"),
+            self.ws.argv("login", "TeamA"),
+            self.ws.argv("review", "projects/app"),
+            self.ws.argv("request", "start", "projects/app", "--base", "main", "--profile", "TeamA"),
+        ):
+            with self.subTest(argv=argv):
+                rc, cap = run(argv)
+                self.assertEqual(rc, 2)
+                self.assertIn("line 4: profile 'teama' differs from 'TeamA' only by case", cap.errtext)
+                self.assertIn("rename one of them in profiles.conf", cap.errtext)
+
 
 class SetupCommandTests(unittest.TestCase):
     """`fluffle setup` through main(). run_setup is replaced, and the settings folder is a temporary directory."""

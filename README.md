@@ -299,8 +299,9 @@ repo projects/service-one team-a
 
 Comments must be on their own line; a `#` after a value becomes part of the value.
 
-- Profile names start with a letter, digit, or `_`, then use letters, digits, `-`, and `_` (64 characters at most). Do not use
-  two names that differ only in case, and do not name a profile `evidence` (roadmap 2.1, 2.3).
+- Profile names start with a letter, digit, or `_`, then use letters, digits, `-`, and `_` (64 characters at most). Fluffle
+  refuses two names that differ only in case, because macOS and Windows defaults would give them
+  one credential folder and one report folder. Do not name a profile `evidence` (roadmap 2.3).
 - Optional records: `state <folder>` for the state folder and `context <name>` for the Docker
   context. Command-line options and environment variables override both.
 

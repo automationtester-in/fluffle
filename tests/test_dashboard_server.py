@@ -2805,6 +2805,12 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("_team", self.ws.config().profiles)
 
+    def test_provider_setup_refuses_a_name_that_only_differs_by_case(self) -> None:
+        status, body = self.srv.post("/api/setup/profile", {"profile": "TEAM-A", "limit": 3})
+        self.assertEqual(status, 400)
+        self.assertIn("'TEAM-A' differs from 'team-a' only by case", json.loads(body)["error"])
+        self.assertNotIn("TEAM-A", self.ws.config().profiles)
+
     def test_settings_path_replaced_by_directory_keeps_last_valid_config(self) -> None:
         self.ws.conf.unlink()
         self.ws.conf.mkdir()

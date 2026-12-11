@@ -114,8 +114,6 @@ contract.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- Profile names that differ only by case share one credential and report folder on
-  case-insensitive filesystems (macOS and Windows defaults). Use names that differ in letters.
 - The first `request start` or `fluffle dash` can create state with default permissions.
   Create the state folder yourself with mode 0700 first (`fluffle setup` only does this for the
   default `~/.fluffle`).
