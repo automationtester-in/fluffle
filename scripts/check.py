@@ -8,7 +8,7 @@ Modes:
 Missing tools fail the run by default, so a gate cannot pass silently. Pass --skip-missing to
 skip them on a laptop that lacks an optional tool; CI never uses that flag.
 
-Works on macOS, Windows, and Linux. Uses only the standard library.
+Works on macOS, Windows, and Linux. Markdown link parsing uses markdown-it-py from the dev group.
 """
 
 from __future__ import annotations
@@ -62,6 +62,7 @@ def steps(mode: str) -> list[Step]:
             "coverage",
             ("full",),
         ),
+        Step("Markdown links and heading anchors", [PY, "scripts/check_links.py"], None, ("staged", "full")),
         Step("coverage must be 100%", [PY, "-m", "coverage", "report"], "coverage", ("full",)),
         Step("ruff lint", ["ruff", "check", "."], "ruff", ("staged", "full")),
         Step("ruff format (check only)", ["ruff", "format", "--check", "."], "ruff", ("staged", "full")),

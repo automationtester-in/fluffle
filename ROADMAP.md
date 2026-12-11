@@ -37,7 +37,7 @@ The release still needs the fixes, live acceptance, and publishing setup below.
   until fixed.
   AC: no doc calls shipped behavior "planned"; no doc cites a commit that is not in public
   history; every relative link and anchor resolves.
-- [ ] **1.2 Link check in the gate.** Add a check to `scripts/check.py` that fails on a broken
+- [x] **1.2 Link check in the gate.** Add a check to `scripts/check.py` that fails on a broken
   relative link or anchor in `*.md` and `docs/*.md`.
   AC: a test feeds a broken link and a broken anchor and both fail the gate.
   Docs: CONTRIBUTING (gate contents).
