@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- State directories and files are created with owner-only modes on first use, including the first
+  `fluffle request start` and `fluffle dash`. The dashboard snapshot is written atomically and
+  replaces an existing permissive `dashboard.html` with a private file.
 - Settings refuse a profile name that differs from an existing one only by case, so macOS and
   Windows defaults can no longer give two profiles one credential and report folder. The rule
   applies when settings load (`check-config`, `login`, `review`, `request start`) and when a

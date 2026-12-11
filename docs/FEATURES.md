@@ -114,9 +114,6 @@ contract.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- The first `request start` or `fluffle dash` can create state with default permissions.
-  Create the state folder yourself with mode 0700 first (`fluffle setup` only does this for the
-  default `~/.fluffle`).
 - Do not name a profile `evidence`.
 - `request start --uncommitted` still requires `--base`; the value is ignored and HEAD is used.
   Pass `--base HEAD`.

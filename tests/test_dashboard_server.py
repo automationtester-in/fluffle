@@ -3794,6 +3794,33 @@ assert.equal(nodes["request-settings-error"].hidden, true);
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_snapshot_is_private_even_when_it_replaces_a_permissive_file(self) -> None:
+        import datetime
+
+        ws = Workspace(self)
+        previous = os.umask(0)
+        self.addCleanup(os.umask, previous)
+        target = ws.base / "fresh" / "state" / "dashboard.html"
+        dashboard.write_snapshot(ws.config(), ws.state, datetime.UTC, target)
+        self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(target.parent.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        os.chmod(target, 0o644)
+        dashboard.write_snapshot(ws.config(), ws.state, datetime.UTC, target)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def test_snapshot_write_failure_removes_temp_file(self) -> None:
+        import datetime
+
+        ws = Workspace(self)
+        target = ws.base / "snap" / "dashboard.html"
+        with mock.patch.object(dashboard.os, "replace", side_effect=OSError("boom")):
+            with self.assertRaisesRegex(OSError, "boom"):
+                dashboard.write_snapshot(ws.config(), ws.state, datetime.UTC, target)
+        self.assertFalse(target.with_name(target.name + ".tmp").exists())
+        self.assertFalse(target.exists())
+
     def test_snapshot_page_has_no_action_controls(self) -> None:
         ws = Workspace(self)
         import datetime

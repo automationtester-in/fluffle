@@ -54,7 +54,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   `login`, `review`, and `request start` with a message naming both profiles; tests cover
   each entry point.
   Docs: README (profile names), `profiles.conf.example`.
-- [ ] **2.2 Private state from the first write.** The state root, request store, and
+- [x] **2.2 Private state from the first write.** The state root, request store, and
   `dashboard.html` snapshot must be created private (0700 directories, 0600 files on POSIX)
   even when the first action is `request start` or `fluffle dash`.
   AC: tests create state through each first-write path under a permissive umask and assert

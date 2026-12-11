@@ -20,7 +20,7 @@ from urllib.parse import urlsplit, urlunsplit
 from fluffle import onboard
 from fluffle.config import ConfigError
 from fluffle.gitenv import git_checkout_environment
-from fluffle.state import State, file_lock, process_started, restrict, utc_iso
+from fluffle.state import State, ensure_private_dir, file_lock, process_started, restrict, utc_iso
 
 T = TypeVar("T")
 
@@ -190,7 +190,7 @@ class RequestStore:
         existing = [(path, identity) for path in entries if (identity := _entry_identity(path)) is not None]
         if not existing:
             return
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ensure_private_dir(self.root)
         for source, identity in existing:
             self._move_legacy_entry(source, self.root / source.name, identity)
 
@@ -217,7 +217,7 @@ class RequestStore:
             raise ConfigError("invalid request or run id")
 
     def _write(self, path: Path, value: object) -> None:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ensure_private_dir(path.parent)
         fd, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -303,7 +303,7 @@ class RequestStore:
             "shallow": shallow,
             "object_format": _git(repo, "rev-parse", "--show-object-format").strip(),
         }
-        self.records.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ensure_private_dir(self.records)
         with tempfile.TemporaryDirectory(prefix=".capture-", dir=self.records) as staging:
             target = Path(staging) / "input"
             target.mkdir(mode=0o700)
@@ -331,7 +331,7 @@ class RequestStore:
         inputs = [row[field] for field in ("repository", "head", "base", "object_format", "shallow")]
         key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
         cache = self.root / "packs"
-        cache.mkdir(mode=0o700, exist_ok=True)
+        ensure_private_dir(cache)
         saved = cache / f"{key}.pack"
         with file_lock(cache / f"{key}.lock", timeout=310):
             if _shallow_boundary(repo) != row["shallow"]:

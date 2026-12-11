@@ -127,6 +127,17 @@ class RequestStoreTests(unittest.TestCase):
             RequestStore(state)
         self.assertTrue((legacy / "records" / "legacy.json").is_file())
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_first_request_creates_private_state_under_a_permissive_umask(self) -> None:
+        previous = os.umask(0)
+        self.addCleanup(os.umask, previous)
+        state = State(self.root / "fresh-state")
+        store = RequestStore(state)
+        request = store.create(self.repo, "example/repo", base="HEAD")
+        for directory in (state.root, store.root, store.records, store.root / "packs"):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700, directory)
+        self.assertEqual((store.records / request["id"] / "request.json").stat().st_mode & 0o777, 0o600)
+
     def test_add_runs_rejects_duplicate_profiles(self) -> None:
         request = self.store.create(self.repo, "example/repo", base="HEAD")
         with self.assertRaisesRegex(ConfigError, "Choose each profile only once"):

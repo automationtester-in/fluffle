@@ -46,8 +46,10 @@ from fluffle.state import (
     REQUEST_ID_RE,
     RETAINED_LOG_SECONDS,
     State,
+    ensure_private_dir,
     make_request_id,
     parse_utc_iso,
+    restrict,
 )
 
 MAX_REPORT_BYTES = 5 * 1024 * 1024
@@ -258,8 +260,19 @@ def render_html(data: dict, *, served: bool, nonce: str = "", grouped_actions: b
 
 def write_snapshot(config: Config, state: State, tz: tzinfo, path: Path) -> Path:
     data = collect(config, state, tz, recover_requests=False)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_html(data, served=False), encoding="utf-8")
+    html = render_html(data, served=False)
+    ensure_private_dir(path.parent)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(html)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+    restrict(path, 0o600)
     return path
 
 
@@ -1537,7 +1550,7 @@ def spawn(
     The review process records its own result in the run index, so nothing waits on it here.
     Return the launch id, which the page polls until the runner accepts or refuses it.
     """
-    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ensure_private_dir(log_dir)
     _prune_launch_logs(log_dir)
     stamp = make_request_id()
     log_path = log_dir / f"{stamp}.log"

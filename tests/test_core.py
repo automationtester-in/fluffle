@@ -83,6 +83,27 @@ class StateTests(unittest.TestCase):
         path = self.state.review_dir("a") / ".ledger"
         path.write_text("".join(f"{s}\n" for s in stamps), encoding="utf-8")
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_first_write_creates_private_directories_under_a_permissive_umask(self) -> None:
+        previous = os.umask(0)
+        self.addCleanup(os.umask, previous)
+        state = State(Path(self._tmp.name) / "fresh" / "state")
+        state.ensure_profile("a")
+        state.mark_running("req-1", {"status": "waiting"})
+        with state.transition():
+            pass
+        state.append_run({"request_id": "req-1", "profile": "a"})
+        for directory in (
+            state.root.parent,
+            state.root,
+            state.secrets_dir / "a" / "home",
+            state.data_dir / "a",
+            state.running_dir(),
+        ):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700, directory)
+        self.assertEqual((state.running_dir() / "req-1.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(state.runs_csv.stat().st_mode & 0o777, 0o600)
+
     def test_evidence_is_private_and_legacy_or_damaged_records_are_missing(self) -> None:
         self.state.write_evidence("review-1", {"provider": "coderabbit"})
         path = self.state.data_dir / "evidence" / "review-1.json"
