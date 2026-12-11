@@ -43,8 +43,6 @@ def _plain_heading(tokens: list[Token]) -> str:
             parts.append(token.content)
         elif token.type in ("softbreak", "hardbreak"):
             parts.append(" ")
-        elif token.type == "image":
-            parts.append(token.content)
     return "".join(parts)
 
 

@@ -64,13 +64,15 @@ class MarkdownLinkGateTests(unittest.TestCase):
                 "[root](/docs/guide.md#café_test)\n"
                 "[relative](docs/guide.md#same-heading-1)\n"
                 "[explicit](docs/guide.md#stable)\n"
+                "[image heading](docs/guide.md#-title)\n"
                 "\n~~~md\n[ignored](not-a-link.md)\n<a href='ignored.html'>Example</a>\n~~~\n",
                 encoding="utf-8",
             )
             docs = root / "docs"
             docs.mkdir()
+            (docs / "logo.png").touch()
             (docs / "guide.md").write_text(
-                '# Same heading\n# Same heading\n# Café_Test\n\n<a name="stable"></a>\n',
+                '# Same heading\n# Same heading\n# Café_Test\n# ![Logo](logo.png) Title\n\n<a name="stable"></a>\n',
                 encoding="utf-8",
             )
 
