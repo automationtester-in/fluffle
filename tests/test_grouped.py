@@ -968,15 +968,26 @@ class GroupedTests(unittest.TestCase):
             self.assertEqual(self.coordinator.execute(request["id"], runs), EXIT_QUOTA)
         self.assertEqual(self.coordinator.store.runs(request["id"])[0]["reason"], "hourly allowance is full")
         request, runs = self.create()
+        watcher_polled = threading.Event()
+        cancel_requested = self.workspace.state.cancel_requested
+
+        def observe_cancel_marker(run_id: str) -> bool:
+            requested = cancel_requested(run_id)
+            watcher_polled.set()
+            return requested
 
         def stop_from_another_process(*args, **kwargs):
             run_id = kwargs["request_id"]
+            self.assertTrue(watcher_polled.wait(10))
             self.workspace.state.request_cancel(run_id)
             cancel = kwargs["cancellation"]
             self.assertTrue(cancel.wait(10))
             return EXIT_INTERRUPTED
 
-        with patch("fluffle.grouped.run_review", side_effect=stop_from_another_process):
+        with (
+            patch.object(self.workspace.state, "cancel_requested", side_effect=observe_cancel_marker),
+            patch("fluffle.grouped.run_review", side_effect=stop_from_another_process),
+        ):
             self.assertEqual(self.coordinator.execute(request["id"], runs), EXIT_INTERRUPTED)
 
         request, runs = self.create()

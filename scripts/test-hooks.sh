@@ -12,11 +12,11 @@ done
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# Copy only what the gate needs. The hook runs scripts/check.py --mode staged in this copy.
+# The staged gate checks the Markdown in this working tree, so include its link targets.
 mkdir -p "$WORK/r"
 cp -R "$REPO_ROOT/.githooks" "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/tests" \
   "$REPO_ROOT/.gitleaks.toml" "$REPO_ROOT/pyproject.toml" "$REPO_ROOT/uv.lock" \
-  "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" "$REPO_ROOT/SECURITY.md" "$WORK/r/"
+  "$REPO_ROOT"/*.md "$REPO_ROOT/docs" "$REPO_ROOT/LICENSE" "$WORK/r/"
 cp "$REPO_ROOT/.gitignore" "$WORK/r/" 2>/dev/null || true
 cd "$WORK/r"
 git init -q .
@@ -28,7 +28,8 @@ git config user.email "hook-test@example.invalid"
 # 1. A clean file must be accepted.
 echo "hello" > notes.txt
 git add notes.txt
-if ! git commit -q -m "clean change" >/dev/null 2>&1; then
+if ! git commit -q -m "clean change" >"$WORK/clean-commit.log" 2>&1; then
+  cat "$WORK/clean-commit.log"
   echo "FAIL: a clean commit was refused"
   exit 1
 fi
