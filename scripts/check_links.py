@@ -6,11 +6,29 @@ from __future__ import annotations
 import argparse
 import sys
 import unicodedata
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
+
+
+class _HTMLDestinations(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[str] = []
+        self.anchors: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if tag in ("a", "img"):
+            destination = attributes.get("href" if tag == "a" else "src")
+            if destination is not None:
+                self.links.append(destination)
+        for anchor in (attributes.get("id"), attributes.get("name") if tag == "a" else None):
+            if anchor:
+                self.anchors.add(anchor)
 
 
 def markdown_files(root: Path) -> list[Path]:
@@ -48,6 +66,7 @@ def _document(file: Path) -> tuple[list[tuple[str, str]], set[str]]:
     tokens = MarkdownIt().enable(["table", "strikethrough"]).parse(source)
     links: list[tuple[str, str]] = []
     headings: set[str] = set()
+    html = _HTMLDestinations()
     for index, token in enumerate(tokens):
         if token.type == "heading_open" and index + 1 < len(tokens) and tokens[index + 1].type == "inline":
             base = heading_slug(_plain_heading(tokens[index + 1].children or []))
@@ -57,13 +76,18 @@ def _document(file: Path) -> tuple[list[tuple[str, str]], set[str]]:
                 suffix += 1
                 slug = f"{base}-{suffix}"
             headings.add(slug)
-        if token.type == "inline":
-            for child in token.children or []:
-                if child.type == "link_open":
-                    href = child.attrGet("href")
-                    if href is not None:
-                        links.append((href, str(token.map[0] + 1) if token.map else ""))
-    return links, headings
+        location = str(token.map[0] + 1) if token.map else ""
+        for child in token.children or [token]:
+            if child.type in ("link_open", "image"):
+                destination = child.attrGet("href" if child.type == "link_open" else "src")
+                if destination is not None:
+                    links.append((destination, location))
+            elif child.type in ("html_inline", "html_block"):
+                html.feed(child.content)
+                links.extend((destination, location) for destination in html.links)
+                html.links.clear()
+    html.close()
+    return links, headings | html.anchors
 
 
 def check(root: Path) -> list[str]:
@@ -78,23 +102,28 @@ def check(root: Path) -> list[str]:
             continue
         heading_cache[source.resolve()] = headings
         for href, location in links:
-            parsed = urlsplit(href)
+            source_location = f"{source.relative_to(root)}:{location}" if location else str(source.relative_to(root))
+            try:
+                parsed = urlsplit(href)
+            except ValueError:
+                diagnostics.append(f"{source_location}: invalid link: {href}")
+                continue
             if parsed.scheme or parsed.netloc or href.startswith("//"):
                 continue
             target_path = unquote(parsed.path)
-            if target_path.startswith("/"):
-                target = (root / target_path.lstrip("/")).resolve()
-            else:
-                target = (source.parent / target_path).resolve() if target_path else source.resolve()
+            base = root if target_path.startswith("/") else source.parent
+            try:
+                target = (base / target_path.lstrip("/")).resolve() if target_path else source.resolve()
+            except (OSError, RuntimeError, ValueError):
+                diagnostics.append(f"{source_location}: invalid link path: {href}")
+                continue
             try:
                 target.relative_to(root)
             except ValueError:
-                suffix = f":{location}" if location else ""
-                diagnostics.append(f"{source.relative_to(root)}{suffix}: link escapes repository: {href}")
+                diagnostics.append(f"{source_location}: link escapes repository: {href}")
                 continue
             if not target.exists():
-                suffix = f":{location}" if location else ""
-                diagnostics.append(f"{source.relative_to(root)}{suffix}: broken relative link: {href}")
+                diagnostics.append(f"{source_location}: broken relative link: {href}")
                 continue
             fragment = unquote(parsed.fragment)
             if fragment and target.suffix.lower() == ".md":
@@ -107,8 +136,7 @@ def check(root: Path) -> list[str]:
                     heading_cache[target] = target_headings
                 if fragment not in heading_cache[target]:
                     diagnostics.append(
-                        f"{source.relative_to(root)}{':' + location if location else ''}: broken heading anchor "
-                        f"#{fragment} in {target.relative_to(root)}"
+                        f"{source_location}: broken heading anchor #{fragment} in {target.relative_to(root)}"
                     )
     return diagnostics
 

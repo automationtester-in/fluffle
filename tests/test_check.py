@@ -3,7 +3,6 @@
 import subprocess
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -32,25 +31,31 @@ class CheckEnvironmentTests(unittest.TestCase):
 
 
 class MarkdownLinkGateTests(unittest.TestCase):
-    def _gate(self, root: Path) -> tuple[int, str]:
-        step = next(step for step in check.steps("staged") if step.name == "Markdown links and heading anchors")
-        step = replace(step, cmd=[*step.cmd, "--root", str(root)])
-        result = subprocess.run(step.cmd, cwd=check.ROOT, capture_output=True, text=True, check=False)
+    def _gate(self, root: Path, mode: str) -> tuple[int, str]:
+        step = next(step for step in check.steps(mode) if step.name == "Markdown links and heading anchors")
+        result = subprocess.run(
+            [*step.cmd, "--root", str(root)], cwd=check.ROOT, capture_output=True, text=True, check=False
+        )
         return result.returncode, result.stdout + result.stderr
 
     def test_configured_gate_fails_for_broken_path_and_anchor(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "README.md").write_text(
-                "[missing](absent.md) and [bad anchor](target.md#no-such-heading)\n", encoding="utf-8"
+                "[missing](absent.md) and [bad anchor](target.md#no-such-heading)\n\n"
+                '![diagram](missing.png) or <a href="missing.html">HTML</a>\n',
+                encoding="utf-8",
             )
             (root / "target.md").write_text("# Available heading\n", encoding="utf-8")
 
-            status, output = self._gate(root)
-
-        self.assertEqual(status, 1)
-        self.assertIn("broken relative link: absent.md", output)
-        self.assertIn("broken heading anchor #no-such-heading", output)
+            for mode in ("staged", "full"):
+                with self.subTest(mode=mode):
+                    status, output = self._gate(root, mode)
+                    self.assertEqual(status, 1)
+                    self.assertIn("broken relative link: absent.md", output)
+                    self.assertIn("broken heading anchor #no-such-heading", output)
+                    self.assertIn("broken relative link: missing.png", output)
+                    self.assertIn("broken relative link: missing.html", output)
 
     def test_configured_gate_accepts_relative_root_duplicate_unicode_and_code_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -58,13 +63,17 @@ class MarkdownLinkGateTests(unittest.TestCase):
             (root / "README.md").write_text(
                 "[root](/docs/guide.md#café_test)\n"
                 "[relative](docs/guide.md#same-heading-1)\n"
-                "\n~~~md\n[ignored](not-a-link.md)\n~~~\n",
+                "[explicit](docs/guide.md#stable)\n"
+                "\n~~~md\n[ignored](not-a-link.md)\n<a href='ignored.html'>Example</a>\n~~~\n",
                 encoding="utf-8",
             )
             docs = root / "docs"
             docs.mkdir()
-            (docs / "guide.md").write_text("# Same heading\n# Same heading\n# Café_Test\n", encoding="utf-8")
+            (docs / "guide.md").write_text(
+                '# Same heading\n# Same heading\n# Café_Test\n\n<a name="stable"></a>\n',
+                encoding="utf-8",
+            )
 
-            status, output = self._gate(root)
+            status, output = self._gate(root, "staged")
 
         self.assertEqual(status, 0, output)
