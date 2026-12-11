@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Settings refuse a profile name that differs from an existing one only by case, so macOS and
+  Windows defaults can no longer give two profiles one credential and report folder. The rule
+  applies when settings load (`check-config`, `login`, `review`, `request start`) and when a
+  profile is created by `fluffle add` or the dashboard.
 - Documentation: the roadmap is now an ordered 0.0.1 checklist with acceptance checks. New
   `docs/FEATURES.md` lists every shipped command, the current exit codes, and known issues.
   User journeys describe grouped requests as shipped. README, AGENTS, ARCHITECTURE, DASHBOARD,

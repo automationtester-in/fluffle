@@ -152,6 +152,14 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
             check_profile_name(name, lineno)
             if name in profiles:
                 raise ConfigError(f"line {lineno}: duplicate profile '{name}'")
+            # macOS and Windows defaults fold case, so 'TeamA' and 'teama' would share one
+            # credential folder and one report folder.
+            for existing in profiles:
+                if existing.casefold() == name.casefold():
+                    raise ConfigError(
+                        f"line {lineno}: profile '{name}' differs from '{existing}' only by case; "
+                        "rename one of them in profiles.conf"
+                    )
             try:
                 limit = int(limit_text)
             except ValueError:

@@ -46,7 +46,7 @@ The release still needs the fixes, live acceptance, and publishing setup below.
 
 One pull request each, gate green, docs updated in the same pull request. Order is by risk.
 
-- [ ] **2.1 Distinct profiles stay distinct on case-insensitive filesystems.** Today
+- [x] **2.1 Distinct profiles stay distinct on case-insensitive filesystems.** Today
   `TeamA` and `teama` are separate profiles in `profiles.conf` but share one credential and
   report directory on macOS and Windows default volumes.
   AC: config parsing, `fluffle add`, and dashboard profile creation reject a name that
