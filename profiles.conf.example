@@ -7,7 +7,7 @@
 # profile  <name> <hourly-review-target>
 #          Name starts with a letter, digit or '_', then letters, digits, '-' and '_'. Use the
 #          name of the CodeRabbit account the profile signs in to. Fluffle refuses two names that
-#          differ only in case, and does not allow the name 'evidence'.
+#          differ only in case. Do not use 'evidence' (roadmap 2.3).
 # state    <folder>  Optional. Where reports, credentials and quota data live.
 # context  <name>    Optional. Docker context to use, for example colima or desktop-linux.
 #          --state-dir / FLUFFLE_STATE_DIR and --docker-context / FLUFFLE_DOCKER_CONTEXT override them.
