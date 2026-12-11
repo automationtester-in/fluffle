@@ -3810,16 +3810,61 @@ assert.equal(nodes["request-settings-error"].hidden, true);
         dashboard.write_snapshot(ws.config(), ws.state, datetime.UTC, target)
         self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
-    def test_snapshot_write_failure_removes_temp_file(self) -> None:
-        import datetime
-
+    def test_interleaved_snapshot_writes_use_distinct_temp_files(self) -> None:
         ws = Workspace(self)
-        target = ws.base / "snap" / "dashboard.html"
-        with mock.patch.object(dashboard.os, "replace", side_effect=OSError("boom")):
-            with self.assertRaisesRegex(OSError, "boom"):
-                dashboard.write_snapshot(ws.config(), ws.state, datetime.UTC, target)
-        self.assertFalse(target.with_name(target.name + ".tmp").exists())
-        self.assertFalse(target.exists())
+        config = ws.config()
+        target = ws.state.root / "dashboard.html"
+        replace = os.replace
+        staged = []
+
+        def replace_snapshot(source: Path, destination: Path) -> None:
+            self.assertEqual(destination, target)
+            self.assertEqual(source.parent, target.parent)
+            if os.name == "posix":
+                self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+            staged.append(source)
+            if len(staged) == 1:
+                self.assertEqual(source.read_text(encoding="utf-8"), "first snapshot")
+                dashboard.write_snapshot(config, ws.state, UTC, target)
+                self.assertEqual(target.read_text(encoding="utf-8"), "second snapshot")
+                self.assertEqual(source.read_text(encoding="utf-8"), "first snapshot")
+            else:
+                self.assertNotEqual(source, staged[0])
+            replace(source, destination)
+
+        with (
+            mock.patch.object(dashboard, "render_html", side_effect=["first snapshot", "second snapshot"]),
+            mock.patch.object(dashboard.os, "replace", side_effect=replace_snapshot),
+        ):
+            dashboard.write_snapshot(config, ws.state, UTC, target)
+
+        self.assertEqual(len(staged), 2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "first snapshot")
+        for source in staged:
+            self.assertFalse(source.exists())
+
+    def test_snapshot_write_failure_removes_only_its_temp_file(self) -> None:
+        ws = Workspace(self)
+        target = ws.state.root / "dashboard.html"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("previous snapshot", encoding="utf-8")
+        other_temp = target.parent / ".dashboard.html.other.tmp"
+        other_temp.write_text("another snapshot", encoding="utf-8")
+
+        def fail_replace(source: Path, destination: Path) -> None:
+            self.assertEqual(destination, target)
+            self.assertEqual(source.parent, target.parent)
+            self.assertTrue(source.is_file())
+            raise OSError("replace failed")
+
+        with mock.patch.object(dashboard.os, "replace", side_effect=fail_replace) as replace:
+            with self.assertRaisesRegex(OSError, "replace failed"):
+                dashboard.write_snapshot(ws.config(), ws.state, UTC, target)
+
+        source, _ = replace.call_args.args
+        self.assertFalse(source.exists())
+        self.assertEqual(target.read_text(encoding="utf-8"), "previous snapshot")
+        self.assertEqual(other_temp.read_text(encoding="utf-8"), "another snapshot")
 
     def test_snapshot_page_has_no_action_controls(self) -> None:
         ws = Workspace(self)

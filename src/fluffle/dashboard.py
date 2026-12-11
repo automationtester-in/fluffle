@@ -20,6 +20,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -262,17 +263,19 @@ def write_snapshot(config: Config, state: State, tz: tzinfo, path: Path) -> Path
     data = collect(config, state, tz, recover_requests=False)
     html = render_html(data, served=False)
     ensure_private_dir(path.parent)
-    tmp = path.with_name(path.name + ".tmp")
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    )
+    tmp = Path(stream.name)
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with stream:
             stream.write(html)
+        restrict(tmp, 0o600)
         os.replace(tmp, path)
-    except OSError:
+    except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
         raise
-    restrict(path, 0o600)
     return path
 
 
