@@ -365,17 +365,22 @@ def verify_worker_runtime(context: DockerContext, image: str) -> None:
     if not context or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise DockerError("Set a named rootless Docker context and a prebuilt sha256 runner image ID.")
     context_name = context.context if isinstance(context, DockerTarget) else context
-    endpoint = _run_captured(
-        [*_base(context), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context_name]
-    )
-    if endpoint.returncode or not endpoint.stdout.strip().startswith("unix:///"):
-        raise DockerError("The worker Docker context must use a local Unix socket.")
-    security = _run_captured([*_base(context), "info", "--format", "{{range .SecurityOptions}}{{println .}}{{end}}"])
-    if security.returncode or "name=rootless" not in security.stdout.splitlines():
-        raise DockerError("The worker Docker daemon must run in rootless mode.")
-    pinned = _run_captured([*_base(context), "image", "inspect", "--format", "{{.Id}}", image])
-    if pinned.returncode or pinned.stdout.strip() != image:
-        raise DockerError("The approved worker image ID is unavailable in the selected Docker context.")
+    try:
+        endpoint = _run_captured(
+            [*_base(context), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context_name]
+        )
+        if endpoint.returncode or not endpoint.stdout.strip().startswith("unix:///"):
+            raise DockerError("The worker Docker context must use a local Unix socket.")
+        security = _run_captured(
+            [*_base(context), "info", "--format", "{{range .SecurityOptions}}{{println .}}{{end}}"]
+        )
+        if security.returncode or "name=rootless" not in security.stdout.splitlines():
+            raise DockerError("The worker Docker daemon must run in rootless mode.")
+        pinned = _run_captured([*_base(context), "image", "inspect", "--format", "{{.Id}}", image])
+        if pinned.returncode or pinned.stdout.strip() != image:
+            raise DockerError("The approved worker image ID is unavailable in the selected Docker context.")
+    except subprocess.TimeoutExpired as exc:
+        raise DockerError("Worker Docker probe timed out. Check the Docker daemon and retry.") from exc
 
 
 def build_image(context: DockerContext, image: str, source_dir: Path) -> None:

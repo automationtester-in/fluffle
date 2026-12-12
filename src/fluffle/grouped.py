@@ -568,7 +568,9 @@ class GroupedReviews:
             docker.release_target(target)
             return outcome
 
-        def settle_undispatched(status: str, reason: str, candidates: list[dict] | None = None) -> None:
+        def settle_undispatched(
+            status: str, reason: str, candidates: list[dict] | None = None, *, cleanup_confirmed: bool = False
+        ) -> None:
             # The durable token covers a write interrupted before appending to claimed.
             with self.state.transition():
                 rows = {row["id"]: row for row in self.store.runs(request_id)}
@@ -577,9 +579,9 @@ class GroupedReviews:
                     if row["status"] == "pending" or row.get("execution_claim") == claim:
                         if item["id"] not in results:
                             if self.state.cancel_requested(item["id"]):
-                                record_locked(item, "stopped", "stopped by user")
+                                record_locked(item, "stopped", "stopped by user", cleanup_confirmed=cleanup_confirmed)
                             else:
-                                record_locked(item, status, reason)
+                                record_locked(item, status, reason, cleanup_confirmed=cleanup_confirmed)
 
         claimed = []
         targets: dict[str, docker.DockerTarget] = {}
@@ -627,7 +629,11 @@ class GroupedReviews:
                     return max(results.values(), default=EXIT_OK)
                 with self.store.materialize(request_id) as repo_path:
                     if self.image:
-                        _check_worker_symlinks(repo_path)
+                        try:
+                            _check_worker_symlinks(repo_path)
+                        except ConfigError as exc:
+                            settle_undispatched("failure", str(exc), cleanup_confirmed=True)
+                            return max(results.values(), default=1)
                     with ThreadPoolExecutor(max_workers=max(1, len({item["profile"] for item in claimed}))) as pool:
                         futures = {}
                         try:

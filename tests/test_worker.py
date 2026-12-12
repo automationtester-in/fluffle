@@ -66,6 +66,50 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(saved_pack.read_bytes(), self.pack)
         self.assertEqual(saved_pack.stat().st_mode & 0o777, 0o600)
 
+    def test_submit_accepts_root_and_git_branch_punctuation(self) -> None:
+        self.metadata.update(repository=".", branch="feature/api+docs")
+        self.assertEqual(self.service.handle(self.request())["status"], "queued")
+        self.metadata["branch"] = ""
+        self.assertEqual(self.service.handle(self.request(run_id="run-002"))["status"], "queued")
+
+    def test_job_access_respects_current_profile_allowlist(self) -> None:
+        self.service.handle(self.request())
+        home = self.root / "secrets" / "bob-example" / "home"
+        home.mkdir(parents=True)
+        restricted = WorkerService(self.root, "worker-a", {"bob-example": WorkerProfile(2, home)})
+        for op in ("status", "stop", "fetch"):
+            with self.subTest(op=op), self.assertRaisesRegex(ConfigError, "run ID was not found"):
+                restricted.handle({"op": op, "worker_id": "worker-a", "run_id": "run-001"})
+        status = self.service.handle({"op": "status", "worker_id": "worker-a", "run_id": "run-001"})
+        self.assertEqual(status["status"], "queued")
+
+    def test_fetch_waits_for_terminal_cleanup(self) -> None:
+        self.service.handle(self.request())
+        state = State(self.root)
+        with patch("fluffle.grouped.GroupedReviews") as executor_type:
+
+            def execute(request_id: str, runs: list[dict]) -> int:
+                RequestStore(state).update_run(
+                    request_id,
+                    runs[0]["id"],
+                    status="stopped",
+                    reason="pending Docker cleanup",
+                    execution_claim="claim",
+                    docker_cleanup_confirmed=False,
+                )
+                return 130
+
+            executor_type.return_value.execute.side_effect = execute
+            self.assertEqual(self.service.run_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name)), 130)
+        status = self.service.handle({"op": "status", "worker_id": "worker-a", "run_id": "run-001"})
+        self.assertEqual(status["status"], "recovering")
+        with self.assertRaisesRegex(ConfigError, "no confirmed terminal result"):
+            self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})
+        RequestStore(state).update_run("req-001", "run-001", docker_cleanup_confirmed=True)
+        with patch("fluffle.worker.pid_alive", return_value=False):
+            status = self.service.status_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name))
+        self.assertEqual(status["status"], "stopped")
+
     def test_submit_replaces_unpublished_staging_input(self) -> None:
         stale = self.root / "worker" / "inputs" / "run-001"
         stale.mkdir()
@@ -231,8 +275,10 @@ class WorkerServiceTests(unittest.TestCase):
 
         other = self.request(run_id="run-002")
         self.service.handle(other)
-        stopped = self.service.handle({"op": "stop", "worker_id": "worker-a", "run_id": "run-002"})
+        with patch.object(State, "request_cancel", side_effect=OSError("unavailable")) as cancel:
+            stopped = self.service.handle({"op": "stop", "worker_id": "worker-a", "run_id": "run-002"})
         self.assertEqual(stopped["status"], "stopped")
+        cancel.assert_not_called()
         self.assertEqual(
             self.service.run_job("run-002", SimpleNamespace(), State(self.root), None, Path(self.temp.name)), 1
         )
@@ -410,6 +456,9 @@ class WorkerServiceTests(unittest.TestCase):
         self.service.handle(busy_request)
         with self.assertRaisesRegex(ConfigError, "already has an active attempt"):
             self.service.run_job("run-003", SimpleNamespace(), state, None, Path(self.temp.name))
+        self.assertEqual(
+            self.service.handle({"op": "status", "worker_id": "worker-a", "run_id": "run-003"})["status"], "failure"
+        )
         store.update_run("req-001", "run-active", status="failure", worker_pid=99999999, docker_cleanup_confirmed=False)
         pending = self.request(run_id="run-004", profile="alice-example")
         pending["digest"] = input_digest("alice-example", self.metadata, self.pack)
@@ -596,7 +645,9 @@ class WorkerServiceTests(unittest.TestCase):
     def test_submit_rejects_untrusted_schema_and_content(self) -> None:
         cases = [
             ({"run_id": "../x"}, "run IDs"),
-            ({"request_id": "../x"}, "run IDs"),
+            ({"request_id": "../x"}, "invalid request or run id"),
+            ({"request_id": "req.one"}, "invalid request or run id"),
+            ({"run_id": "run.one"}, "invalid request or run id"),
             ({"profile": "missing"}, "not configured"),
             ({"digest": "G" * 64}, "lowercase SHA-256"),
             ({"input": None}, "metadata, pack_b64"),
@@ -626,12 +677,15 @@ class WorkerServiceTests(unittest.TestCase):
         reject(bad, "ID does not match")
         for key, value, expected in (
             ("repository", "../outside", "safe relative path"),
+            ("repository", "nested/./checkout", "safe relative path"),
+            ("branch", [], "branch metadata"),
             ("branch", "-option", "branch metadata"),
             ("provider_origin", "https://github.com/example/project?token=example-token", "credential-free"),
             ("local", "yes", "local-change flags"),
             ("include_untracked", True, "without local changes"),
             ("base", "--upload-pack", "object IDs"),
             ("object_format", "sha999", "object IDs"),
+            ("object_format", [], "object IDs"),
             ("shallow", "not-a-commit", "shallow boundary"),
             ("pack_sha256", "0" * 64, "pack checksum"),
             ("patch_sha256", "0" * 64, "without local changes"),

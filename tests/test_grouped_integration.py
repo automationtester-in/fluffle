@@ -14,6 +14,7 @@ from threading import Event
 from unittest.mock import patch
 
 from fluffle import cli, docker
+from fluffle.config import ConfigError
 from fluffle.grouped import GroupedReviews
 from fluffle.request_store import RequestStore
 from tests.support import Workspace
@@ -39,6 +40,38 @@ class GroupedIntegrationTests(unittest.TestCase):
         return subprocess.run(
             ["git", "-C", str(repo), *args], text=True, capture_output=True, check=True, timeout=20
         ).stdout.strip()
+
+    def test_worker_rejection_before_dispatch_confirms_cleanup(self) -> None:
+        workspace = Workspace(self)
+        repo = workspace.root / "projects" / "app"
+        self.git(repo, "init")
+        self.git(
+            repo,
+            "-c",
+            "user.name=Alice Example",
+            "-c",
+            "user.email=alice@example.com",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "base",
+        )
+        image = "sha256:" + "1" * 64
+        coordinator = GroupedReviews(workspace.config(), workspace.state, None, workspace.base, image=image)
+        request, runs = coordinator.create(str(repo), ["team-a"], base="HEAD")
+
+        with (
+            patch.object(docker, "verify_worker_runtime"),
+            patch("fluffle.grouped._check_worker_symlinks", side_effect=ConfigError("unsafe symbolic link")),
+            patch.object(docker, "release_target") as release_target,
+            patch.object(docker, "run_container") as run_container,
+        ):
+            self.assertEqual(coordinator.execute(request["id"], runs), 1)
+        run_container.assert_not_called()
+        release_target.assert_called_once()
+        (result,) = coordinator.store.runs(request["id"])
+        self.assertEqual(result["status"], "failure")
+        self.assertTrue(result["docker_cleanup_confirmed"])
 
     def test_retry_after_the_source_head_and_local_changes_move(self) -> None:
         workspace = Workspace(self)

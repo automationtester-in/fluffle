@@ -161,7 +161,7 @@ class WorkerSSHTests(unittest.TestCase):
 
     @mock.patch("fluffle.worker_ssh.subprocess.Popen")
     def test_translates_timeout_and_startup_failure(self, popen: mock.Mock) -> None:
-        process = _FakeProcess(b"")
+        process = _FakeProcess(b"", returncode=None)
         process.wait = mock.Mock(side_effect=[subprocess.TimeoutExpired("ssh", 1), None])
         popen.return_value = process
         with self.assertRaisesRegex(ConfigError, "deadline"):
@@ -169,6 +169,29 @@ class WorkerSSHTests(unittest.TestCase):
         popen.side_effect = OSError("not installed")
         with self.assertRaisesRegex(ConfigError, "Could not start OpenSSH"):
             call_worker(self.worker, self.request)
+
+    @mock.patch("fluffle.worker_ssh.subprocess.Popen")
+    def test_interrupt_closes_ssh_and_its_pipes(self, popen: mock.Mock) -> None:
+        process = _FakeProcess(b"", returncode=None)
+        process.wait = mock.Mock(side_effect=[KeyboardInterrupt, -9])
+        popen.return_value = process
+        with self.assertRaises(KeyboardInterrupt):
+            call_worker(self.worker, self.request)
+        self.assertEqual(process.returncode, -9)
+        self.assertEqual(process.wait.call_count, 2)
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
+
+    @mock.patch("fluffle.worker_ssh.subprocess.Popen")
+    def test_thread_start_failure_closes_ssh(self, popen: mock.Mock) -> None:
+        process = _FakeProcess(b"", returncode=None)
+        popen.return_value = process
+        with mock.patch("threading.Thread.start", side_effect=RuntimeError("could not start thread")):
+            with self.assertRaisesRegex(RuntimeError, "could not start thread"):
+                call_worker(self.worker, self.request)
+        self.assertEqual(process.returncode, -9)
+        self.assertTrue(process.stdout.closed)
+        self.assertTrue(process.stderr.closed)
 
     @mock.patch("fluffle.worker_ssh.subprocess.Popen")
     def test_rejects_oversized_invalid_and_mismatched_responses(self, popen: mock.Mock) -> None:

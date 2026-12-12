@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from fluffle.config import ConfigError, check_profile_name
+from fluffle.request_store import valid_branch, validate_request_id
 from fluffle.state import State, ensure_private_dir, file_lock, pid_alive, process_started, restrict, utc_iso
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -123,7 +124,8 @@ class WorkerService:
 
     def _submit(self, request: dict[str, Any]) -> dict[str, Any]:
         run_id = self._run_id(request.get("run_id"))
-        request_id = self._run_id(request.get("request_id"))
+        validate_request_id(run_id)
+        request_id = validate_request_id(request.get("request_id"))
         profile = request.get("profile")
         if not isinstance(profile, str) or profile not in self.profiles:
             raise ConfigError("The selected profile is not configured on this worker.")
@@ -143,7 +145,8 @@ class WorkerService:
             raise ConfigError("Frozen request metadata ID does not match request_id.")
         if any(not isinstance(metadata.get(key), str) for key in ("repository", "base", "head", "created_at_utc")):
             raise ConfigError("Frozen request metadata is missing required text fields.")
-        oid_length = {"sha1": 40, "sha256": 64}.get(metadata.get("object_format"))
+        object_format = metadata.get("object_format")
+        oid_length = {"sha1": 40, "sha256": 64}.get(object_format) if isinstance(object_format, str) else None
         if oid_length is None or any(
             not isinstance(metadata.get(key), str) or not re.fullmatch(rf"[0-9a-f]{{{oid_length}}}", metadata[key])
             for key in ("base", "head")
@@ -155,21 +158,10 @@ class WorkerService:
         ):
             raise ConfigError("Frozen shallow boundary contains invalid Git object IDs.")
         repository = metadata["repository"]
-        if (
-            repository.startswith(("/", "\\"))
-            or "\\" in repository
-            or any(part in {"", ".", ".."} for part in repository.split("/"))
-        ):
+        if repository != "." and ("\\" in repository or any(part in {"", ".", ".."} for part in repository.split("/"))):
             raise ConfigError("Frozen repository key must be a safe relative path.")
         branch = metadata.get("branch")
-        if not isinstance(branch, str) or (
-            branch
-            and (
-                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*", branch)
-                or ".." in branch
-                or any(segment.endswith(".lock") or segment.endswith(".") for segment in branch.split("/"))
-            )
-        ):
+        if not isinstance(branch, str) or (branch and not valid_branch(self.root, branch)):
             raise ConfigError("Frozen branch metadata is invalid.")
         origin = metadata.get("provider_origin")
         if not isinstance(origin, str) or (
@@ -260,9 +252,6 @@ class WorkerService:
         connection ends. The request store is reconstructed before dispatch, making restart
         recovery and the original run ID durable.
         """
-        from fluffle.grouped import GroupedReviews, terminal_cleanup_pending
-        from fluffle.request_store import RequestStore
-
         run_id = self._run_id(run_id)
         with file_lock(self.lock):
             row = self._load_job(run_id)
@@ -273,6 +262,30 @@ class WorkerService:
             row["worker_started"] = process_started(os.getpid())
             self._write(self.jobs / f"{run_id}.json", row)
 
+        try:
+            return self._execute_claimed(row, config, state, context, source_dir, image=image)
+        except Exception as exc:
+            with file_lock(self.lock):
+                row = self._load_job(run_id)
+                row["status"] = "failure"
+                row["reason"] = str(exc)
+                self._write(self.jobs / f"{run_id}.json", row)
+            raise
+
+    def _execute_claimed(
+        self,
+        row: dict[str, Any],
+        config: Any,
+        state: State,
+        context: str | None,
+        source_dir: Path,
+        *,
+        image: str | None,
+    ) -> int:
+        from fluffle.grouped import GroupedReviews, terminal_cleanup_pending
+        from fluffle.request_store import RequestStore
+
+        run_id = row["run_id"]
         request_id = row["request_id"]
         input_dir = Path(row["input_dir"])
         metadata = json.loads((input_dir / "metadata.json").read_text(encoding="utf-8"))
@@ -327,19 +340,11 @@ class WorkerService:
         if selected is None:
             raise ConfigError("Worker run ID is missing from its saved request.")
         executor = GroupedReviews(config, state, context, Path(source_dir), image=image)
-        try:
-            code = executor.execute(request_id, [selected])
-        except Exception as exc:
-            with file_lock(self.lock):
-                row = self._load_job(run_id)
-                row["status"] = "failure"
-                row["reason"] = str(exc)
-                self._write(self.jobs / f"{run_id}.json", row)
-            raise
+        code = executor.execute(request_id, [selected])
         current = next((item for item in store.runs(request_id) if item.get("id") == run_id), selected)
         with file_lock(self.lock):
             row = self._load_job(run_id)
-            row["status"] = current.get("status", "failure")
+            row["status"] = "recovering" if terminal_cleanup_pending(current) else current["status"]
             row["reason"] = current.get("reason")
             self._write(self.jobs / f"{run_id}.json", row)
         return code
@@ -389,7 +394,7 @@ class WorkerService:
         run_id = self._run_id(run_id)
         response = self._status(run_id)
         job = self._load_job(run_id)
-        if response["status"] not in {"failure", "stopping", "unknown"}:
+        if response["status"] not in {"failure", "recovering", "stopping", "unknown"}:
             return response
         worker_pid = job.get("worker_pid")
         if (
@@ -424,12 +429,10 @@ class WorkerService:
             if row["status"] in {"queued", "running", "stopping", "unknown"}:
                 row["stop_requested"] = True
                 prior = row["status"]
-                row["status"] = "stopping"
+                row["status"] = "stopped" if prior == "queued" else "stopping"
                 self._write(self.jobs / f"{run_id}.json", row)
-                State(self.root).request_cancel(run_id)
-                if prior == "queued":
-                    row["status"] = "stopped"
-                    self._write(self.jobs / f"{run_id}.json", row)
+                if prior != "queued":
+                    State(self.root).request_cancel(run_id)
             return self._public(row)
 
     def stop_job(
@@ -487,7 +490,10 @@ class WorkerService:
         path = self.jobs / f"{run_id}.json"
         if not path.is_file():
             raise ConfigError("Worker run ID was not found.")
-        return self._read(path)
+        row = self._read(path)
+        if row["profile"] not in self.profiles:
+            raise ConfigError("Worker run ID was not found.")
+        return row
 
     def _run_id(self, value: object) -> str:
         if not isinstance(value, str) or not _ID.fullmatch(value):
@@ -514,6 +520,7 @@ class WorkerService:
             "failure": "Review failed; inspect the worker log.",
             "refused": "Review was refused by a quota or provider limit.",
             "stopped": "Review was stopped.",
+            "recovering": "Docker cleanup is pending. Check status again before fetching.",
             "unknown": "Worker outcome is unknown; check Docker and the worker log before retrying.",
         }.get(row.get("status"), "Worker could not confirm a terminal result.")
 

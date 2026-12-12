@@ -82,7 +82,8 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 
 ## Archive and remote worker
 
-- `fluffle archive export`, `verify`, and `restore` preserve private artifacts and replay opted-in saved inputs.
+- `fluffle archive export`, `verify`, `show`, and `restore` preserve private artifacts, read saved results,
+  and replay opted-in saved inputs.
   See [archive setup](ARCHIVE.md) for age encryption and historical limits.
 - `fluffle worker prepare` freezes a request. `worker submit`, `status`, `stop`, and `fetch` operate
   on that attempt over explicitly enrolled OpenSSH. See [worker setup](REMOTE-EXECUTION.md).

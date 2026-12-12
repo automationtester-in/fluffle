@@ -1023,6 +1023,17 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertFalse(evidence["reused"])
         self.assertGreaterEqual(evidence["duration_seconds"], 0)
 
+    def test_reused_run_id_does_not_read_a_stale_account(self) -> None:
+        account_path = self.ws.state.review_dir("team-a") / ".stale-account.account"
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            account_path.write_text("Account: alice@example.com\n", encoding="utf-8")
+            self.assertEqual(self.call(request_id="stale-account"), 0)
+            self.assertFalse(account_path.exists())
+            self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("stale-account"))
+            account_path.mkdir()
+            self.assertEqual(self.call(request_id="stale-account"), 0)
+            self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("stale-account"))
+
     def test_ignores_an_invalid_account_sidecar(self) -> None:
         sidecar = self.ws.state.review_dir("team-a") / ".example.account"
         sidecar.write_text("Account: extra fields\n", encoding="utf-8")

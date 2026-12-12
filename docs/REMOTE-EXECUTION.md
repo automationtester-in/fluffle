@@ -15,7 +15,10 @@ Each image update needs a new approved ID. Create an admin-controlled Fluffle
 configuration and private state directory. For each allowed profile, authenticate
 from the admin session with `fluffle --docker-context rootless worker login
 PROFILE --image IMAGE_ID`. Use the same configuration and state directory for
-provisioning and serving. Assign each reviewer account to one worker.
+provisioning and serving. Assign each reviewer account to one worker. Put worker state and
+temporary checkouts on a dedicated filesystem with a size limit or enforce a filesystem quota
+for the worker account. Decompressed Git objects and checkouts can consume more space than
+the submission limit. Monitor the worker's free space along with its review queue.
 
 Use a dedicated OpenSSH client key. On the worker, install only its public key
 with `restrict` and a forced command. For example, the command portion of the
@@ -69,7 +72,8 @@ an explicit retry once you know the previous outcome.
 Fetched reports, logs, evidence and result metadata are published under
 `remote-runs/` in the client's private state. The worker validates frozen inputs
 and uses its own profile credentials and quota ledger. A worker crash can leave
-an outcome unknown. The client keeps that attempt available for reconciliation.
+an outcome unknown. The client keeps that attempt available for reconciliation. If cleanup is pending, keep
+checking status until the worker confirms a terminal outcome. Fetch waits for that confirmation.
 The pilot caps one submission at 20 MiB of raw Git input and one fetch at 90 MiB
 of artifacts. Larger results stay available to the worker administrator. Remote
 reviews refuse symbolic links that could leave the checkout.

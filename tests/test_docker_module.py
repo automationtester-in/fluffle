@@ -186,6 +186,14 @@ class CommandRunningTests(unittest.TestCase):
         with mock.patch.object(docker, "_run_captured", side_effect=[local, rootless, inspected]) as run:
             docker.verify_worker_runtime("worker", image)
             self.assertEqual(run.call_args.args[0][-1], image)
+        for responses in ([], [local], [local, rootless]):
+            with (
+                mock.patch.object(
+                    docker, "_run_captured", side_effect=[*responses, subprocess.TimeoutExpired("docker", 1)]
+                ),
+                self.assertRaisesRegex(docker.DockerError, "probe timed out"),
+            ):
+                docker.verify_worker_runtime("worker", image)
         target = docker.DockerTarget(Path("private-config"), "snapshot")
         with mock.patch.object(docker, "_run_captured", side_effect=[local, rootless, inspected]) as run:
             docker.verify_worker_runtime(target, image)

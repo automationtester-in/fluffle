@@ -115,3 +115,11 @@ for review_status in 0 42; do
     exit 1
   fi
 done
+
+rm "$stub_dir/tee"
+unset TEST_REVIEW_STATUS
+mkdir /reviews/.unwritable-sidecar.account
+output=$(FLUFFLE_ADVISORY_LIMIT=1 TEST_SIGNED_IN=1 REQUEST_ID=unwritable-sidecar "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+grep -Fx 'Could not save reviewer identity evidence.' <<<"$output"
+test -f /reviews/unwritable-sidecar.txt

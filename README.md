@@ -389,7 +389,7 @@ MIT. See [LICENSE](LICENSE).
 | [Features](docs/FEATURES.md) | Every command and feature in the current code, exit codes, and known issues. |
 | [User journeys](docs/USER-JOURNEYS.md) | Tasks users can complete today and planned multi-provider workflows. |
 | [CodeRabbit](docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
-| [Private review archives](docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, and `restore` to preserve and replay reviews. |
+| [Private review archives](docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, `show`, and `restore` to preserve, read, and replay reviews. |
 | [PR-Agent](docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
 | [Reviewer research](docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
 | [Remote execution](docs/REMOTE-EXECUTION.md) | Enroll a rootless Docker worker over OpenSSH and submit reviews with `fluffle worker`. |

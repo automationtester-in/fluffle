@@ -105,7 +105,9 @@ if [[ "$has_inline_key" == false ]]; then
   # Keep the verified identity in a private sidecar, outside the streamed review output.
   if [[ "${REQUEST_ID:-}" =~ ^[A-Za-z0-9_.-]+$ ]] &&
     account=$(printf '%s\n' "$auth_status" | grep -Eim1 '^[[:space:]]*Account[[:space:]]*:'); then
-    printf '%.512s\n' "$account" > "/reviews/.${REQUEST_ID}.account"
+    if ! printf '%.512s\n' "$account" > "/reviews/.${REQUEST_ID}.account"; then
+      echo "Could not save reviewer identity evidence." >&2
+    fi
   fi
   unset auth_status
 fi

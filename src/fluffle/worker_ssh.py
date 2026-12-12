@@ -185,20 +185,24 @@ def call_worker(worker: SSHWorker, request: dict[str, Any], *, timeout: float = 
         threading.Thread(target=drain_stderr, daemon=True),
         threading.Thread(target=write_stdin, daemon=True),
     ]
-    for thread in threads:
-        thread.start()
     try:
+        for thread in threads:
+            thread.start()
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        for thread in threads:
-            thread.join()
         raise ConfigError(
             "The SSH worker did not respond before the deadline; check its availability and retry."
         ) from None
-    for thread in threads:
-        thread.join()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            process.wait()
+        for thread in threads:
+            if thread.ident is not None:
+                thread.join()
+        process.stdin.close()
+        process.stdout.close()
+        process.stderr.close()
     if overflow.is_set():
         raise ConfigError("The SSH worker response exceeded the 128 MiB limit.")
     if process.returncode:

@@ -43,6 +43,12 @@ _PUBLIC_KEYS = (
 )
 
 
+def validate_request_id(value: object) -> str:
+    if not isinstance(value, str) or not _ID.fullmatch(value):
+        raise ConfigError("invalid request or run id")
+    return value
+
+
 def _retry_windows_file_busy(operation: Callable[[], T]) -> T:
     """Run a file operation, retrying briefly on Windows when another handle holds the file."""
     if os.name != "nt":
@@ -105,6 +111,10 @@ def _reject_uncapturable_content(
                 raise ConfigError(
                     "Commit or stash edits inside submodules first. A review request saves only submodule pointers."
                 )
+
+
+def valid_branch(repo: Path, branch: str) -> bool:
+    return _git(repo, "check-ref-format", "--branch", branch, check=False).strip() == branch
 
 
 def _resolve_commit(repo: Path, ref: str) -> str:
@@ -237,8 +247,7 @@ class RequestStore:
             )
 
     def _validate_id(self, value: str) -> None:
-        if not isinstance(value, str) or not _ID.fullmatch(value):
-            raise ConfigError("invalid request or run id")
+        validate_request_id(value)
 
     def _write(self, path: Path, value: object) -> None:
         ensure_private_dir(path.parent)
@@ -290,7 +299,7 @@ class RequestStore:
         _reject_uncapturable_content(repo, (head, resolved_base), local=local, include_untracked=include_untracked)
         branch = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False).strip()
         captured_branch = branch
-        if branch and _git(repo, "check-ref-format", "--branch", branch, check=False).strip() != branch:
+        if branch and not valid_branch(repo, branch):
             branch = ""
         raw_origin = _git(repo, "remote", "get-url", "origin", check=False).strip()
         clean_origin = raw_origin
