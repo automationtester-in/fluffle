@@ -59,8 +59,9 @@ def check_profile_name(name: str, lineno: int = 0) -> None:
         )
     if name.casefold() in RESERVED_PROFILE_NAMES:
         raise ConfigError(
-            f"{where}profile name '{name}' is reserved for Fluffle state; choose another name "
-            "and move any existing profile data"
+            f"{where}profile name '{name}' is reserved for Fluffle state; choose another name. "
+            "For an existing profile, follow the README migration instructions. "
+            "Leave indexed reports and evidence in place."
         )
 
 
