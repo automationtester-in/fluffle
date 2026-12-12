@@ -138,8 +138,9 @@ automatically (roadmap 0.1 item 2).
 - `--api-key` is passed through and redacted in dry-run output. It is not written to evidence, but it
   is in the `docker` command line and `docker inspect` output while the review runs (roadmap 0.1
   item 9).
-- State is created with private modes by `fluffle setup` and the first profile run. A first
-  `request start` or `fluffle dash` can create it with default modes (roadmap 2.2).
+- State directories and files are created with owner-only modes (0700/0600) on first use,
+  including `fluffle request start` and `fluffle dash`. The `dashboard.html` snapshot is written
+  atomically and replaced with a private file if an older permissive copy exists.
 
 ## Multi-review requests
 

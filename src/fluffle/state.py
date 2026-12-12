@@ -170,6 +170,25 @@ def restrict(path: Path, mode: int) -> None:
         os.chmod(path, mode)
 
 
+def ensure_private_dir(path: Path) -> Path:
+    """Create a state directory with 0700 permissions, including any missing parent.
+
+    ``Path.mkdir(mode=...)`` applies its mode to the last component only, and the umask can still
+    clear bits, so a permissive umask could leave the state root or an intermediate folder
+    readable by others. Directories that already exist are restricted too.
+    """
+    path = Path(path)
+    missing: list[Path] = []
+    current = path
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o700, exist_ok=True)
+    restrict(path, 0o700)
+    return path
+
+
 def _lock_file_descriptor(fd: int) -> None:
     if os.name == "nt":  # pragma: no cover - Windows locks use a byte range
         import msvcrt
@@ -236,7 +255,7 @@ class State:
         path = self.provider_limit_path(profile)
         tmp = path.with_suffix(".tmp")
         try:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            ensure_private_dir(path.parent)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump({"reset_at": reset_at, "included": included, "seen_at": time.time()}, stream)
@@ -254,24 +273,15 @@ class State:
 
     def ensure_profile(self, profile: str) -> None:
         """Create the profile's directories with owner-only permissions."""
-        for directory in (self.root, self.secrets_dir, self.data_dir):
-            directory.mkdir(parents=True, exist_ok=True)
         for directory in (
+            self.root,
+            self.secrets_dir,
             self.secrets_dir / profile,
             self.auth_home(profile),
+            self.data_dir,
             self.review_dir(profile),
         ):
-            directory.mkdir(parents=True, exist_ok=True)
-        if os.name == "posix":  # pragma: no cover - Windows branch, exercised by the Windows CI job
-            for directory in (
-                self.root,
-                self.secrets_dir,
-                self.secrets_dir / profile,
-                self.auth_home(profile),
-                self.data_dir,
-                self.review_dir(profile),
-            ):
-                restrict(directory, 0o700)
+            ensure_private_dir(directory)
 
     def ledger_stamps(self, profile: str) -> list[int]:
         try:
@@ -308,7 +318,7 @@ class State:
             return list(csv.DictReader(fh))
 
     def append_run(self, row: dict[str, str]) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.data_dir)
         with file_lock(self.data_dir / ".runs.lock"):
             with self.runs_csv.open("a", encoding="utf-8", newline="") as fh:
                 writer = csv.DictWriter(fh, fieldnames=RUNS_HEADER)
@@ -321,7 +331,7 @@ class State:
         path = self.data_dir / "evidence" / f"{request_id}.json"
         tmp = path.with_suffix(".tmp")
         try:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            ensure_private_dir(path.parent)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(evidence, stream)
@@ -346,8 +356,7 @@ class State:
         return self.root / "running"
 
     def mark_running(self, request_id: str, info: dict) -> None:
-        directory = self.running_dir()
-        directory.mkdir(parents=True, exist_ok=True)
+        directory = ensure_private_dir(self.running_dir())
         target = directory / f"{request_id}.json"
         tmp = target.with_suffix(".tmp")
         tmp.write_text(json.dumps({**info, "request_id": request_id}), encoding="utf-8")
@@ -383,6 +392,7 @@ class State:
         takes it too, through stop_queued, so a cancel is either seen before the start or refused
         because the review has already started.
         """
+        ensure_private_dir(self.running_dir())
         with file_lock(self.running_dir() / ".transition.lock"):
             yield
 
@@ -400,7 +410,7 @@ class State:
 
         A file is used instead of a signal: on Windows a signal ends the process without its cleanup.
         """
-        self.running_dir().mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.running_dir())
         self.cancel_marker(request_id).touch()
 
     def cancel_requested(self, request_id: str) -> bool:
@@ -421,7 +431,7 @@ class State:
             print(f"warning: could not keep the output of {request_id}: {exc}", file=sys.stderr)
 
     def _keep_log(self, request_id: str) -> None:
-        self.logs_dir().mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.logs_dir())
         self.running_log(request_id).replace(self.retained_log(request_id))
         cutoff = time.time() - RETAINED_LOG_SECONDS
         for path in self.logs_dir().glob("*.log"):

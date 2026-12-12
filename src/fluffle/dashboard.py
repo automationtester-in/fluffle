@@ -20,6 +20,7 @@ import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -46,8 +47,10 @@ from fluffle.state import (
     REQUEST_ID_RE,
     RETAINED_LOG_SECONDS,
     State,
+    ensure_private_dir,
     make_request_id,
     parse_utc_iso,
+    restrict,
 )
 
 MAX_REPORT_BYTES = 5 * 1024 * 1024
@@ -258,8 +261,21 @@ def render_html(data: dict, *, served: bool, nonce: str = "", grouped_actions: b
 
 def write_snapshot(config: Config, state: State, tz: tzinfo, path: Path) -> Path:
     data = collect(config, state, tz, recover_requests=False)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_html(data, served=False), encoding="utf-8")
+    html = render_html(data, served=False)
+    ensure_private_dir(path.parent)
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    )
+    tmp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(html)
+        restrict(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
     return path
 
 
@@ -1537,7 +1553,7 @@ def spawn(
     The review process records its own result in the run index, so nothing waits on it here.
     Return the launch id, which the page polls until the runner accepts or refuses it.
     """
-    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ensure_private_dir(log_dir)
     _prune_launch_logs(log_dir)
     stamp = make_request_id()
     log_path = log_dir / f"{stamp}.log"
