@@ -13,11 +13,10 @@ from pathlib import Path
 from fluffle.config import ConfigError, check_profile_name
 from fluffle.request_store import RequestStore
 from fluffle.state import State, ensure_private_dir, file_lock, restrict
-from fluffle.worker import input_digest
+from fluffle.worker import MAX_INPUT_BYTES, input_digest
 from fluffle.worker_ssh import SSHWorker, call_worker
 
 _RUN = re.compile(r"run-[0-9a-f]{32}")
-_INPUT_LIMIT = 20 * 1024 * 1024  # leave room for base64 and metadata within the SSH envelope
 _ARTIFACT_NAMES = {"report.txt", "run.log", "evidence.json"}
 _ACTIVE = {"queued", "running", "stopping", "recovering", "unknown"}
 
@@ -80,8 +79,8 @@ def submit(state: State, endpoint: SSHWorker, request_id: str, attempt: str, pro
     metadata = json.loads(_read_bytes(folder / "request.json", 1024 * 1024))
     if not metadata.get("pack_sha256"):
         raise ConfigError("This request predates verified capture. Prepare a new request for the worker.")
-    pack = _read_bytes(folder / "objects.pack", _INPUT_LIMIT)
-    patch = _read_bytes(folder / "changes.patch", _INPUT_LIMIT - len(pack)) if metadata["local"] else b""
+    pack = _read_bytes(folder / "objects.pack", MAX_INPUT_BYTES)
+    patch = _read_bytes(folder / "changes.patch", MAX_INPUT_BYTES - len(pack)) if metadata["local"] else b""
     if hashlib.sha256(pack).hexdigest() != metadata["pack_sha256"] or (
         metadata["local"] and hashlib.sha256(patch).hexdigest() != metadata["patch_sha256"]
     ):

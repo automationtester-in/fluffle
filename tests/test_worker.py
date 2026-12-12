@@ -699,6 +699,9 @@ class WorkerServiceTests(unittest.TestCase):
         reject(local, "patch checksum")
         reject(dict(self.metadata, github_account="alice-example!"), "valid account name")
         reject(dict(self.metadata, base=None), "required text fields")
+        with patch("fluffle.worker.MAX_INPUT_BYTES", len(self.pack) - 1):
+            with self.assertRaisesRegex(ConfigError, "exceeds the maximum size"):
+                self.service.handle(self.request())
         empty = self.request()
         empty["input"]["pack_b64"] = ""
         with self.assertRaisesRegex(ConfigError, "empty or exceeds"):

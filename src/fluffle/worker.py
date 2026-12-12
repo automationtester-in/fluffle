@@ -25,7 +25,8 @@ from fluffle.state import State, ensure_private_dir, file_lock, pid_alive, proce
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_MAX_ENVELOPE = 128 * 1024 * 1024
+_MAX_ENVELOPE = 32 * 1024 * 1024  # 20 MiB in base64, plus bounded metadata
+MAX_INPUT_BYTES = 20 * 1024 * 1024
 _MAX_METADATA = 1024 * 1024
 _MAX_FETCH_BYTES = 90 * 1024 * 1024
 _TERMINAL = {"complete", "skipped", "failure", "stopped", "refused"}
@@ -185,7 +186,7 @@ class WorkerService:
             patch = base64.b64decode(envelope.get("patch_b64", ""), validate=True)
         except (ValueError, TypeError):
             raise ConfigError("Worker input contains invalid base64 data.") from None
-        if not pack or len(pack) + len(patch) > _MAX_ENVELOPE:
+        if not pack or len(pack) + len(patch) > MAX_INPUT_BYTES:
             raise ConfigError("Frozen Git input is empty or exceeds the maximum size.")
         if (
             not isinstance(metadata.get("pack_sha256"), str)

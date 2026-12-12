@@ -104,6 +104,32 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "no unique"):
                 read_artifact(self.archive, "run-missing", artifact)
 
+    def test_reads_an_indexed_report_with_a_historical_filename(self) -> None:
+        state = self.workspace.state
+        report = state.review_dir("team-a") / "old-report.txt"
+        report.write_text("historical report", encoding="utf-8")
+        with state.runs_csv.open("a", encoding="utf-8") as index:
+            index.write("run-old,,,team-a,example/repo,main,C:/example/old-report.txt,0,ok\n")
+            index.write("run-other,,,team-a,example/repo,main,run-old.txt,0,ok\n")
+            (report.parent / "run-old.txt").write_text("unrelated report", encoding="utf-8")
+            index.write("run-old,,,team-a,example/repo,main,missing.txt,0,ok\n")
+        create_archive(state, self.archive)
+        self.assertEqual(read_artifact(self.archive, "run-old", "report"), "historical report")
+
+    def test_failed_index_decode_reports_a_config_error(self) -> None:
+        create_archive(self.workspace.state, self.archive)
+        with (
+            patch("fluffle.archive._read_verified_artifact", return_value=b"\xff"),
+            self.assertRaisesRegex(ConfigError, "archived run index"),
+        ):
+            read_artifact(self.archive, "run-old", "report")
+
+    def test_missing_report_with_no_index(self) -> None:
+        self.workspace.state.runs_csv.unlink()
+        create_archive(self.workspace.state, self.archive)
+        with self.assertRaisesRegex(ConfigError, "no unique report"):
+            read_artifact(self.archive, "run-old", "report")
+
     def test_artifact_modified_after_initial_verification_is_rejected(self) -> None:
         create_archive(self.workspace.state, self.archive)
         manifest = verify_archive(self.archive)

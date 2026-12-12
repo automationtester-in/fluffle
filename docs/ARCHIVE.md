@@ -34,7 +34,8 @@ and logs can contain private source. The archive excludes credential homes,
 Docker context keys, and live process state. It contains private review data and
 belongs in trusted storage.
 
-`archive show` opens a report without restoring live state. Use `--artifact log`
+`archive show` opens a report without restoring live state. For local reports it uses
+the archived run index, including entries with older report filenames. Use `--artifact log`
 or `--artifact evidence` to read the other saved artifacts.
 
 ## Recreate the saved input

@@ -5,7 +5,8 @@
 - Save checksummed private review archives, encrypt them with age, and recreate saved Git input offline.
 - Submit a frozen request to an enrolled rootless Docker worker over restricted OpenSSH. The worker
   keeps one attempt per run ID and the client can reconnect to stop, inspect or fetch it.
-  Every job operation enforces the key's profile allowlist. Fetch waits for confirmed Docker cleanup.
+  Every job operation enforces the key's profile allowlist. The worker enforces the input limit,
+  and Fetch waits for confirmed Docker cleanup.
 - Preserve Git index timestamps during capture so same-timestamp local edits stay in the patch.
   Verify cached packs before reuse and bind newly captured packs to their saved requests.
 - Profile names that match Fluffle's internal state folders are refused. The name `evidence` is

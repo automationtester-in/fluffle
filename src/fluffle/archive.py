@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 from collections.abc import Iterator
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from fluffle.config import PROFILE_NAME, ConfigError
 from fluffle.request_store import RequestStore
@@ -91,6 +91,16 @@ def _beneath(root: Path, relative: str) -> Path:
     return target
 
 
+def _indexed_reports(raw_index: bytes) -> Iterator[tuple[str | None, str]]:
+    with io.StringIO(raw_index.decode("utf-8"), newline="") as stream:
+        for row in csv.DictReader(stream):
+            profile = row.get("profile") or ""
+            # A historical index can contain an absolute path recorded on another OS.
+            name = PureWindowsPath(row.get("output_path") or "").name
+            if PROFILE_NAME.fullmatch(profile) and name.endswith(".txt") and _ID.fullmatch(PurePosixPath(name).stem):
+                yield row.get("request_id"), f"data/{profile}/{name}"
+
+
 def _archive_files(state: State, include_requests: bool) -> list[tuple[Path | bytes, str]]:
     selected: dict[str, Path | bytes] = {}
     has_index = _safe_file(state.runs_csv) and _no_symlink_ancestors(state.runs_csv)
@@ -116,15 +126,10 @@ def _archive_files(state: State, include_requests: bool) -> list[tuple[Path | by
             with file_lock(state.data_dir / ".runs.lock"):
                 raw_index = state.runs_csv.read_bytes()
             selected["data/runs.csv"] = raw_index
-            with io.StringIO(raw_index.decode("utf-8"), newline="") as stream:
-                for row in csv.DictReader(stream):
-                    profile, name = row.get("profile") or "", row.get("output_path") or ""
-                    if not PROFILE_NAME.fullmatch(profile) or not _ID.fullmatch(Path(name).stem):
-                        continue
-                    # The historical index may contain absolute paths; only use its basename.
-                    source = state.review_dir(profile) / Path(name).name
-                    if Path(name).suffix == ".txt" and _safe_file(source) and _no_symlink_ancestors(source):
-                        selected[f"data/{profile}/{source.name}"] = source
+            for _, relative in _indexed_reports(raw_index):
+                source = state.root / relative
+                if _safe_file(source) and _no_symlink_ancestors(source):
+                    selected[relative] = source
         except (OSError, UnicodeError, csv.Error):
             raise ConfigError("could not read the run index for archive export") from None
     store = RequestStore(state, migrate=False)
@@ -416,27 +421,39 @@ def replay_encrypted_request(path: Path, identity_file: Path, request_id: str) -
             yield checkout
 
 
+def _read_verified_artifact(path: Path, name: str, expected: dict) -> bytes:
+    content = _beneath(path, name).read_bytes()
+    if expected != {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}:
+        raise ConfigError("Archive changed while opening the artifact. Verify it again.")
+    return content
+
+
 def read_artifact(path: Path, run_id: str, artifact: str) -> str:
     """Open one verified prior result without restoring mutable Fluffle state."""
     if not _ID.fullmatch(run_id):
         raise ConfigError("Choose a valid run ID from the archive.")
-    manifest = verify_archive(path)
+    files = verify_archive(path)["files"]
     remote_name = {"report": "report.txt", "log": "run.log", "evidence": "evidence.json"}[artifact]
     candidate = f"remote-runs/{run_id}/{remote_name}"
-    if candidate in manifest["files"]:
-        names = [candidate]
+    if candidate in files:
+        names = {candidate}
     elif artifact == "report":
-        names = [name for name in manifest["files"] if name.startswith("data/") and name.endswith(f"/{run_id}.txt")]
+        names = set()
+        if "data/runs.csv" in files:
+            raw_index = _read_verified_artifact(path, "data/runs.csv", files["data/runs.csv"])
+            try:
+                names = {
+                    name for indexed_id, name in _indexed_reports(raw_index) if indexed_id == run_id and name in files
+                }
+            except (UnicodeError, csv.Error):
+                raise ConfigError("Could not read the archived run index.") from None
     else:
         candidate = f"logs/{run_id}.log" if artifact == "log" else f"data/evidence/{run_id}.json"
-        names = [candidate] if candidate in manifest["files"] else []
+        names = {candidate} & files.keys()
     if len(names) != 1:
         raise ConfigError(f"Archive has no unique {artifact} for this run ID.")
-    name = names[0]
-    content = _beneath(path, name).read_bytes()
-    if manifest["files"][name] != {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}:
-        raise ConfigError("Archive changed while opening the artifact. Verify it again.")
-    return content.decode("utf-8", errors="replace")
+    name = names.pop()
+    return _read_verified_artifact(path, name, files[name]).decode("utf-8", errors="replace")
 
 
 def read_encrypted_artifact(path: Path, identity_file: Path, run_id: str, artifact: str) -> str:
