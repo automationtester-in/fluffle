@@ -57,7 +57,8 @@ class GroupedIntegrationTests(unittest.TestCase):
         tracked.write_text("selected edit\n", encoding="utf-8")
         (repo / "added.txt").write_text("selected addition\n", encoding="utf-8")
 
-        coordinator = GroupedReviews(workspace.config(), workspace.state, None, workspace.base)
+        image = "sha256:" + "1" * 64
+        coordinator = GroupedReviews(workspace.config(), workspace.state, None, workspace.base, image=image)
         request, initial = coordinator.create(
             str(repo), ["team-a", "team-b"], base=base, local=True, include_untracked=True
         )
@@ -69,6 +70,8 @@ class GroupedIntegrationTests(unittest.TestCase):
 
         def review_command(**kwargs):
             checkout = kwargs["repo"]
+            self.assertEqual(kwargs["image"], image)
+            self.assertTrue(kwargs["rootless"])
             checked.append((kwargs["profile"], kwargs["request_id"]))
             self.assertEqual(self.git(checkout, "rev-parse", "HEAD"), head)
             self.assertIn(head, kwargs["review_args"])
@@ -91,6 +94,7 @@ class GroupedIntegrationTests(unittest.TestCase):
 
         with (
             patch.object(docker, "build_image"),
+            patch.object(docker, "verify_worker_runtime") as verify_runtime,
             patch.object(docker, "probe_status", return_value=(True, None)),
             patch.object(docker, "review_command", side_effect=review_command),
             patch.object(docker, "run_container", side_effect=run_container),
@@ -106,6 +110,8 @@ class GroupedIntegrationTests(unittest.TestCase):
             coordinator.execute(request_id, additional)
 
         runs = RequestStore(workspace.state).runs(request_id)
+        self.assertEqual(verify_runtime.call_count, 4)
+        self.assertTrue(all(isinstance(call.args[0], docker.DockerTarget) for call in verify_runtime.call_args_list))
         self.assertEqual(len(runs), 4)
         self.assertEqual(retry[0]["retry_of"], first_b["id"])
         self.assertCountEqual(checked, [(run["profile"], run["id"]) for run in runs])
@@ -114,6 +120,7 @@ class GroupedIntegrationTests(unittest.TestCase):
         self.assertEqual({row["request_id"] for row in workspace.state.read_runs()}, {run_id for _, run_id in checked})
         for _, run_id in checked:
             self.assertEqual(workspace.state.read_evidence(run_id)["requested_base_commit"], head)
+            self.assertEqual(workspace.state.read_evidence(run_id)["runner_image_id"], image)
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 self.assertEqual(cli.main(workspace.argv("logs", run_id)), 0)

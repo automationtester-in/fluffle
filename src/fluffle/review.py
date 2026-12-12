@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import NamedTuple
 
-from fluffle import docker
+from fluffle import __version__, docker
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
@@ -351,6 +351,23 @@ def _runner_metadata(log_path: Path) -> dict[str, str]:
     return metadata
 
 
+def _review_account(path: Path) -> str | None:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            value = stream.read(520)
+        path.unlink()
+    except OSError:
+        return None
+    match = re.fullmatch(r"\s*Account\s*:\s*([^\n]+)\s*", value, re.IGNORECASE)
+    if match is None:
+        return None
+    account = match[1].strip()
+    email = re.search(r"[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", account)
+    if email is not None:
+        return email[0]
+    return account if re.fullmatch(r"[A-Za-z0-9_.-]{1,254}", account) else None
+
+
 def _agent_events(log_path: Path) -> tuple[dict, dict]:
     """Read the last context and completion events from the mixed CLI stream."""
     events = {}
@@ -400,6 +417,9 @@ def _provider_evidence(context: dict, completion: dict) -> dict:
         value = context.get(key)
         if isinstance(value, str) and value:
             evidence[field] = value
+    base_commit = context.get("baseCommit")
+    if isinstance(base_commit, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", base_commit):
+        evidence["reported_base_commit"] = base_commit
     for key, field in (("status", "completion_status"), ("outcome", "outcome")):
         value = completion.get(key)
         if isinstance(value, str):
@@ -580,6 +600,7 @@ def run_review(
     on_create_process: Callable[[int], None] | None = None,
     on_create_settled: Callable[[], None] | None = None,
     start_guard: Callable[[], AbstractContextManager[bool]] | None = None,
+    worker_runtime: bool = False,
 ) -> int:
     if request_id is not None and not REQUEST_ID_RE.fullmatch(request_id):
         raise ConfigError("Invalid dashboard request ID. Start the review again from the dashboard.")
@@ -653,7 +674,8 @@ def run_review(
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
     state.ensure_profile(sel.profile)
-    docker.build_image(docker_context, image, source_dir)
+    if not worker_runtime:
+        docker.build_image(docker_context, image, source_dir)
     if automatic_local_base:
         review_args = pin_uncommitted_base(sel.repo, original_review_args)
         problem = base_problem(sel.repo, review_args)
@@ -717,6 +739,7 @@ def run_review(
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
+            **({"rootless": True} if worker_runtime else {}),
         )
         requested_scope, base_commit = _review_scope(sel.repo, review_args)
         started = utc_iso()
@@ -840,12 +863,18 @@ def run_review(
 
     evidence = {
         "provider": "coderabbit",
+        "fluffle_version": __version__,
         "mode": "agent" if agent else "text",
         "requested_scope": requested_scope,
         "duration_seconds": duration,
         **metadata,
         **_provider_evidence(context, completion),
     }
+    account = _review_account(state.review_dir(sel.profile) / f".{request_id}.account")
+    if account is not None:
+        evidence["reviewer_identity"] = {"account": account, "source": "coderabbit auth status"}
+    if worker_runtime:
+        evidence["runner_image_id"] = image
     if base_commit is not None:
         evidence["requested_base_commit"] = base_commit
     state.write_evidence(request_id, evidence)

@@ -1,97 +1,88 @@
-# Remote and container-free execution
+# Remote Docker reviews
 
-## Outcome
+Fluffle can freeze a local Git request and submit it to an enrolled Linux worker.
+The worker runs the existing CodeRabbit container with its own review profile.
+It keeps the attempt and result on disk independently of the SSH connection.
+For a personal backup of fetched results, use the [archive commands](ARCHIVE.md).
 
-Reduce the CPU and memory load of running parallel reviews on a developer
-machine, while preserving per-profile credential isolation, provider-specific
-runtime control, review evidence, and reliable stop and recovery behavior. The
-roadmap entry is in [ROADMAP.md](../ROADMAP.md#later).
+## Prepare the worker
 
-## Recommendation
+Use a dedicated Linux user and a local rootless Docker context. Build the Fluffle
+runner with `fluffle --docker-context rootless setup` on that machine. Obtain
+the full image ID with `docker --context rootless image inspect fluffle:local
+--format '{{.Id}}'`. Pin the resulting `sha256:…` ID in the SSH command below.
+Each image update needs a new approved ID. Create an admin-controlled Fluffle
+configuration and private state directory. For each allowed profile, authenticate
+from the admin session with `fluffle --docker-context rootless worker login
+PROFILE --image IMAGE_ID`. Use the same configuration and state directory for
+provisioning and serving. Assign each reviewer account to one worker.
 
-Evaluate remote Docker workers first. Fluffle already records a Docker context
-for each grouped attempt and uses that context during stop and recovery. A
-worker reached through an explicit Docker `ssh://` context could reuse the
-existing hardened runner image and move container memory and CPU away from the
-client. Ship the frozen request input to a private worker directory; do not
-mount a live client checkout over a remote daemon. Keep each profile's login on
-the worker, and return the log, report, and evidence under the original run ID.
+Use a dedicated OpenSSH client key. On the worker, install only its public key
+with `restrict` and a forced command. For example, the command portion of the
+`authorized_keys` entry can look like this:
 
-Treat container-free execution as a separate, opt-in research path. It removes
-the current container boundary and exposes the reviewer process to the host
-user's files and credentials unless a stronger OS sandbox is designed. Pursue
-it only if measurements show remote workers do not address the actual resource
-problem and a provider-neutral, testable isolation boundary is available.
+```text
+restrict,command="/opt/fluffle/bin/fluffle --config /etc/fluffle/profiles.conf --state-dir /var/lib/fluffle/state --docker-context rootless worker serve --worker-id worker-example --allow-profile team-a --image IMAGE_ID"
+```
 
-## Options
+Append the client's public key to that entry. Provision the account, paths and
+file ownership for your installation. Keep the Docker socket and worker state
+under the worker account's control. The client key receives access to the
+Fluffle protocol and its allowed profiles. A separate admin session provisions
+credentials. The worker's administrator can see submitted source and credentials,
+so enroll only machines you trust with both.
 
-| Option | Benefits | Main costs and risks |
-| --- | --- | --- |
-| Remote worker over SSH | Moves runtime load off the client; keeps the existing pinned image and container hardening; can host CodeRabbit and later provider images. | Requires worker enrollment, secure input transfer, image/runtime management, worker-side profile setup, and recovery after SSH or worker failure. The remote daemon must see transferred data and its own credential storage. |
-| Container-free local processes | Avoids Docker VM and container startup overhead; can run provider CLIs directly. | Drops current filesystem, privilege, and credential boundaries. Needs per-profile OS identities or equivalent sandboxing, private per-run homes, process-tree cancellation, host-side quota locking, and separate installation/version management for each reviewer. |
+Use OpenSSH with a directly reachable address or OpenSSH reached over a private
+network such as Tailscale. Verify the server host key out of band and put it in a
+dedicated known-hosts file. Use the installed OpenSSH server for this integration
+so its forced-command and forwarding restrictions apply. A host key change
+requires deliberate verification before updating the pin. Use a new worker ID
+for a replacement worker that has a different run store.
 
-The CodeRabbit CLI stores runtime state under its home directory. The runner
-currently uses a temporary home per run; container-free mode must preserve
-that behavior without making one profile's credentials readable by another
-process. Existing per-profile quota locks run inside the container and would
-need a safe host-side replacement. Parallelism is already limited by Fluffle's
-batch and profile scheduling, so the expected savings must be measured rather
-than inferred from removing a container.
+## Submit a review and fetch its result
 
-## Proposed phases
+```bash
+fluffle worker prepare . --base main
+# For local edits, use: fluffle worker prepare . --uncommitted
 
-1. **Measure and specify.** Benchmark current parallel reviews on representative
-   machines and set CPU, memory, startup-time, and throughput targets. Confirm
-   which review data may leave the client. Define a worker trust model, data
-   retention, and whether only locally initiated jobs are in scope.
-2. **Prototype explicit remote Docker.** Use a user-configured SSH Docker
-   context. Transfer the frozen Git pack and patch, verify their digest on the
-   worker, run the pinned hardened image there, and return logs, reports, and
-   evidence with the same run ID. Keep quota decisions on one authoritative
-   side so a run cannot be charged twice.
-3. **Harden lifecycle and recovery.** Inject SSH disconnects, worker restarts,
-   partial transfers, unavailable daemons, and delayed container creation.
-   Stop and retry must target the same worker and preserve the saved request.
-   Credentials and private paths must not enter logs, evidence, or client
-   state.
-4. **Consider Tailscale discovery.** If explicit SSH workers pass acceptance,
-   optionally list tailnet peers as suggestions. Discovery must never enroll a
-   peer or start a review by itself. Require explicit worker configuration,
-   host-key verification, and owner confirmation before use.
-5. **Revisit container-free execution.** Only prototype it if the measured
-   remote-worker option does not solve the resource constraint. Keep it
-   disabled by default and label its isolation level in run evidence.
+endpoint=(--host worker.example.com --user fluffle-worker --port 22
+  --identity-file /Users/you/.ssh/fluffle-worker
+  --known-hosts-file /Users/you/.ssh/fluffle-known-hosts
+  --worker-id worker-example)
 
-## Acceptance checks for remote workers
+fluffle worker submit RUN_ID "${endpoint[@]}" --request-id REQUEST_ID \
+  --profile team-a --send-history
+fluffle worker status RUN_ID "${endpoint[@]}"
+fluffle worker fetch RUN_ID "${endpoint[@]}"
+# To stop a running attempt: fluffle worker stop RUN_ID "${endpoint[@]}"
+```
 
-- With no worker configured, current local behavior is unchanged.
-- A worker is explicitly enrolled with a pinned SSH host key. A changed key
-  blocks execution until re-approved.
-- Only the frozen request pack and patch are transferred. The worker verifies
-  their checksums before invoking the existing runner image.
-- Profile credentials remain on the worker. No token or credential file is
-  transferred or included in client logs, reports, or evidence.
-- The quota is enforced once by a clearly documented authority, including
-  concurrent client requests.
-- Stop and recovery use the worker selected for that attempt and preserve its
-  run ID. Failure injection covers disconnection, worker restart, partial
-  transfer, and unavailable remote Docker during cleanup.
-- Tailscale discovery is suggestion-only and never triggers enrollment or
-  review execution.
-- Synthetic checks are labeled synthetic. At least one real two-profile
-  request runs on an explicitly configured worker before the feature is called
-  operationally verified.
+Use the request ID and run ID printed by `prepare`. For a second profile on the
+same saved request, provide a distinct `run-` ID with 32 lowercase hexadecimal
+digits. A submission explicitly permits the reachable Git history and any local
+patch to reach the worker. Pick an enrolled machine accordingly. The client
+records the submission route and digest before transfer. If the connection drops,
+query its status and resend the same IDs and profile if the worker did not record
+it. A repeated submission keeps the original attempt. Use a fresh run ID to make
+an explicit retry once you know the previous outcome.
 
-## Acceptance checks if container-free mode is pursued
+Fetched reports, logs, evidence and result metadata are published under
+`remote-runs/` in the client's private state. The worker validates frozen inputs
+and uses its own profile credentials and quota ledger. A worker crash can leave
+an outcome unknown. The client keeps that attempt available for reconciliation.
+The pilot caps one submission at 20 MiB of raw Git input and one fetch at 90 MiB
+of artifacts. Larger results stay available to the worker administrator. Remote
+reviews refuse symbolic links that could leave the checkout.
 
-- It is opt-in and records `isolation: host-process` in run evidence.
-- A process cannot read another profile's credentials, SSH files, or paths
-  outside the frozen checkout. Prove this with OS-level sandbox tests; file
-  permissions alone do not count as a sandbox.
-- Each run receives a private, temporary home; repository input stays
-  read-only; Stop terminates the complete process tree; and temporary state is
-  removed after completion.
-- Quota and run state remain correct under concurrent processes and crashes.
-- Benchmark the same pinned reviewer version against Docker and adopt the mode
-  only if measured resource or latency gains justify its security and support
-  costs.
+## Pilot acceptance
+
+Run one committed request through two separately authenticated profiles on a
+configured worker. Confirm that a dropped client connection leaves the run
+retrievable, a repeated submission does not spend another slot, and Stop reports
+the terminal outcome. Check that a changed host key blocks the connection and
+that the dedicated key cannot open a shell or forward traffic. Keep the synthetic
+tests and the results of this live check distinct.
+
+Kubernetes Jobs are a follow-up. The worker contract, durable artifacts outside
+Pods and admission across Pod replacement must be proven before offering a k3s
+backend.

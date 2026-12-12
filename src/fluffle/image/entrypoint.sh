@@ -98,10 +98,16 @@ done
 
 if [[ "$has_inline_key" == false ]]; then
   cp -a /auth-home/. "$state_home/"
-  if ! coderabbit auth status >/dev/null 2>&1; then
+  if ! auth_status=$(coderabbit auth status 2>&1); then
     echo "This profile is not logged in. Run: fluffle login <profile>" >&2
     exit 78
   fi
+  # Keep the verified identity in a private sidecar, outside the streamed review output.
+  if [[ "${REQUEST_ID:-}" =~ ^[A-Za-z0-9_.-]+$ ]] &&
+    account=$(printf '%s\n' "$auth_status" | grep -Eim1 '^[[:space:]]*Account[[:space:]]*:'); then
+    printf '%.512s\n' "$account" > "/reviews/.${REQUEST_ID}.account"
+  fi
+  unset auth_status
 fi
 
 stamp_id="${REQUEST_ID:-review}-$$-$RANDOM"

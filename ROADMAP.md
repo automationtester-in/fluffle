@@ -66,6 +66,10 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   namespace with migration of existing records; tests cover both a new and an existing state
   folder.
   Docs: ARCHITECTURE (files on disk), README (profile names).
+- [x] **2.3a Frozen Git input integrity.** Preserve the source index timestamp when saving
+  local edits and verify saved packs before using them.
+  AC: a same-timestamp edit survives offline restore, a corrupt cache is rebuilt, and a pack
+  that fails its recorded checksum cannot be restored.
 - [ ] **2.4 Local-edits requests do not need `--base`.** `request start --uncommitted`
   reviews against saved HEAD, so a base is unused. Today it is required, resolved, packed,
   and shown as "Saved base".
@@ -188,9 +192,9 @@ In order.
 2. **Retention.** `fluffle prune [--older-than]` for reports, evidence, logs, launch logs,
    saved inputs, packs, `docker-targets/`, and create-fence containers, with defined history
    behavior once input is gone. AC: a test per artifact type; the dashboard shows "input
-   expired"; Retry and Add are disabled for expired input.
-3. **Pack integrity.** Verify a cached pack before reuse and drop it when restore fails.
-   AC: a corrupted-pack test falls back to a fresh capture.
+   expired"; Retry and Add are disabled for expired input. Verify an opted-in encrypted
+   [archive](docs/ARCHIVE.md) before pruning saved inputs.
+3. **Pack integrity.** Completed under item 2.3a.
 4. **`fluffle logs` falls back to the retained log** when no report exists.
    AC: a cancelled run with only a log prints it.
 5. **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
@@ -247,8 +251,7 @@ In order.
 
 - Opt-in notification when a review finishes.
 - Per-repository defaults for scope, base branch, and profiles.
-- Remote Docker worker, following the phases and acceptance list in
-  [Remote and container-free execution](docs/REMOTE-EXECUTION.md). Container-free execution
-  stays experimental until it meets the same isolation criteria.
+- Complete the [remote Docker worker pilot](docs/REMOTE-EXECUTION.md) with live two-profile
+  acceptance. Evaluate k3s Jobs after the worker contract passes disconnect and recovery checks.
 - Keep cubic as a commercial fallback; evaluate other providers after two-provider
   comparisons work.

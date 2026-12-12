@@ -360,6 +360,24 @@ def check_daemon(context: DockerContext) -> tuple[bool, str]:
     return False, lines[-1] if lines else "docker info failed"
 
 
+def verify_worker_runtime(context: DockerContext, image: str) -> None:
+    """Require a local, rootless daemon and a prebuilt immutable runner for remote input."""
+    if not context or not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+        raise DockerError("Set a named rootless Docker context and a prebuilt sha256 runner image ID.")
+    context_name = context.context if isinstance(context, DockerTarget) else context
+    endpoint = _run_captured(
+        [*_base(context), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context_name]
+    )
+    if endpoint.returncode or not endpoint.stdout.strip().startswith("unix:///"):
+        raise DockerError("The worker Docker context must use a local Unix socket.")
+    security = _run_captured([*_base(context), "info", "--format", "{{range .SecurityOptions}}{{println .}}{{end}}"])
+    if security.returncode or "name=rootless" not in security.stdout.splitlines():
+        raise DockerError("The worker Docker daemon must run in rootless mode.")
+    pinned = _run_captured([*_base(context), "image", "inspect", "--format", "{{.Id}}", image])
+    if pinned.returncode or pinned.stdout.strip() != image:
+        raise DockerError("The approved worker image ID is unavailable in the selected Docker context.")
+
+
 def build_image(context: DockerContext, image: str, source_dir: Path) -> None:
     with _BUILD_LOCK:
         _build_image(context, image, source_dir)
@@ -642,14 +660,16 @@ def upstream_command(
     return [*command, image, "upstream", *upstream_args]
 
 
-def login_command(context: DockerContext, image: str, auth_home: Path, extra: list[str]) -> list[str]:
+def login_command(
+    context: DockerContext, image: str, auth_home: Path, extra: list[str], *, rootless: bool = False
+) -> list[str]:
     interactive = ["-i", "-t"] if sys.stdin.isatty() else []
     return [
         *_base(context),
         "run",
         "--rm",
         *interactive,
-        *user_args(),
+        *(["--user", "0:0"] if rootless else user_args()),
         *hardening_args(),
         *mount_args(auth_home, "/auth-home", readonly=False),
         image,
@@ -674,12 +694,13 @@ def review_command(
     advisory_limit: bool = False,
     name: str | None = None,
     extra_mounts: list[Path] | None = None,
+    rootless: bool = False,
 ) -> list[str]:
     return [
         *_base(context),
         "run",
         "--rm",
-        *user_args(),
+        *(["--user", "0:0"] if rootless else user_args()),  # rootless UID 0 maps to the worker account
         *hardening_args(),
         *(["--name", name] if name else []),
         "-e",

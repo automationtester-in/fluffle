@@ -980,9 +980,11 @@ class RunReviewBranchTests(unittest.TestCase):
         base = "b" * 40
 
         def run_container(_command, *, log_path, on_abort):
+            account = self.ws.state.review_dir("team-a") / ".evidence-1.account"
+            account.write_text("Account      : Alice Example (alice@example.com)\n", encoding="utf-8")
             log_path.write_text(
                 f"Review CLI version: 0.9.7\nReview head: {head}\nReview checkout: topic\n"
-                '{"type":"review_context","reviewType":"committed","baseBranch":"main"}\n'
+                f'{{"type":"review_context","reviewType":"committed","baseBranch":"main","baseCommit":"{base}"}}\n'
                 '{"type":"complete","status":"review_completed","outcome":"completed","reused":false,'
                 '"reviewedFiles":["one","two"],"unreviewedFileCount":0,"gate":{"status":"passed"},'
                 '"persistence":{"status":"saved"}}\n',
@@ -1004,6 +1006,10 @@ class RunReviewBranchTests(unittest.TestCase):
             )
         evidence = self.ws.state.read_evidence("evidence-1")
         self.assertEqual(evidence["provider"], "coderabbit")
+        self.assertEqual(
+            evidence["reviewer_identity"], {"account": "alice@example.com", "source": "coderabbit auth status"}
+        )
+        self.assertFalse((self.ws.state.review_dir("team-a") / ".evidence-1.account").exists())
         self.assertEqual(evidence["cli_version"], "0.9.7")
         self.assertEqual(evidence["head_commit"], head)
         self.assertEqual(evidence["requested_base_commit"], base)
@@ -1011,10 +1017,22 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(evidence["mode"], "agent")
         self.assertEqual(evidence["review_type"], "committed")
         self.assertEqual(evidence["reported_base_branch"], "main")
+        self.assertEqual(evidence["reported_base_commit"], base)
         self.assertEqual((evidence["reviewed_files"], evidence["unreviewed_files"]), (2, 0))
         self.assertEqual((evidence["gate_status"], evidence["persistence_status"]), ("passed", "saved"))
         self.assertFalse(evidence["reused"])
         self.assertGreaterEqual(evidence["duration_seconds"], 0)
+
+    def test_ignores_an_invalid_account_sidecar(self) -> None:
+        sidecar = self.ws.state.review_dir("team-a") / ".example.account"
+        sidecar.write_text("Account: extra fields\n", encoding="utf-8")
+        self.assertIsNone(review._review_account(sidecar))
+        self.assertFalse(sidecar.exists())
+        self.assertNotIn("reported_base_commit", review._provider_evidence({"baseCommit": "invalid"}, {}))
+        sidecar.write_text("not a status field\n", encoding="utf-8")
+        self.assertIsNone(review._review_account(sidecar))
+        sidecar.write_text("Account: alice-example\n", encoding="utf-8")
+        self.assertEqual(review._review_account(sidecar), "alice-example")
 
     def test_requested_scope_records_only_review_options(self) -> None:
         repo = self.ws.root / "projects/app"

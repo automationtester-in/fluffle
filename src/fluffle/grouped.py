@@ -236,11 +236,23 @@ def settle_abandoned(
     return settled
 
 
+def _check_worker_symlinks(repo: Path) -> None:
+    """Keep a submitted checkout from linking to the runner's other mounts."""
+    for path in repo.rglob("*"):
+        if path.is_symlink():
+            target = path.readlink()
+            if target.is_absolute() or ".." in target.parts:
+                raise ConfigError("Remote review input contains a symbolic link that could leave the checkout.")
+
+
 class GroupedReviews:
     """Create frozen review requests and run one isolated attempt per profile."""
 
-    def __init__(self, config: Config, state: State, context: str | None, source_dir: Path) -> None:
+    def __init__(
+        self, config: Config, state: State, context: str | None, source_dir: Path, *, image: str | None = None
+    ) -> None:
         self.config, self.state, self.context, self.source_dir = config, state, context, Path(source_dir)
+        self.image = image
         self.store = RequestStore(state)
         self._execution_lock = threading.Lock()
         self._executing: set[str] = set()
@@ -257,6 +269,7 @@ class GroupedReviews:
         config: Config | None = None,
         expected_checkout: str | None = None,
         expected_repository: str | None = None,
+        github_account: str | None = None,
     ) -> tuple[dict, list[dict]]:
         current = config or self.config
         if not profiles:
@@ -295,7 +308,13 @@ class GroupedReviews:
         if not (repo_path / ".git").exists():
             raise ConfigError("Choose the root of a Git checkout for the review request.")
         return self.store.create_with_runs(
-            repo_path, repository, base=base, local=local, include_untracked=include_untracked, profiles=profiles
+            repo_path,
+            repository,
+            base=base,
+            local=local,
+            include_untracked=include_untracked,
+            profiles=profiles,
+            github_account=github_account,
         )
 
     def add(self, request_id: str, profile: str, *, config: Config | None = None) -> list[dict]:
@@ -461,6 +480,7 @@ class GroupedReviews:
                     on_create_process=create_process,
                     on_create_settled=create_settled,
                     start_guard=start_guard,
+                    **({"image": self.image, "worker_runtime": True} if self.image else {}),
                 )
             except (ConfigError, docker.DockerError, OSError) as exc:
                 with self.state.transition():
@@ -573,6 +593,8 @@ class GroupedReviews:
                     try:
                         target = docker.pin_target(self.context, self.state.root, request_id, item["id"])
                         targets[item["id"]] = target
+                        if self.image:
+                            docker.verify_worker_runtime(target, self.image)
                         daemon = docker.daemon_id(target)
                         if daemon is None:
                             raise docker.DockerError("Could not identify the Docker daemon for this review.")
@@ -604,6 +626,8 @@ class GroupedReviews:
                 if not claimed:
                     return max(results.values(), default=EXIT_OK)
                 with self.store.materialize(request_id) as repo_path:
+                    if self.image:
+                        _check_worker_symlinks(repo_path)
                     with ThreadPoolExecutor(max_workers=max(1, len({item["profile"] for item in claimed}))) as pool:
                         futures = {}
                         try:

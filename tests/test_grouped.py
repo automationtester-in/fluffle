@@ -13,17 +13,40 @@ import unittest
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fluffle import docker, onboard
 from fluffle.config import ConfigError
-from fluffle.grouped import GroupedReviews, abandoned_run, recovered_run, remove_attempt_container, settle_abandoned
+from fluffle.grouped import (
+    GroupedReviews,
+    _check_worker_symlinks,
+    abandoned_run,
+    recovered_run,
+    remove_attempt_container,
+    settle_abandoned,
+)
 from fluffle.review import EXIT_INTERRUPTED, EXIT_OK, EXIT_QUOTA, EXIT_RATE_LIMITED
 from fluffle.state import process_started
 from tests.support import Workspace
 
 
 class GroupedTests(unittest.TestCase):
+    def test_worker_refuses_links_to_other_runner_mounts(self) -> None:
+        root = Path.cwd()
+        regular = Mock()
+        regular.is_symlink.return_value = False
+        link = Mock()
+        link.is_symlink.return_value = True
+        link.readlink.return_value = Path("sibling.txt")
+        with patch.object(Path, "rglob", return_value=[regular, link]):
+            _check_worker_symlinks(root)
+            link.readlink.return_value = Path("../outside.txt")
+            with self.assertRaisesRegex(ConfigError, "could leave the checkout"):
+                _check_worker_symlinks(root)
+            link.readlink.return_value = root / "even-an-absolute-link-inside"
+            with self.assertRaisesRegex(ConfigError, "could leave the checkout"):
+                _check_worker_symlinks(root)
+
     def setUp(self) -> None:
         daemon = patch.object(docker, "daemon_id", return_value="daemon-a")
         self.daemon_id = daemon.start()

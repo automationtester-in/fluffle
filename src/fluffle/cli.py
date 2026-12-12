@@ -9,13 +9,14 @@ import importlib
 import importlib.metadata
 import json
 import os
+import subprocess
 import sys
 import time
 import webbrowser
 from collections.abc import Mapping, Sequence
 from datetime import datetime, tzinfo
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,10 +27,23 @@ from rich.prompt import Confirm
 from rich.table import Table
 from rich.text import Text
 
-from fluffle import __version__, batch, dashboard, docker, grouped, onboard, review, setup
+from fluffle import (
+    __version__,
+    archive,
+    batch,
+    dashboard,
+    docker,
+    grouped,
+    onboard,
+    review,
+    setup,
+    worker,
+    worker_client,
+)
 from fluffle.config import Config, ConfigError, parse_config
 from fluffle.request_store import RequestStore
-from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, utc_iso
+from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, ensure_private_dir, restrict, utc_iso
+from fluffle.worker_ssh import SSHWorker
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -115,6 +129,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     p.add_argument("--uncommitted", action="store_true", help="review only uncommitted tracked changes")
     p.add_argument("--include-untracked", action="store_true", help="include untracked files with --uncommitted")
     p.add_argument("--wait", action="store_true", help="wait for each profile's next available slot")
+    p.add_argument("--record-github-account", action="store_true", help="save the active gh login with the request")
     for action, help_text in (
         ("show", "show a grouped request"),
         ("add", "add a profile run"),
@@ -139,6 +154,58 @@ Put global options before the command. Use fluffle completion --help to enable t
     worker.add_argument("run_ids", nargs="+")
     worker.add_argument("--wait", action="store_true")
     worker.add_argument("--await-launch", action="store_true", help=argparse.SUPPRESS)
+
+    archive_parser = sub.add_parser("archive", help="back up and restore private review artifacts")
+    archive_sub = archive_parser.add_subparsers(dest="archive_action", required=True)
+    p = archive_sub.add_parser("export", help="write a new checksummed archive")
+    p.add_argument("path", type=Path, metavar="ARCHIVE")
+    p.add_argument("--include-requests", action="store_true", help="include saved Git history and patches")
+    p.add_argument("--recipient-file", type=Path, help="encrypt with the public age recipients in this file")
+    p = archive_sub.add_parser("verify", help="verify archived files against the manifest")
+    p.add_argument("path", type=Path, metavar="ARCHIVE")
+    p.add_argument("--identity-file", type=Path, help="decrypt with this age identity file")
+    p = archive_sub.add_parser("show", help="read a saved report, retained log, or evidence directly from an archive")
+    p.add_argument("path", type=Path, metavar="ARCHIVE")
+    p.add_argument("run_id", metavar="RUN_ID")
+    p.add_argument("--artifact", choices=("report", "log", "evidence"), default="report")
+    p.add_argument("--identity-file", type=Path, help="decrypt with this age identity file")
+    p = archive_sub.add_parser("restore", help="recreate a saved review input in a new checkout")
+    p.add_argument("path", type=Path, metavar="ARCHIVE")
+    p.add_argument("request_id", metavar="REQUEST_ID")
+    p.add_argument("destination", type=Path)
+    p.add_argument("--identity-file", type=Path, help="decrypt with this age identity file")
+
+    workers = sub.add_parser("worker", help="run frozen reviews on an enrolled OpenSSH worker")
+    worker_sub = workers.add_subparsers(dest="worker_action", required=True)
+    p = worker_sub.add_parser("prepare", help="freeze input and allocate a run ID without starting a review")
+    p.add_argument("repo", metavar="REPO")
+    p.add_argument("--base", metavar="REF")
+    p.add_argument("--uncommitted", action="store_true")
+    p.add_argument("--include-untracked", action="store_true")
+    p.add_argument("--record-github-account", action="store_true", help="save the active gh login with the request")
+    for action in ("submit", "status", "stop", "fetch"):
+        p = worker_sub.add_parser(action, help=f"{action} a remote review")
+        p.add_argument("run_id", metavar="RUN_ID")
+        p.add_argument("--host", required=True)
+        p.add_argument("--user", required=True)
+        p.add_argument("--port", type=int, default=22)
+        p.add_argument("--identity-file", type=Path, required=True)
+        p.add_argument("--known-hosts-file", type=Path, required=True)
+        p.add_argument("--worker-id", required=True)
+        if action == "submit":
+            p.add_argument("--request-id", required=True)
+            p.add_argument("--profile", required=True)
+            p.add_argument("--send-history", required=True, action="store_true", help="allow Git history transfer")
+    p = worker_sub.add_parser("login", help="provision a profile on the worker machine")
+    p.add_argument("profile")
+    p.add_argument("--image", required=True, help="prebuilt runner image ID")
+    for action in ("serve", "_run"):
+        p = worker_sub.add_parser(action)
+        p.add_argument("--worker-id", required=True)
+        p.add_argument("--allow-profile", action="append", required=True)
+        p.add_argument("--image", required=True, help="prebuilt runner image ID")
+        if action == "_run":
+            p.add_argument("run_id")
 
     p = sub.add_parser("login", help="sign a profile in to CodeRabbit (interactive)")
     p.add_argument("--relogin", action="store_true", help="sign out of the saved session before signing in again")
@@ -594,6 +661,7 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
             base=args.base,
             local=args.uncommitted,
             include_untracked=args.include_untracked,
+            **({"github_account": _github_login()} if args.record_github_account else {}),
         )
         print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
         return manager.execute(request["id"], runs, wait=args.wait)
@@ -620,6 +688,162 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         return manager.execute(args.request_id, runs, wait=args.wait)
     else:
         print(json.dumps(manager.stop(args.request_id, args.run_id), sort_keys=True))
+    return EXIT_OK
+
+
+def cmd_archive(args: argparse.Namespace) -> int:
+    if args.archive_action == "export":
+        if _config_path(args).is_file():
+            _, state = _load(args)
+        else:
+            root = args.state_dir or os.environ.get("FLUFFLE_STATE_DIR") or user_state_dir()
+            state = State(Path(root).expanduser().resolve())
+        if args.recipient_file is None:
+            path = archive.create_archive(state, args.path, include_requests=args.include_requests)
+        else:
+            path = archive.export_encrypted(
+                state, args.path, args.recipient_file, include_requests=args.include_requests
+            )
+        print(path)
+    elif args.archive_action == "verify":
+        if args.identity_file is None:
+            manifest = archive.verify_archive(args.path)
+        else:
+            manifest = archive.verify_encrypted(args.path, args.identity_file)
+        print(f"Verified {len(manifest['files'])} archived files.")
+    elif args.archive_action == "show":
+        if args.identity_file is None:
+            content = archive.read_artifact(args.path, args.run_id, args.artifact)
+        else:
+            content = archive.read_encrypted_artifact(args.path, args.identity_file, args.run_id, args.artifact)
+        sys.stdout.write(content)
+    else:
+        destination = args.destination.expanduser().absolute()
+        if destination.exists() or destination.is_symlink():
+            raise ConfigError("Restore destination already exists. Choose a new directory.")
+        if args.identity_file is None:
+            checkout = archive.replay_request(args.path, args.request_id)
+        else:
+            checkout = archive.replay_encrypted_request(args.path, args.identity_file, args.request_id)
+        with checkout as source:
+            archive.copy_checkout(source, destination)
+        print(destination)
+    return EXIT_OK
+
+
+def cmd_worker_client(args: argparse.Namespace) -> int:
+    if _config_path(args).is_file():
+        _, state = _load(args)
+    else:
+        root = args.state_dir or os.environ.get("FLUFFLE_STATE_DIR") or user_state_dir()
+        state = State(Path(root).expanduser().resolve())
+    endpoint = SSHWorker(
+        args.host,
+        args.user,
+        args.port,
+        args.identity_file.expanduser(),
+        args.known_hosts_file.expanduser(),
+        args.worker_id,
+    )
+    if args.worker_action == "submit":
+        reply = worker_client.submit(state, endpoint, args.request_id, args.run_id, args.profile)
+    else:
+        reply = worker_client.operation(state, endpoint, args.worker_action, args.run_id)
+    print(json.dumps(reply, sort_keys=True))
+    return EXIT_OK
+
+
+def _github_login() -> str:
+    try:
+        return onboard.gh_identity().login
+    except onboard.GhError as exc:
+        raise ConfigError(f"Could not record the GitHub login. {exc}") from None
+
+
+def _launch_worker(args: argparse.Namespace, config: Config, state: State, context: str, run_id: str) -> None:
+    command = [
+        sys.executable,
+        "-m",
+        "fluffle.cli",
+        "--config",
+        str(config.config_file),
+        "--state-dir",
+        str(state.root),
+        "--docker-context",
+        context,
+        "worker",
+        "_run",
+        "--worker-id",
+        args.worker_id,
+        "--image",
+        args.image,
+    ]
+    for profile in args.allow_profile:
+        command.extend(("--allow-profile", profile))
+    command.append(run_id)
+    log = ensure_private_dir(state.root / "worker") / "launcher.log"
+    with log.open("ab") as output:
+        restrict(log, 0o600)
+        # Use the fixed interpreter and module with policy and run ID passed as arguments.
+        process = subprocess.Popen(  # nosec B603
+            command, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True
+        )
+    Thread(target=process.wait, daemon=True).start()
+
+
+def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.worker_action == "prepare":
+        if args.base is None and not args.uncommitted:
+            raise ConfigError("Pass --base REF for a committed review.")
+        repo = _resolve_repo(config, args.repo)
+        if not repo.is_relative_to(config.root):
+            raise ConfigError("Choose a repository inside the configured root.")
+        request = RequestStore(state).create(
+            repo,
+            repo.relative_to(config.root).as_posix(),
+            base=args.base or "HEAD",
+            local=args.uncommitted,
+            include_untracked=args.include_untracked,
+            github_account=_github_login() if args.record_github_account else None,
+        )
+        print(json.dumps({"request_id": request["id"], "run_id": worker_client.run_id()}, sort_keys=True))
+        return EXIT_OK
+    if not context:
+        raise ConfigError("Configure a named rootless Docker context on the worker first.")
+    if args.worker_action == "login":
+        config.profile(args.profile)
+        docker.verify_worker_runtime(context, args.image)
+        state.ensure_profile(args.profile)
+        auth = state.auth_home(args.profile)
+        return docker.run_container(docker.login_command(context, args.image, auth, [], rootless=True))
+
+    profiles = {
+        name: worker.WorkerProfile(config.profile(name).limit, state.auth_home(name)) for name in args.allow_profile
+    }
+    service = worker.WorkerService(state.root, args.worker_id, profiles)
+    if args.worker_action == "_run":
+        docker.verify_worker_runtime(context, args.image)
+        return service.run_job(args.run_id, config, state, context, _source_dir(), image=args.image)
+    limit = worker._MAX_ENVELOPE
+    raw = sys.stdin.buffer.readline(limit + 1)
+    try:
+        if len(raw) > limit:
+            raise ConfigError("Worker request exceeds the maximum size.")
+        request = json.loads(raw)
+        if isinstance(request, dict) and request.get("op") == "submit":
+            docker.verify_worker_runtime(context, args.image)
+        response = service.handle(request)
+        if request.get("op") == "status":
+            response = service.status_job(response["run_id"], config, state, context, _source_dir(), image=args.image)
+        elif request.get("op") == "stop" and response.get("status") == "stopping":
+            docker.verify_worker_runtime(context, args.image)
+            response = service.stop_job(response["run_id"], config, state, context, _source_dir(), image=args.image)
+        if request.get("op") in {"submit", "status"} and response.get("status") == "queued":
+            _launch_worker(args, config, state, context, response["run_id"])
+    except (ValueError, docker.DockerError, OSError, RecursionError) as exc:
+        print(f"Worker request rejected: {type(exc).__name__}", file=sys.stderr)
+        response = {"worker_id": args.worker_id, "error": "request rejected"}
+    print(json.dumps(response, sort_keys=True))
     return EXIT_OK
 
 
@@ -949,6 +1173,8 @@ def cmd_home(context: str | None) -> int:
         ("fluffle dash --serve --open", "live dashboard in your browser"),
         ("fluffle stop <id>", "stop a review in progress"),
         ("fluffle logs <id>", "a review's output or report"),
+        ("fluffle archive --help", "back up and verify review artifacts"),
+        ("fluffle worker --help", "run reviews on an enrolled worker"),
         ("fluffle doctor", "check Docker, Python and the setup"),
         ("fluffle completion --help", "enable shell tab completion"),
         ("fluffle --help", "all commands and global options"),
@@ -969,6 +1195,7 @@ COMMANDS = {
     "stop": cmd_stop,
     "logs": cmd_logs,
     "request": cmd_request,
+    "worker": cmd_worker,
     "login": cmd_login,
     "status": cmd_status,
     "list": cmd_list,
@@ -1109,6 +1336,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             console.print(f"Created {config_file.resolve()} with root {repo.parent}.")
         if args.command == "setup":
             return cmd_setup(args, context)
+        if args.command == "archive":
+            return cmd_archive(args)
+        if args.command == "worker" and args.worker_action in {"submit", "status", "stop", "fetch"}:
+            return cmd_worker_client(args)
         if args.command == "doctor":
             try:
                 config, state = _load(args)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -54,9 +55,9 @@ def _retry_windows_file_busy(operation: Callable[[], T]) -> T:
     return operation()
 
 
-def _git(repo: Path, *args: str, check: bool = True) -> str:
+def _git(repo: Path, *args: str, check: bool = True, environment: dict[str, str] | None = None) -> str:
     try:
-        env = git_checkout_environment()
+        env = git_checkout_environment() if environment is None else environment
         result = subprocess.run(
             ["git", "-C", str(repo), *args], check=check, capture_output=True, text=True, timeout=60, env=env
         )
@@ -146,6 +147,29 @@ def _index_stamp(repo: Path) -> tuple[int, int, int]:
 
 def _public(row: dict) -> dict:
     return {key: row[key] for key in _PUBLIC_KEYS}
+
+
+def _pack_digest(path: Path, object_format: str) -> str:
+    """Check Git's pack trailer while computing the transport checksum."""
+    with path.open("rb") as pack:
+        header = pack.read(12)
+        git_hash = hashlib.new(object_format, header, usedforsecurity=False)
+        transport_hash = hashlib.sha256(header)
+        payload_size = os.fstat(pack.fileno()).st_size - len(header) - git_hash.digest_size
+        if len(header) != 12 or not header.startswith(b"PACK") or payload_size < 0:
+            raise ConfigError("Saved Git pack has an invalid header. Capture the request again.")
+        while payload_size:
+            chunk = pack.read(min(payload_size, 1024 * 1024))
+            if not chunk:
+                raise ConfigError("Saved Git pack was truncated. Capture the request again.")
+            git_hash.update(chunk)
+            transport_hash.update(chunk)
+            payload_size -= len(chunk)
+        trailer = pack.read(git_hash.digest_size + 1)
+        if trailer != git_hash.digest():
+            raise ConfigError("Saved Git pack checksum does not match. Capture the request again.")
+        transport_hash.update(trailer)
+        return transport_hash.hexdigest()
 
 
 def _entry_identity(path: Path) -> tuple[int, int] | None:
@@ -246,6 +270,7 @@ class RequestStore:
         local: bool = False,
         include_untracked: bool = False,
         profiles: tuple[str, ...] | list[str] = (),
+        github_account: str | None = None,
     ) -> tuple[dict, list[dict]]:
         """Save a request and return it with the attempt rows it was saved with."""
         if len(set(profiles)) != len(profiles):
@@ -303,11 +328,13 @@ class RequestStore:
             "shallow": shallow,
             "object_format": _git(repo, "rev-parse", "--show-object-format").strip(),
         }
+        if github_account is not None:
+            row["github_account"] = github_account
         ensure_private_dir(self.records)
         with tempfile.TemporaryDirectory(prefix=".capture-", dir=self.records) as staging:
             target = Path(staging) / "input"
             target.mkdir(mode=0o700)
-            self._save_pack(repo, target / "objects.pack", row)
+            row["pack_sha256"] = self._save_pack(repo, target / "objects.pack", row)
             if local:
                 (target / "changes.patch").write_bytes(patch)
             self._write(target / "request.json", row)
@@ -326,7 +353,7 @@ class RequestStore:
             target.rename(self.records / request_id)
         return _public(row), runs
 
-    def _save_pack(self, repo: Path, target: Path, row: dict) -> None:
+    def _save_pack(self, repo: Path, target: Path, row: dict) -> str:
         """Generate one pack for the same repository, revisions, and shallow boundary."""
         inputs = [row[field] for field in ("repository", "head", "base", "object_format", "shallow")]
         key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
@@ -336,7 +363,13 @@ class RequestStore:
         with file_lock(cache / f"{key}.lock", timeout=310):
             if _shallow_boundary(repo) != row["shallow"]:
                 raise ConfigError("The shallow checkout changed while saving the request. Start the request again.")
-            if not saved.is_file():
+            digest = None
+            if saved.is_file():
+                try:
+                    digest = _pack_digest(saved, row["object_format"])
+                except ConfigError:
+                    saved.unlink()
+            if digest is None:
                 boundary_file = target.with_name("pack-shallow")
                 if row["shallow"]:
                     boundary_file.write_bytes(row["shallow"].encode("ascii"))
@@ -364,6 +397,7 @@ class RequestStore:
                     raise ConfigError("The shallow checkout changed while saving the request. Start the request again.")
                 boundary_file.unlink(missing_ok=True)
                 restrict(target, 0o600)
+                digest = _pack_digest(target, row["object_format"])
                 target.replace(saved)
             # Each request still owns an independent directory entry. Removing a cache
             # entry cannot invalidate any saved request, including older layouts.
@@ -375,6 +409,7 @@ class RequestStore:
             if _shallow_boundary(repo) != row["shallow"]:
                 target.unlink(missing_ok=True)
                 raise ConfigError("The shallow checkout changed while saving the request. Start the request again.")
+            return digest
 
     def _capture_patch(self, repo: Path, head: str, include_untracked: bool) -> bytes:
         with tempfile.TemporaryDirectory(prefix="fluffle-index-") as index_dir:
@@ -419,9 +454,18 @@ class RequestStore:
                 return [entry for name, entry in entries.items() if entry.split()[1] != committed.get(name)]
 
             try:
+                index_mtime = Path(source).stat().st_mtime_ns
                 shutil.copyfile(source, index)
+                # Git uses the index mtime to decide when stat information can hide same-tick edits.
+                os.utime(index, ns=(index_mtime, index_mtime))
                 if indexed("ls-files", "--unmerged"):
                     raise ConfigError("Resolve Git index conflicts before saving local changes.")
+                for entry in indexed("ls-files", "-v", "-z").split(b"\0"):
+                    if entry.startswith(b"S ") or entry[:1].islower():
+                        raise ConfigError(
+                            "The Git index hides worktree changes. Use a full checkout and clear skip-worktree "
+                            "or assume-unchanged flags before saving local edits."
+                        )
                 gitlinks = staged_gitlinks()
                 indexed("add", "-A" if include_untracked else "-u", "--", ".")
                 if include_untracked:
@@ -478,6 +522,9 @@ class RequestStore:
         row = self._read(request_id)
         saved = self.records / request_id
         patch = b""
+        environment = {key: value for key, value in git_checkout_environment().items() if not key.startswith("GIT_")}
+        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
+        frozen_git = functools.partial(_git, environment=environment)
         with tempfile.TemporaryDirectory(prefix="checkout-", dir=self.root) as temp:
             try:
                 if row["patch_sha256"] is not None:
@@ -485,39 +532,45 @@ class RequestStore:
                     if hashlib.sha256(patch).hexdigest() != row["patch_sha256"]:
                         raise ConfigError("request patch checksum does not match")
                 target = Path(temp) / "repo"
-                _git(Path(temp), "init", "-q", "--template=", f"--object-format={row['object_format']}", str(target))
-                _git(target, "config", "core.hooksPath", str(Path(temp) / "disabled-hooks"))
+                frozen_git(
+                    Path(temp), "init", "-q", "--template=", f"--object-format={row['object_format']}", str(target)
+                )
+                frozen_git(target, "config", "core.hooksPath", str(Path(temp) / "disabled-hooks"))
                 # The restored bytes must match the saved patch exactly. Keep this repository's own settings
                 # over a user's core.autocrlf and core.eol, which Windows installs may set to CRLF.
-                _git(target, "config", "core.autocrlf", "false")
-                _git(target, "config", "core.eol", "lf")
-                with (saved / "objects.pack").open("rb") as pack:
+                frozen_git(target, "config", "core.autocrlf", "false")
+                frozen_git(target, "config", "core.eol", "lf")
+                pack_path = saved / "objects.pack"
+                digest = _pack_digest(pack_path, row["object_format"])
+                if row.get("pack_sha256", digest) != digest:
+                    raise ConfigError("Saved Git pack does not match the request. Capture the request again.")
+                with pack_path.open("rb") as pack:
                     subprocess.run(
                         ["git", "-C", str(target), "index-pack", "--stdin"],
                         stdin=pack,
                         check=True,
                         capture_output=True,
                         timeout=300,
-                        env=git_checkout_environment(),
+                        env=environment,
                     )
                 shallow = row.get("shallow", "")
                 if shallow:
                     (target / ".git" / "shallow").write_bytes(shallow.encode("ascii"))
                 branch = row["branch"]
                 if branch:
-                    _git(target, "checkout", "--quiet", "-b", branch, row["head"])
+                    frozen_git(target, "checkout", "--quiet", "-b", branch, row["head"])
                 else:
-                    _git(target, "checkout", "--quiet", "--detach", row["head"])
+                    frozen_git(target, "checkout", "--quiet", "--detach", row["head"])
                 if row["provider_origin"]:
-                    _git(target, "remote", "add", "origin", row["provider_origin"])
+                    frozen_git(target, "remote", "add", "origin", row["provider_origin"])
                 # CodeRabbit's uncommitted mode looks up a base branch even with --base-commit.
                 base_branch = "fluffle-base-commit" if branch.split("/", 1)[0] == "fluffle-base" else "fluffle-base"
                 materialized_base = row["head"] if row["local"] else row["base"]
-                _git(target, "update-ref", f"refs/heads/{base_branch}", materialized_base)
+                frozen_git(target, "update-ref", f"refs/heads/{base_branch}", materialized_base)
                 remote_base = f"refs/remotes/origin/{base_branch}"
-                _git(target, "update-ref", remote_base, materialized_base)
-                _git(target, "symbolic-ref", "refs/remotes/origin/HEAD", remote_base)
-                _git(target, "config", "coderabbit.baseBranch", base_branch)
+                frozen_git(target, "update-ref", remote_base, materialized_base)
+                frozen_git(target, "symbolic-ref", "refs/remotes/origin/HEAD", remote_base)
+                frozen_git(target, "config", "coderabbit.baseBranch", base_branch)
                 if patch:
                     subprocess.run(
                         ["git", "-C", str(target), "apply", "--index", "--binary", "--whitespace=nowarn", "-"],
@@ -525,7 +578,7 @@ class RequestStore:
                         check=True,
                         capture_output=True,
                         timeout=120,
-                        env=git_checkout_environment(),
+                        env=environment,
                     )
             except (OSError, subprocess.SubprocessError) as exc:
                 raise ConfigError(f"could not restore request Git objects or patch: {exc}") from None

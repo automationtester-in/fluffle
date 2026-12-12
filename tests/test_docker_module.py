@@ -163,6 +163,36 @@ class CommandRunningTests(unittest.TestCase):
         with mock.patch.object(docker, "_run_captured", return_value=completed(1, "", "")):
             self.assertEqual(docker.check_daemon(None), (False, "docker info failed"))
 
+    def test_worker_runtime_requires_local_rootless_docker_and_an_approved_image(self) -> None:
+        image = "sha256:" + "1" * 64
+        local = completed(stdout="unix:///run/user/example/docker.sock\n")
+        rootless = completed(stdout="name=seccomp\nname=rootless\n")
+        inspected = completed(stdout=image + "\n")
+        for context, selected, responses in (
+            (None, image, []),
+            ("worker", "fluffle:local", []),
+            ("worker", image, [completed(1)]),
+            ("worker", image, [completed(stdout="ssh://worker.example.com")]),
+            ("worker", image, [local, completed(1)]),
+            ("worker", image, [local, completed(stdout="name=seccomp\n")]),
+            ("worker", image, [local, rootless, completed(1)]),
+            ("worker", image, [local, rootless, completed(stdout="sha256:" + "2" * 64)]),
+        ):
+            with (
+                mock.patch.object(docker, "_run_captured", side_effect=responses),
+                self.assertRaises(docker.DockerError),
+            ):
+                docker.verify_worker_runtime(context, selected)
+        with mock.patch.object(docker, "_run_captured", side_effect=[local, rootless, inspected]) as run:
+            docker.verify_worker_runtime("worker", image)
+            self.assertEqual(run.call_args.args[0][-1], image)
+        target = docker.DockerTarget(Path("private-config"), "snapshot")
+        with mock.patch.object(docker, "_run_captured", side_effect=[local, rootless, inspected]) as run:
+            docker.verify_worker_runtime(target, image)
+            command = run.call_args_list[0].args[0]
+            self.assertEqual(command[:5], ["docker", "--config", "private-config", "--context", "snapshot"])
+            self.assertEqual(command[-1], "snapshot")
+
     def test_build_image_reports_missing_dockerfile(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(docker.DockerError) as ctx:
