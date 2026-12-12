@@ -72,8 +72,9 @@ an explicit retry once you know the previous outcome.
 Fetched reports, logs, evidence and result metadata are published under
 `remote-runs/` in the client's private state. The worker validates frozen inputs
 and uses its own profile credentials and quota ledger. A worker crash can leave
-an outcome unknown. The client keeps that attempt available for reconciliation. If cleanup is pending, keep
-checking status until the worker confirms a terminal outcome. Fetch waits for that confirmation.
+an outcome unknown. The client keeps that attempt available for reconciliation. A status check records a failure
+if the worker exited before dispatch. If a review may have started, keep checking status
+until the worker confirms the outcome and Docker cleanup. Fetch waits for that confirmation.
 The pilot caps one submission at 20 MiB of raw Git input and one fetch at 90 MiB
 of artifacts. Larger results stay available to the worker administrator. Remote
 reviews refuse symbolic links that could leave the checkout.

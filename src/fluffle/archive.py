@@ -371,7 +371,7 @@ def copy_checkout(source: Path, destination: Path) -> Path:
             target = destination / relative
             if item.is_symlink():
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.symlink_to(os.readlink(item))
+                target.symlink_to(os.readlink(item), target_is_directory=item.is_dir())
             elif item.is_dir():
                 ensure_private_dir(target)
             elif item.is_file():

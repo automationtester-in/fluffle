@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from fluffle.config import ConfigError, check_profile_name
-from fluffle.request_store import valid_branch, validate_request_id
+from fluffle.request_store import RequestStore, valid_branch, validate_request_id
 from fluffle.state import State, ensure_private_dir, file_lock, pid_alive, process_started, restrict, utc_iso
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -263,28 +263,36 @@ class WorkerService:
             row["worker_started"] = process_started(os.getpid())
             self._write(self.jobs / f"{run_id}.json", row)
 
+        from fluffle.grouped import GroupedReviews, terminal_cleanup_pending
+
         try:
-            return self._execute_claimed(row, config, state, context, source_dir, image=image)
+            store, selected = self._prepare_claimed(row, state)
         except Exception as exc:
-            with file_lock(self.lock):
-                row = self._load_job(run_id)
-                row["status"] = "failure"
-                row["reason"] = str(exc)
-                self._write(self.jobs / f"{run_id}.json", row)
+            self._publish_result(run_id, "failure", str(exc))
             raise
 
-    def _execute_claimed(
-        self,
-        row: dict[str, Any],
-        config: Any,
-        state: State,
-        context: str | None,
-        source_dir: Path,
-        *,
-        image: str | None,
-    ) -> int:
-        from fluffle.grouped import GroupedReviews, terminal_cleanup_pending
-        from fluffle.request_store import RequestStore
+        request_id = row["request_id"]
+        try:
+            executor = GroupedReviews(config, state, context, Path(source_dir), image=image)
+            code = executor.execute(request_id, [selected])
+            current = next(item for item in store.runs(request_id) if item.get("id") == run_id)
+            status = "recovering" if terminal_cleanup_pending(current) else current["status"]
+            self._publish_result(run_id, status, current.get("reason"))
+        except Exception as exc:
+            self._publish_result(run_id, "unknown", str(exc))
+            raise
+        return code
+
+    def _publish_result(self, run_id: str, status: str, reason: str | None) -> dict[str, Any]:
+        with file_lock(self.lock):
+            row = self._load_job(run_id)
+            row["status"] = status
+            row["reason"] = reason
+            self._write(self.jobs / f"{run_id}.json", row)
+        return self._public(row)
+
+    def _prepare_claimed(self, row: dict[str, Any], state: State) -> tuple[RequestStore, dict]:
+        from fluffle.grouped import terminal_cleanup_pending
 
         run_id = row["run_id"]
         request_id = row["request_id"]
@@ -340,15 +348,7 @@ class WorkerService:
         selected = next((item for item in runs if item.get("id") == run_id), None)
         if selected is None:
             raise ConfigError("Worker run ID is missing from its saved request.")
-        executor = GroupedReviews(config, state, context, Path(source_dir), image=image)
-        code = executor.execute(request_id, [selected])
-        current = next((item for item in store.runs(request_id) if item.get("id") == run_id), selected)
-        with file_lock(self.lock):
-            row = self._load_job(run_id)
-            row["status"] = "recovering" if terminal_cleanup_pending(current) else current["status"]
-            row["reason"] = current.get("reason")
-            self._write(self.jobs / f"{run_id}.json", row)
-        return code
+        return store, selected
 
     def _run_record(self, job: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -390,7 +390,6 @@ class WorkerService:
     ) -> dict[str, Any]:
         """Reconcile an attempt after its detached worker exits, without starting it again."""
         from fluffle.grouped import abandoned_run, recovery_history, settle_abandoned, terminal_cleanup_pending
-        from fluffle.request_store import RequestStore
 
         run_id = self._run_id(run_id)
         response = self._status(run_id)
@@ -407,21 +406,15 @@ class WorkerService:
         store = RequestStore(state)
         request_id = job["request_id"]
         record = store.records / request_id
-        if not (record / "request.json").is_file():
-            return response
-        attempt = next((item for item in store.runs(request_id) if item.get("id") == run_id), None)
+        runs = store.runs(request_id) if (record / "request.json").is_file() else []
+        attempt = next((item for item in runs if item.get("id") == run_id), None)
         if attempt is None:
-            return response
+            return self._publish_result(run_id, "failure", "Worker exited before review dispatch.")
         settled = attempt
         if abandoned_run(attempt) or terminal_cleanup_pending(attempt):
             settled = settle_abandoned(state, store, request_id, attempt, context, recovery_history(state))
         if settled.get("status") in _TERMINAL and not terminal_cleanup_pending(settled):
-            with file_lock(self.lock):
-                job = self._load_job(run_id)
-                job["status"] = settled["status"]
-                job["reason"] = settled.get("reason")
-                self._write(self.jobs / f"{run_id}.json", job)
-            return self._public(job)
+            return self._publish_result(run_id, settled["status"], settled.get("reason"))
         return response
 
     def _stop(self, run_id: str) -> dict[str, Any]:
@@ -448,17 +441,15 @@ class WorkerService:
     ) -> dict[str, Any]:
         """Stop a job and ask GroupedReviews to stop or clean up its exact attempt container."""
         from fluffle.grouped import GroupedReviews
-        from fluffle.request_store import RequestStore
 
         run_id = self._run_id(run_id)
-        before = self._load_job(run_id)
         result = self._stop(run_id)
-        if before["status"] not in {"running", "stopping", "unknown"}:
+        if result["status"] != "stopping":
             return result
         store = RequestStore(state)
-        request_path = store.records / before["request_id"] / "request.json"
-        if request_path.is_file():
-            GroupedReviews(config, state, context, source_dir, image=image).stop(before["request_id"], run_id)
+        request_id = result["request_id"]
+        if (store.records / request_id / "request.json").is_file():
+            GroupedReviews(config, state, context, source_dir, image=image).stop(request_id, run_id)
         return result
 
     def _fetch(self, run_id: str) -> dict[str, Any]:

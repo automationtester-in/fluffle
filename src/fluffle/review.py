@@ -683,12 +683,7 @@ def run_review(
             raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
     request_id = request_id or make_request_id()
-    account_path = state.review_dir(sel.profile) / f".{request_id}.account"
-    try:
-        account_path.unlink(missing_ok=True)
-    except OSError:
-        # A previous attempt may have left stale evidence. This review can still run.
-        account_path = None
+    sidecar_path = state.review_dir(sel.profile) / f".{request_id}.account"
     branch = current_branch(sel.repo)
     # The host alone decides when to wait. The container starts with WAIT_FOR_SLOT=0, so it never waits
     # itself: a slot taken after the host's check is refused there, and the loop below waits again.
@@ -765,6 +760,12 @@ def run_review(
                     "pid": os.getpid(),
                 },
             )
+        account_path = sidecar_path
+        try:
+            account_path.unlink(missing_ok=True)
+        except OSError:
+            # A previous attempt may have left stale evidence. This review can still run.
+            account_path = None
         clock_start = time.monotonic()
         rc = 1
         interrupted = False

@@ -64,10 +64,11 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(first["status"], "queued")
         saved_pack = self.root / "worker" / "inputs" / "run-001" / "objects.pack"
         self.assertEqual(saved_pack.read_bytes(), self.pack)
-        self.assertEqual(saved_pack.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(saved_pack.stat().st_mode & 0o777, 0o600)
 
     def test_submit_accepts_root_and_git_branch_punctuation(self) -> None:
-        self.metadata.update(repository=".", branch="feature/api+docs")
+        self.metadata.update(repository=".", branch="feature/api+docs", provider_origin="")
         self.assertEqual(self.service.handle(self.request())["status"], "queued")
         self.metadata["branch"] = ""
         self.assertEqual(self.service.handle(self.request(run_id="run-002"))["status"], "queued")
@@ -220,11 +221,18 @@ class WorkerServiceTests(unittest.TestCase):
             WorkerService(self.root, "worker-a", {"alice-example": WorkerProfile(0, credential_home)})
         with self.assertRaisesRegex(ConfigError, "private Fluffle credential home"):
             WorkerService(self.root, "worker-a", {"alice-example": WorkerProfile(1, self.root / "elsewhere")})
+
+    def test_constructor_rejects_a_symlinked_credential_home(self) -> None:
         home = self.root / "secrets" / "alice-example" / "home"
         home.rmdir()
         external = Path(self.temp.name) / "outside"
         external.mkdir()
-        home.symlink_to(external, target_is_directory=True)
+        try:
+            home.symlink_to(external, target_is_directory=True)
+        except OSError as exc:
+            if os.name != "nt":
+                raise
+            self.skipTest(f"Windows cannot create the test symlink: {exc}")
         with self.assertRaisesRegex(ConfigError, "symbolic links"):
             WorkerService(self.root, "worker-a", {"alice-example": WorkerProfile(1, home)})
 
@@ -248,18 +256,48 @@ class WorkerServiceTests(unittest.TestCase):
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         self.assertEqual((request_dir / "objects.pack").read_bytes(), self.pack)
 
-    def test_run_job_does_not_repeat_and_failure_is_durable(self) -> None:
+    def test_run_job_does_not_repeat_after_an_execution_exception(self) -> None:
         self.service.handle(self.request())
         with patch("fluffle.grouped.GroupedReviews") as executor_type:
             executor_type.return_value.execute.side_effect = RuntimeError("review failed")
             with self.assertRaisesRegex(RuntimeError, "review failed"):
                 self.service.run_job("run-001", SimpleNamespace(), State(self.root), None, Path(self.temp.name))
         status = self.service.handle({"op": "status", "worker_id": "worker-a", "run_id": "run-001"})
-        self.assertEqual(status["status"], "failure")
-        self.assertEqual(status["reason"], "Review failed; inspect the worker log.")
+        self.assertEqual(status["status"], "unknown")
+        with self.assertRaisesRegex(ConfigError, "no confirmed terminal result"):
+            self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})
         self.assertEqual(
             self.service.run_job("run-001", SimpleNamespace(), State(self.root), None, Path(self.temp.name)), 1
         )
+
+    def test_failed_result_publication_waits_for_reconciliation_before_fetch(self) -> None:
+        self.service.handle(self.request())
+        state = State(self.root)
+        write = self.service._write
+
+        def execute(request_id: str, runs: list[dict]) -> int:
+            RequestStore(state).update_run(request_id, runs[0]["id"], status="complete", reason=None)
+            return 0
+
+        def write_job(path: Path, value: dict) -> None:
+            if value.get("status") == "complete":
+                raise OSError("could not write completed job")
+            write(path, value)
+
+        with (
+            patch("fluffle.grouped.GroupedReviews") as executor,
+            patch.object(self.service, "_write", side_effect=write_job),
+            self.assertRaisesRegex(OSError, "could not write completed job"),
+        ):
+            executor.return_value.execute.side_effect = execute
+            self.service.run_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name))
+        fetch = {"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"}
+        with self.assertRaisesRegex(ConfigError, "no confirmed terminal result"):
+            self.service.handle(fetch)
+        with patch("fluffle.worker.pid_alive", return_value=False):
+            result = self.service.status_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name))
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(self.service.handle(fetch)["run"]["status"], "complete")
 
     def test_stopped_or_claimed_jobs_are_not_restarted(self) -> None:
         self.service.handle(self.request())
@@ -558,7 +596,7 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "queued")
         settle.assert_not_called()
 
-    def test_status_job_returns_when_launcher_is_alive_or_request_is_missing(self) -> None:
+    def test_status_job_leaves_live_worker_and_settles_dead_worker_without_attempt(self) -> None:
         self.service.handle(self.request())
         job_path = self.root / "worker" / "jobs" / "run-001.json"
         job = json.loads(job_path.read_text(encoding="utf-8"))
@@ -566,10 +604,10 @@ class WorkerServiceTests(unittest.TestCase):
         job_path.write_text(json.dumps(job), encoding="utf-8")
         live = self.service.status_job("run-001", SimpleNamespace(), State(self.root), None, Path(self.temp.name))
         self.assertEqual(live["status"], "stopping")
-        job.update(status="unknown", worker_pid=99999999, worker_started="gone")
+        job.update(status="running", worker_pid=99999999, worker_started="gone")
         job_path.write_text(json.dumps(job), encoding="utf-8")
         missing = self.service.status_job("run-001", SimpleNamespace(), State(self.root), None, Path(self.temp.name))
-        self.assertEqual(missing["status"], "unknown")
+        self.assertEqual(missing["status"], "failure")
         state = State(self.root)
         store = RequestStore(state)
         record = store.records / "req-001"
@@ -577,7 +615,7 @@ class WorkerServiceTests(unittest.TestCase):
         store._write(record / "request.json", self.metadata)
         store._write(record / "runs.json", [])
         no_attempt = self.service.status_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name))
-        self.assertEqual(no_attempt["status"], "unknown")
+        self.assertEqual(no_attempt["status"], "failure")
 
     def test_status_job_skips_live_attempt_and_keeps_unresolved_cleanup(self) -> None:
         self.service.handle(self.request())

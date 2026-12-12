@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -59,11 +60,11 @@ class WorkerSSHTests(unittest.TestCase):
     def test_command_has_strict_pinning_and_no_remote_command(self) -> None:
         command = _ssh_command(self.worker, 12.5)
         self.assertEqual(command[-2:], ["--", "fluffle@worker.example"])
-        self.assertIn("/dev/null", command)
+        self.assertEqual(command[1:3], ["-F", "none"])
         for option in (
             "StrictHostKeyChecking=yes",
             f"UserKnownHostsFile={self.known_hosts}",
-            "GlobalKnownHostsFile=/dev/null",
+            f"GlobalKnownHostsFile={os.devnull}",
             "ProxyCommand=none",
             "ProxyJump=none",
             "ClearAllForwardings=yes",

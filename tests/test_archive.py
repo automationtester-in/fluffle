@@ -14,6 +14,7 @@ from fluffle.archive import (
     _identity,
     _relative_file,
     _unlocked,
+    copy_checkout,
     create_archive,
     create_encrypted_archive,
     read_artifact,
@@ -384,8 +385,6 @@ class ArchiveTests(unittest.TestCase):
             verify_archive(self.archive)
 
     def test_copy_checkout_rejects_symlink_and_existing_destination(self) -> None:
-        from fluffle.archive import copy_checkout
-
         source = Path(self.tmp.name) / "checkout"
         source.mkdir()
         (source / "nested").mkdir()
@@ -403,9 +402,22 @@ class ArchiveTests(unittest.TestCase):
         copy_checkout(source, other)
         self.assertTrue((other / "link").is_symlink())
 
-    def test_copy_checkout_rejects_non_regular_entry(self) -> None:
-        from fluffle.archive import copy_checkout
+    def test_copy_checkout_preserves_directory_symlink_created_before_target(self) -> None:
+        source = self.archive
+        source.mkdir()
+        directory = source / "zdir"
+        directory.mkdir()
+        item = directory / "report"
+        item.write_text("example", encoding="utf-8")
+        link = source / "alink"
+        self.symlink(link, Path("zdir"), target_is_directory=True)
+        destination = source.with_name("copied")
+        with patch.object(Path, "rglob", return_value=iter((link, directory, item))):
+            copy_checkout(source, destination)
+        self.assertTrue((destination / "alink").is_dir())
+        self.assertEqual((destination / "alink" / "report").read_text(encoding="utf-8"), "example")
 
+    def test_copy_checkout_rejects_non_regular_entry(self) -> None:
         source = Path(self.tmp.name) / "fifo-source"
         source.mkdir()
         pipe = source / "pipe"
@@ -527,8 +539,6 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(destination.exists())
 
     def test_checkout_source_must_be_directory(self) -> None:
-        from fluffle.archive import copy_checkout
-
         with self.assertRaises(ConfigError):
             copy_checkout(Path(self.tmp.name) / "not-a-directory", Path(self.tmp.name) / "copy")
         target = Path(self.tmp.name) / "real-source"
@@ -539,8 +549,6 @@ class ArchiveTests(unittest.TestCase):
             copy_checkout(link, Path(self.tmp.name) / "copy-link")
 
     def test_checkout_destination_parent_symlink(self) -> None:
-        from fluffle.archive import copy_checkout
-
         source = Path(self.tmp.name) / "source"
         source.mkdir()
         parent = Path(self.tmp.name) / "dest-parent"

@@ -1176,14 +1176,24 @@ class RunReviewBranchTests(unittest.TestCase):
 
     def test_a_container_quota_refusal_in_wait_mode_waits_again_and_records_one_run(self) -> None:
         # The host saw a free slot, but another review took it before the container's own check.
+        account_path = self.ws.state.review_dir("team-a") / ".quota-retry.account"
+        outcomes = iter((review.EXIT_QUOTA, 0))
+
+        def run_attempt(*args, **kwargs):
+            self.assertFalse(account_path.exists())
+            outcome = next(outcomes)
+            if outcome == review.EXIT_QUOTA:
+                account_path.write_text("Account: alice@example.com\n", encoding="utf-8")
+            return outcome
+
         with (
             mock.patch.object(docker, "build_image"),
             mock.patch.object(review, "_wait_for_slot") as wait_for_slot,
-            mock.patch.object(docker, "run_container", side_effect=[review.EXIT_QUOTA, 0]) as run_container,
+            mock.patch.object(docker, "run_container", side_effect=run_attempt) as run_container,
             mock.patch.object(review.time, "sleep"),
             mock.patch("sys.stderr") as err,
         ):
-            rc = self.call(wait=True)
+            rc = self.call(wait=True, request_id="quota-retry")
         self.assertEqual(rc, 0)
         self.assertEqual(wait_for_slot.call_count, 2)
         self.assertEqual(run_container.call_count, 2)
@@ -1191,6 +1201,7 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertIn("Waiting again", text)
         runs = self.ws.state.read_runs()
         self.assertEqual([row["result"] for row in runs], ["success"])
+        self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("quota-retry"))
 
     def test_the_live_entry_stays_queued_during_the_pause_after_a_container_refusal(self) -> None:
         # During the pause the review must stay visible (Stop and the log keep working), as "waiting".

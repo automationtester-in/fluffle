@@ -65,7 +65,7 @@ fi
 
 "$runner" review --api-key synthetic-value | grep -Fx "inline key received"
 "$runner" review --api-key=synthetic-value | grep -Fx "inline key received"
-output=$(TEST_SIGNED_IN=1 REQUEST_ID=account-fixture "$runner" review)
+output=$(TEST_SIGNED_IN=1 REQUEST_ID=account-fixture "$runner" review 2>&1)
 grep -Fx 'stored login used' <<<"$output"
 if grep -q 'alice@example.com' <<<"$output"; then
   echo "Account identity appeared in the streamed output." >&2

@@ -78,7 +78,7 @@ def _ssh_command(worker: SSHWorker, timeout: float) -> list[str]:
     return [
         "ssh",
         "-F",
-        "/dev/null",
+        "none",
         "-T",
         "-p",
         str(worker.port),
@@ -115,7 +115,7 @@ def _ssh_command(worker: SSHWorker, timeout: float) -> list[str]:
         "-o",
         f"UserKnownHostsFile={worker.known_hosts_file}",
         "-o",
-        "GlobalKnownHostsFile=/dev/null",
+        f"GlobalKnownHostsFile={os.devnull}",
         "-o",
         "UpdateHostKeys=no",
         "-o",
