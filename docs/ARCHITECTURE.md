@@ -72,8 +72,8 @@ data/runs.csv               the run index: one row per container run.
 data/<profile>/.coderabbit-limit.json  the last structured CodeRabbit plan refusal and its reset time.
 data/<profile>/.ledger.lock lock for the ledger.
 data/.runs.lock             lock for the run index.
-data/evidence/<id>.json    structured evidence for new runs. Shares data/ with profile folders, so a
-                            profile named `evidence` collides with it (roadmap 2.3).
+data/evidence/<id>.json    structured evidence for new runs. The name `evidence` is reserved for this folder,
+                            including names that differ only by letter case.
 data/.fluffle-requests/     grouped requests: records/<id>/ (request.json, runs.json, objects.pack,
                             changes.patch) and packs/ (shared Git packs).
 docker-targets/<req>/<run>/ private Docker client config (including TLS material) pinned for one attempt.

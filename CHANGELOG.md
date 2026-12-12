@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Profile names that match Fluffle's internal state folders are refused. The name `evidence` is
+  reserved in every letter case so profile reports cannot collide with structured review evidence.
 - State directories and files are created with owner-only modes on first use, including the first
   `fluffle request start` and `fluffle dash`. The dashboard snapshot is written atomically and
   replaces an existing permissive `dashboard.html` with a private file.

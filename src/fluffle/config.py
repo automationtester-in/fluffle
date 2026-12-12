@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 # Profile names must start with a letter, digit or '_'.
 PROFILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+RESERVED_PROFILE_NAMES = frozenset({"evidence"})
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
 
 
@@ -55,6 +56,11 @@ def check_profile_name(name: str, lineno: int = 0) -> None:
         raise ConfigError(
             f"{where}invalid profile name '{name}': start with a letter, digit or '_', "
             "then use letters, digits, '-' and '_'"
+        )
+    if name.casefold() in RESERVED_PROFILE_NAMES:
+        raise ConfigError(
+            f"{where}profile name '{name}' is reserved for Fluffle state; choose another name "
+            "and move any existing profile data"
         )
 
 

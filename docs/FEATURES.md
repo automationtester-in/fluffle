@@ -29,6 +29,9 @@ image. A *profile* is one CodeRabbit account with its own sign-in and hourly tar
 
 Owner detection works for GitHub remotes only. For any other remote, pass `--profile`.
 
+Profile names are case-insensitively reserved when they would share Fluffle's internal state
+folders. In particular, `evidence` is reserved for structured review evidence.
+
 ## Reviewing the current checkout
 
 | Feature | Command | Notes |
@@ -114,7 +117,6 @@ contract.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- Do not name a profile `evidence`.
 - `request start --uncommitted` still requires `--base`; the value is ignored and HEAD is used.
   Pass `--base HEAD`.
 - Dashboard **Run again** and **Start** review the whole repository with default options; the
