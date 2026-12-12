@@ -542,6 +542,8 @@ class ConfigWriteTests(unittest.TestCase):
             ("-1", 2),
             ("--", 2),
             ("-h", 2),
+            ("evidence", 2),
+            ("EVIDENCE", 2),
             ("valid", 0),
             ("valid", -1),
             ("valid", True),

@@ -22,7 +22,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from fluffle.config import PROFILE_NAME, Config, ConfigError, parse_config, resolve_path, safe_repository_key
+from fluffle.config import (
+    PROFILE_NAME,
+    RESERVED_PROFILE_NAMES,
+    Config,
+    ConfigError,
+    parse_config,
+    resolve_path,
+    safe_repository_key,
+)
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
 
@@ -462,6 +470,11 @@ def _validate_profile(profile: str) -> None:
         raise ConfigError(
             f"invalid profile name '{profile}': start with a letter, digit or '_', "
             "then use letters, digits, '-' and '_'"
+        )
+    if profile.casefold() in RESERVED_PROFILE_NAMES:
+        raise ConfigError(
+            f"profile name '{profile}' is reserved for Fluffle state; choose another name "
+            "and move any existing profile data"
         )
 
 

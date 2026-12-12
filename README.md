@@ -301,7 +301,12 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 
 - Profile names start with a letter, digit, or `_`, then use letters, digits, `-`, and `_` (64 characters at most). Fluffle
   refuses two names that differ only in case, because macOS and Windows defaults would give them
-  one credential folder and one report folder. Do not name a profile `evidence` (roadmap 2.3).
+  one credential folder and one report folder. The name `evidence`, in any letter case, is reserved for Fluffle's
+  review evidence. To keep an existing profile, rename it in `profiles.conf` and its repository
+  mappings, then copy `secrets/<original-name>` to `secrets/<new-name>` using the exact spelling
+  chosen for the new profile. Leave `data/evidence` in place because the run index points to
+  reports there. New reviews use `data/<new-name>`. Saved grouped requests still name the original
+  profile and cannot be retried after that profile is renamed.
 - Optional records: `state <folder>` for the state folder and `context <name>` for the Docker
   context. Command-line options and environment variables override both.
 
