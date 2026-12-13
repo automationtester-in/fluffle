@@ -204,6 +204,8 @@ def settle_abandoned(
             return store.update_run(request_id, run_id, reason=_CLEANUP_PENDING)
         if running:
             state.clear_running(run_id)
+        if profile := run.get("profile"):
+            state.clear_review_account(profile, run_id)
         if terminal_cleanup:
             settled = store.update_run(
                 request_id,
@@ -236,12 +238,31 @@ def settle_abandoned(
     return settled
 
 
+def _check_worker_symlinks(repo: Path) -> None:
+    """Keep a submitted checkout from linking to the runner's other mounts."""
+    for path in repo.rglob("*"):
+        if path.is_symlink():
+            target = path.readlink()
+            if target.is_absolute() or ".." in target.parts:
+                raise ConfigError("Remote review input contains a symbolic link that could leave the checkout.")
+
+
 class GroupedReviews:
     """Create frozen review requests and run one isolated attempt per profile."""
 
-    def __init__(self, config: Config, state: State, context: str | None, source_dir: Path) -> None:
+    def __init__(
+        self,
+        config: Config,
+        state: State,
+        context: str | None,
+        source_dir: Path,
+        *,
+        image: str | None = None,
+        checkout_root: Path | None = None,
+    ) -> None:
         self.config, self.state, self.context, self.source_dir = config, state, context, Path(source_dir)
-        self.store = RequestStore(state)
+        self.image = image
+        self.store = RequestStore(state, checkout_root=checkout_root)
         self._execution_lock = threading.Lock()
         self._executing: set[str] = set()
         self._cancellations: dict[str, threading.Event] = {}
@@ -257,6 +278,7 @@ class GroupedReviews:
         config: Config | None = None,
         expected_checkout: str | None = None,
         expected_repository: str | None = None,
+        github_account: str | None = None,
     ) -> tuple[dict, list[dict]]:
         current = config or self.config
         if not profiles:
@@ -295,7 +317,13 @@ class GroupedReviews:
         if not (repo_path / ".git").exists():
             raise ConfigError("Choose the root of a Git checkout for the review request.")
         return self.store.create_with_runs(
-            repo_path, repository, base=base, local=local, include_untracked=include_untracked, profiles=profiles
+            repo_path,
+            repository,
+            base=base,
+            local=local,
+            include_untracked=include_untracked,
+            profiles=profiles,
+            github_account=github_account,
         )
 
     def add(self, request_id: str, profile: str, *, config: Config | None = None) -> list[dict]:
@@ -461,6 +489,7 @@ class GroupedReviews:
                     on_create_process=create_process,
                     on_create_settled=create_settled,
                     start_guard=start_guard,
+                    **({"image": self.image, "worker_runtime": True} if self.image else {}),
                 )
             except (ConfigError, docker.DockerError, OSError) as exc:
                 with self.state.transition():
@@ -548,7 +577,9 @@ class GroupedReviews:
             docker.release_target(target)
             return outcome
 
-        def settle_undispatched(status: str, reason: str, candidates: list[dict] | None = None) -> None:
+        def settle_undispatched(
+            status: str, reason: str, candidates: list[dict] | None = None, *, cleanup_confirmed: bool = False
+        ) -> None:
             # The durable token covers a write interrupted before appending to claimed.
             with self.state.transition():
                 rows = {row["id"]: row for row in self.store.runs(request_id)}
@@ -557,9 +588,9 @@ class GroupedReviews:
                     if row["status"] == "pending" or row.get("execution_claim") == claim:
                         if item["id"] not in results:
                             if self.state.cancel_requested(item["id"]):
-                                record_locked(item, "stopped", "stopped by user")
+                                record_locked(item, "stopped", "stopped by user", cleanup_confirmed=cleanup_confirmed)
                             else:
-                                record_locked(item, status, reason)
+                                record_locked(item, status, reason, cleanup_confirmed=cleanup_confirmed)
 
         claimed = []
         targets: dict[str, docker.DockerTarget] = {}
@@ -573,6 +604,8 @@ class GroupedReviews:
                     try:
                         target = docker.pin_target(self.context, self.state.root, request_id, item["id"])
                         targets[item["id"]] = target
+                        if self.image:
+                            docker.verify_worker_runtime(target, self.image)
                         daemon = docker.daemon_id(target)
                         if daemon is None:
                             raise docker.DockerError("Could not identify the Docker daemon for this review.")
@@ -604,6 +637,12 @@ class GroupedReviews:
                 if not claimed:
                     return max(results.values(), default=EXIT_OK)
                 with self.store.materialize(request_id) as repo_path:
+                    if self.image:
+                        try:
+                            _check_worker_symlinks(repo_path)
+                        except ConfigError as exc:
+                            settle_undispatched("failure", str(exc), cleanup_confirmed=True)
+                            return max(results.values(), default=1)
                     with ThreadPoolExecutor(max_workers=max(1, len({item["profile"] for item in claimed}))) as pool:
                         futures = {}
                         try:
@@ -712,6 +751,10 @@ class GroupedReviews:
                     running.append((item["id"], latest))
         for target_id, latest in running:
             target = docker.target_from_run(latest) or latest.get("docker_context", self.context)
+            if self.image:
+                daemon_id = latest.get("docker_daemon_id")
+                if not daemon_id or docker.daemon_id(target) != daemon_id:
+                    continue
             docker.stop_container(target, f"fluffle-{target_id}")
         if run_id is None:
             result = {key: accepted for key, accepted in result.items() if accepted}

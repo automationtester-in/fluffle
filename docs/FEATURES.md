@@ -80,6 +80,18 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Stop | `fluffle stop ID` | A queued review is cancelled; a started one is stopped through Docker. |
 | Evidence | automatic | Per run: requested scope, observed base, provider review type, completion status. |
 
+## Archive and remote worker
+
+- `fluffle archive export`, `verify`, `show`, and `restore` preserve private artifacts, read saved results,
+  and replay opted-in saved inputs.
+  See [archive setup](ARCHIVE.md) for age encryption and historical limits.
+- `fluffle worker prepare` freezes a request. `worker submit`, `status`, `stop`, and `fetch` operate
+  on that attempt over explicitly enrolled OpenSSH. Omit the run ID when submitting a new
+  attempt for the same request. Worker administrators set `--checkout-root` to isolate
+  temporary Git checkouts on a separate filesystem. See [worker setup](REMOTE-EXECUTION.md).
+- `request start` or `worker prepare` can save the verified active GitHub CLI account with
+  `--record-github-account`. It is independent of the CodeRabbit login recorded privately when the runner sees it.
+
 ## Dashboard
 
 `fluffle dashboard` (`dash`) writes a static `dashboard.html`. `--serve [--open]` serves a live

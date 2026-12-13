@@ -223,6 +223,61 @@ class RequestStoreTests(unittest.TestCase):
         with self.store.materialize(request["id"]) as restored:
             self.assertEqual(git(restored, "rev-parse", "HEAD"), request["head"])
 
+    def test_corrupt_cached_pack_is_rebuilt_without_rewriting_saved_input(self) -> None:
+        first = self.store.create(self.repo, "example/repo", base="HEAD")
+        cache = next((self.store.root / "packs").glob("*.pack"))
+        pack = bytearray(cache.read_bytes())
+        pack[-1] ^= 1
+        cache.write_bytes(pack)
+        second = self.store.create(self.repo, "example/repo", base="HEAD")
+        self.assertEqual((self.store.records / first["id"] / "objects.pack").read_bytes(), pack)
+        with self.store.materialize(second["id"]) as restored:
+            self.assertEqual(git(restored, "rev-parse", "HEAD"), second["head"])
+
+    def test_saved_pack_must_match_request_digest(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        metadata = self.store.records / request["id"] / "request.json"
+        row = json.loads(metadata.read_text())
+        row["pack_sha256"] = hashlib.sha256(b"different input").hexdigest()
+        metadata.write_text(json.dumps(row))
+        with (
+            self.assertRaisesRegex(ConfigError, "Git pack does not match the request"),
+            self.store.materialize(request["id"]),
+        ):
+            self.fail("restored a different pack")
+
+    def test_pack_truncated_during_verification_reports_an_error(self) -> None:
+        path = self.root / "truncated.pack"
+        path.write_bytes(b"PACK" + b"\0" * 8)
+        with (
+            patch.object(request_store.os, "fstat", return_value=os.stat_result((0, 0, 0, 0, 0, 0, 100, 0, 0, 0))),
+            self.assertRaisesRegex(ConfigError, "pack was truncated"),
+        ):
+            request_store._pack_digest(path, "sha1")
+
+    def test_racy_index_timestamp_cannot_hide_same_size_edit(self) -> None:
+        path = self.repo / "tracked.txt"
+        stamp = 1_700_000_000_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+        git(self.repo, "config", "core.trustctime", "false")
+        git(self.repo, "update-index", "--refresh")
+        path.write_text("edit\n", encoding="utf-8", newline="\n")
+        os.utime(path, ns=(stamp, stamp))
+        os.utime(self.repo / ".git" / "index", ns=(stamp, stamp))
+
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_bytes(), b"edit\n")
+
+    def test_local_capture_refuses_entries_git_can_skip(self) -> None:
+        for flag in ("skip-worktree", "assume-unchanged"):
+            with self.subTest(flag=flag):
+                git(self.repo, "update-index", f"--{flag}", "tracked.txt")
+                with self.assertRaisesRegex(ConfigError, "Git index hides worktree changes"):
+                    self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+                git(self.repo, "update-index", f"--no-{flag}", "tracked.txt")
+
     def test_transfer_launch_changes_only_selected_pending_attempts(self) -> None:
         request = self.store.create(self.repo, "example/repo", base="HEAD", profiles=["team-a", "team-b", "team-c"])
         first, second, third = self.store.runs(request["id"])
@@ -255,6 +310,30 @@ class RequestStoreTests(unittest.TestCase):
         with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(global_config)}):
             with self.store.materialize(request["id"]) as restored:
                 self.assertEqual((restored / "tracked.txt").read_bytes(), b"changed\n")
+
+    def test_restore_ignores_host_attributes_and_keeps_saved_attributes(self) -> None:
+        (self.repo / ".gitattributes").write_bytes(b"saved.txt text eol=crlf\n")
+        (self.repo / "saved.txt").write_bytes(b"saved\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "saved attributes")
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=False)
+        config = self.root / "xdg"
+        (config / "git").mkdir(parents=True)
+        (config / "git" / "attributes").write_bytes(b"tracked.txt text eol=crlf\n")
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}):
+            with self.store.materialize(request["id"]) as restored:
+                self.assertEqual((restored / "tracked.txt").read_bytes(), b"base\n")
+                self.assertEqual((restored / "saved.txt").read_bytes(), b"saved\r\n")
+
+    def test_restore_uses_and_cleans_the_configured_checkout_root(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        checkout_root = self.root / "checkouts"
+        checkout_root.mkdir()
+        store = RequestStore(self.store.state, checkout_root=checkout_root)
+        with store.materialize(request["id"]) as restored:
+            self.assertEqual(restored.parent.parent, checkout_root)
+            self.assertEqual((restored / "tracked.txt").read_bytes(), b"base\n")
+        self.assertEqual(list(checkout_root.iterdir()), [])
 
     def test_capture_is_discarded_if_head_moves_before_publish(self) -> None:
         original_run = subprocess.run
@@ -296,7 +375,9 @@ class RequestStoreTests(unittest.TestCase):
         self.assertEqual(self.store.list(), [])
 
     def test_committed_request_and_run_records(self) -> None:
-        request = self.store.create(self.repo, "example/repo", base="main")
+        request = self.store.create(self.repo, "example/repo", base="main", github_account="alice-example")
+        original = self.store.records / request["id"] / "request.json"
+        self.assertEqual(json.loads(original.read_text())["github_account"], "alice-example")
         self.assertIsNone(request["patch_sha256"])
         runs = self.store.add_runs(request["id"], ["team-a", "team-b"])
         self.assertEqual([r["status"] for r in runs], ["pending", "pending"])
@@ -770,7 +851,7 @@ class RequestStoreTests(unittest.TestCase):
         request = self.store.create(self.repo, "example/repo", base="HEAD")
         path = self.store.records / request["id"] / "objects.pack"
         path.write_bytes(b"")
-        with self.assertRaisesRegex(ConfigError, "could not restore request Git objects"):
+        with self.assertRaisesRegex(ConfigError, "Git pack has an invalid header"):
             with self.store.materialize(request["id"]):
                 pass
 

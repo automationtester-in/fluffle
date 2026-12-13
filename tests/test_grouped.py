@@ -13,17 +13,40 @@ import unittest
 from concurrent.futures import Future, wait
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fluffle import docker, onboard
 from fluffle.config import ConfigError
-from fluffle.grouped import GroupedReviews, abandoned_run, recovered_run, remove_attempt_container, settle_abandoned
+from fluffle.grouped import (
+    GroupedReviews,
+    _check_worker_symlinks,
+    abandoned_run,
+    recovered_run,
+    remove_attempt_container,
+    settle_abandoned,
+)
 from fluffle.review import EXIT_INTERRUPTED, EXIT_OK, EXIT_QUOTA, EXIT_RATE_LIMITED
 from fluffle.state import process_started
 from tests.support import Workspace
 
 
 class GroupedTests(unittest.TestCase):
+    def test_worker_refuses_links_to_other_runner_mounts(self) -> None:
+        root = Path.cwd()
+        regular = Mock()
+        regular.is_symlink.return_value = False
+        link = Mock()
+        link.is_symlink.return_value = True
+        link.readlink.return_value = Path("sibling.txt")
+        with patch.object(Path, "rglob", return_value=[regular, link]):
+            _check_worker_symlinks(root)
+            link.readlink.return_value = Path("../outside.txt")
+            with self.assertRaisesRegex(ConfigError, "could leave the checkout"):
+                _check_worker_symlinks(root)
+            link.readlink.return_value = root / "even-an-absolute-link-inside"
+            with self.assertRaisesRegex(ConfigError, "could leave the checkout"):
+                _check_worker_symlinks(root)
+
     def setUp(self) -> None:
         daemon = patch.object(docker, "daemon_id", return_value="daemon-a")
         self.daemon_id = daemon.start()
@@ -771,6 +794,12 @@ class GroupedTests(unittest.TestCase):
         row = self.coordinator.store.runs(request["id"])[0]
         self.assertEqual(row["status"], "refused")
         self.assertEqual(row["pending_exit_code"], EXIT_RATE_LIMITED)
+        sidecar = self.workspace.state.review_account_path("team-a", attempt["id"])
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text("Account: alice-example\n", encoding="utf-8")
+        with patch.object(docker, "remove_review_container", return_value=False):
+            row = settle_abandoned(self.workspace.state, self.coordinator.store, request["id"], row, None, {})
+        self.assertTrue(sidecar.is_file())
         with patch.object(docker, "remove_review_container", return_value=True):
             settled = settle_abandoned(
                 self.workspace.state,
@@ -783,6 +812,7 @@ class GroupedTests(unittest.TestCase):
         self.assertEqual(
             (settled["status"], settled["reason"]), ("refused", "CodeRabbit's own review limit is reached")
         )
+        self.assertFalse(sidecar.exists())
 
     def test_stale_cleanup_check_does_not_overwrite_a_concurrent_confirmation(self) -> None:
         request, (attempt,) = self.create()
@@ -1180,6 +1210,35 @@ class GroupedTests(unittest.TestCase):
         statuses = {row["id"]: row["status"] for row in self.coordinator.store.runs(request["id"])}
         self.assertEqual(statuses[runs[0]["id"]], "stopped")
         self.assertTrue(self.workspace.state.cancel_requested(runs[1]["id"]))
+
+    def test_worker_stop_checks_the_recorded_daemon_before_signaling_docker(self) -> None:
+        request, (attempt,) = self.create()
+        self.coordinator.image = "sha256:" + "a" * 64
+        target = docker.DockerTarget(self.workspace.base / "docker-config", "pinned")
+        run_id = attempt["id"]
+        for recorded, reached in ((None, None), ("original", "replacement"), ("original", "original")):
+            self.coordinator.store.update_run(
+                request["id"],
+                run_id,
+                status="running",
+                docker_daemon_id=recorded,
+                docker_config_dir=str(target.config_dir),
+                docker_context=target.context,
+            )
+            with (
+                patch.object(docker, "daemon_id", return_value=reached) as daemon,
+                patch.object(docker, "stop_container") as stop,
+            ):
+                self.assertEqual(self.coordinator.stop(request["id"], run_id), {run_id: True})
+                if recorded is None:
+                    daemon.assert_not_called()
+                else:
+                    daemon.assert_called_once_with(target)
+                if recorded == reached and recorded is not None:
+                    stop.assert_called_once_with(target, f"fluffle-{run_id}")
+                else:
+                    stop.assert_not_called()
+            self.assertTrue(self.workspace.state.cancel_requested(run_id))
 
     def test_stop_missing_run_and_execute_duplicate_guard(self) -> None:
         request, runs = self.create()

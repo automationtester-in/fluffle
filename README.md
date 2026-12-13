@@ -144,6 +144,10 @@ CodeRabbit in agent mode; `--api-key` applies only to `fluffle review` and `batc
 individual attempt, pass its run ID after the request ID. After a Docker create
 timeout, Retry checks the original daemon before it starts a new attempt.
 
+For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
+ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.
+Set `--checkout-root` on the worker to keep expanded checkouts on a separate filesystem.
+
 ## Authentication
 
 Each profile needs one of these. Neither stores credentials in the repository or in the run index.
@@ -393,9 +397,10 @@ MIT. See [LICENSE](LICENSE).
 | [Features](docs/FEATURES.md) | Every command and feature in the current code, exit codes, and known issues. |
 | [User journeys](docs/USER-JOURNEYS.md) | Tasks users can complete today and planned multi-provider workflows. |
 | [CodeRabbit](docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
+| [Private review archives](docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, `show`, and `restore` to preserve, read, and replay reviews. |
 | [PR-Agent](docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
 | [Reviewer research](docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
-| [Remote execution](docs/REMOTE-EXECUTION.md) | Research on remote Docker workers and container-free execution. |
+| [Remote execution](docs/REMOTE-EXECUTION.md) | Enroll a rootless Docker worker over OpenSSH and submit reviews with `fluffle worker`. |
 | [Release guide](docs/RELEASING.md) | Check, package, and publish an approved candidate. |
 | [ROADMAP.md](ROADMAP.md) | The ordered plan with acceptance checks, and the decisions on record. |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each release. |

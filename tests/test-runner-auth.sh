@@ -9,7 +9,9 @@ cat > "$stub_dir/coderabbit" <<'STUB'
 set -euo pipefail
 case "$1" in
   --version) echo "0.9.7" ;;
-  auth) [[ "$2" == status && "${TEST_SIGNED_IN:-0}" == 1 ]] ;;
+  auth)
+    [[ "$2" == status && "${TEST_SIGNED_IN:-0}" == 1 ]] || exit 1
+    echo 'Account: alice@example.com' ;;
   usage)
     [[ "$2" == --agent && "$HOME" != /auth-home ]]
     test "$(cat "$HOME/profile-fixture")" = synthetic
@@ -63,7 +65,13 @@ fi
 
 "$runner" review --api-key synthetic-value | grep -Fx "inline key received"
 "$runner" review --api-key=synthetic-value | grep -Fx "inline key received"
-TEST_SIGNED_IN=1 "$runner" review | grep -Fx "stored login used"
+output=$(TEST_SIGNED_IN=1 REQUEST_ID=account-fixture "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+if grep -q 'alice@example.com' <<<"$output"; then
+  echo "Account identity appeared in the streamed output." >&2
+  exit 1
+fi
+grep -Fx 'Account: alice@example.com' /reviews/.account-fixture.account
 test "$(wc -l < /reviews/.ledger)" -eq 3
 
 export REVIEWS_PER_HOUR=6
@@ -107,3 +115,11 @@ for review_status in 0 42; do
     exit 1
   fi
 done
+
+rm "$stub_dir/tee"
+unset TEST_REVIEW_STATUS
+mkdir /reviews/.unwritable-sidecar.account
+output=$(FLUFFLE_ADVISORY_LIMIT=1 TEST_SIGNED_IN=1 REQUEST_ID=unwritable-sidecar "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+grep -Fx 'Could not save reviewer identity evidence.' <<<"$output"
+test -f /reviews/unwritable-sidecar.txt

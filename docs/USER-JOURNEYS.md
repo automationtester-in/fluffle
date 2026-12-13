@@ -110,6 +110,20 @@ summary lists each job's exit code.
 report files by relative path, so keep them next to it if you move it. It contains
 private repository names and results; keep it private.
 
+### 14. Restore an archived review input
+
+Export an encrypted archive with `fluffle archive export --include-requests` and a recipient
+file. Verify it with `fluffle archive verify`. Use `fluffle archive show` to read a saved report
+or `fluffle archive restore` to recreate the saved checkout in a new directory. See the
+[archive guide](ARCHIVE.md) for the full commands.
+
+### 15. Run a review on an enrolled worker
+
+After an administrator [enrolls the worker](REMOTE-EXECUTION.md), use `fluffle worker prepare`
+to freeze the inputs. Submit the request to a profile permitted by the worker's SSH key.
+Query the same run ID with `fluffle worker status` and fetch the result after it finishes.
+The worker pilot still needs live two-profile acceptance on a separate host.
+
 ## Not yet possible
 
 These have no command today. Each is a roadmap item.

@@ -980,9 +980,11 @@ class RunReviewBranchTests(unittest.TestCase):
         base = "b" * 40
 
         def run_container(_command, *, log_path, on_abort):
+            account = self.ws.state.review_dir("team-a") / ".evidence-1.account"
+            account.write_text("Account      : Alice Example (alice@example.com)\n", encoding="utf-8")
             log_path.write_text(
                 f"Review CLI version: 0.9.7\nReview head: {head}\nReview checkout: topic\n"
-                '{"type":"review_context","reviewType":"committed","baseBranch":"main"}\n'
+                f'{{"type":"review_context","reviewType":"committed","baseBranch":"main","baseCommit":"{base}"}}\n'
                 '{"type":"complete","status":"review_completed","outcome":"completed","reused":false,'
                 '"reviewedFiles":["one","two"],"unreviewedFileCount":0,"gate":{"status":"passed"},'
                 '"persistence":{"status":"saved"}}\n',
@@ -1004,6 +1006,10 @@ class RunReviewBranchTests(unittest.TestCase):
             )
         evidence = self.ws.state.read_evidence("evidence-1")
         self.assertEqual(evidence["provider"], "coderabbit")
+        self.assertEqual(
+            evidence["reviewer_identity"], {"account": "alice@example.com", "source": "coderabbit auth status"}
+        )
+        self.assertFalse((self.ws.state.review_dir("team-a") / ".evidence-1.account").exists())
         self.assertEqual(evidence["cli_version"], "0.9.7")
         self.assertEqual(evidence["head_commit"], head)
         self.assertEqual(evidence["requested_base_commit"], base)
@@ -1011,10 +1017,35 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(evidence["mode"], "agent")
         self.assertEqual(evidence["review_type"], "committed")
         self.assertEqual(evidence["reported_base_branch"], "main")
+        self.assertEqual(evidence["reported_base_commit"], base)
         self.assertEqual((evidence["reviewed_files"], evidence["unreviewed_files"]), (2, 0))
         self.assertEqual((evidence["gate_status"], evidence["persistence_status"]), ("passed", "saved"))
         self.assertFalse(evidence["reused"])
         self.assertGreaterEqual(evidence["duration_seconds"], 0)
+
+    def test_reused_run_id_does_not_read_a_stale_account(self) -> None:
+        account_path = self.ws.state.review_dir("team-a") / ".stale-account.account"
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            account_path.write_text("Account: alice@example.com\n", encoding="utf-8")
+            self.assertEqual(self.call(request_id="stale-account"), 0)
+            self.assertFalse(account_path.exists())
+            self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("stale-account"))
+            account_path.mkdir()
+            self.assertEqual(self.call(request_id="stale-account"), 0)
+            self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("stale-account"))
+
+    def test_ignores_an_invalid_account_sidecar(self) -> None:
+        sidecar = self.ws.state.review_dir("team-a") / ".example.account"
+        sidecar.write_text("Account: extra fields\n", encoding="utf-8")
+        self.assertIsNone(review._review_account(sidecar))
+        self.assertFalse(sidecar.exists())
+        self.assertNotIn("reported_base_commit", review._provider_evidence({"baseCommit": "invalid"}, {}))
+        sidecar.write_text("not a status field\n", encoding="utf-8")
+        self.assertIsNone(review._review_account(sidecar))
+        sidecar.write_text("Account: alice-example\n", encoding="utf-8")
+        self.assertEqual(review._review_account(sidecar), "alice-example")
+        sidecar.write_text("Account: team'lead@example.com\n", encoding="utf-8")
+        self.assertEqual(review._review_account(sidecar), "team'lead@example.com")
 
     def test_requested_scope_records_only_review_options(self) -> None:
         repo = self.ws.root / "projects/app"
@@ -1147,14 +1178,24 @@ class RunReviewBranchTests(unittest.TestCase):
 
     def test_a_container_quota_refusal_in_wait_mode_waits_again_and_records_one_run(self) -> None:
         # The host saw a free slot, but another review took it before the container's own check.
+        account_path = self.ws.state.review_dir("team-a") / ".quota-retry.account"
+        outcomes = iter((review.EXIT_QUOTA, 0))
+
+        def run_attempt(*args, **kwargs):
+            self.assertFalse(account_path.exists())
+            outcome = next(outcomes)
+            if outcome == review.EXIT_QUOTA:
+                account_path.write_text("Account: alice@example.com\n", encoding="utf-8")
+            return outcome
+
         with (
             mock.patch.object(docker, "build_image"),
             mock.patch.object(review, "_wait_for_slot") as wait_for_slot,
-            mock.patch.object(docker, "run_container", side_effect=[review.EXIT_QUOTA, 0]) as run_container,
+            mock.patch.object(docker, "run_container", side_effect=run_attempt) as run_container,
             mock.patch.object(review.time, "sleep"),
             mock.patch("sys.stderr") as err,
         ):
-            rc = self.call(wait=True)
+            rc = self.call(wait=True, request_id="quota-retry")
         self.assertEqual(rc, 0)
         self.assertEqual(wait_for_slot.call_count, 2)
         self.assertEqual(run_container.call_count, 2)
@@ -1162,6 +1203,7 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertIn("Waiting again", text)
         runs = self.ws.state.read_runs()
         self.assertEqual([row["result"] for row in runs], ["success"])
+        self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("quota-retry"))
 
     def test_the_live_entry_stays_queued_during_the_pause_after_a_container_refusal(self) -> None:
         # During the pause the review must stay visible (Stop and the log keep working), as "waiting".

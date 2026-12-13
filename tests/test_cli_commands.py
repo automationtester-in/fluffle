@@ -1517,6 +1517,7 @@ class DispatchTests(unittest.TestCase):
                 "stop",
                 "logs",
                 "request",
+                "worker",
                 "login",
                 "status",
                 "list",
@@ -1538,6 +1539,231 @@ class ModuleEntryTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["fluffle", "--version"]), self.assertRaises(SystemExit) as ctx:
             runpy.run_module("fluffle", run_name="__main__")
         self.assertEqual(ctx.exception.code, 0)
+
+
+class ArchiveWorkerCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.endpoint = [
+            "--host",
+            "worker.example.com",
+            "--user",
+            "worker",
+            "--worker-id",
+            "worker-example",
+            "--identity-file",
+            str(self.ws.base / "identity"),
+            "--known-hosts-file",
+            str(self.ws.base / "known-hosts"),
+        ]
+        self.image = "sha256:" + "1" * 64
+        self.checkout_root = self.ws.base / "checkouts"
+        self.policy = [
+            "--worker-id",
+            "worker-example",
+            "--image",
+            self.image,
+            "--allow-profile",
+            "team-a",
+            "--checkout-root",
+            str(self.checkout_root),
+        ]
+
+    def test_archive_export_and_verify(self) -> None:
+        path = self.ws.base / "archive"
+        self.assertEqual(run(self.ws.argv("archive", "export", str(path)))[0], 0)
+        self.assertIn("Verified", run(self.ws.argv("archive", "verify", str(path)))[1].text)
+        self.ws.conf.unlink()
+        self.assertEqual(run(self.ws.argv("archive", "export", str(path) + "-new"))[0], 0)
+        with (
+            mock.patch.object(cli.archive, "export_encrypted", return_value=path) as export,
+            mock.patch.object(cli.archive, "verify_encrypted", return_value={"files": {}}),
+        ):
+            argv = self.ws.argv("archive", "export", str(path), "--recipient-file", "public", "--include-requests")
+            self.assertEqual(run(argv)[0], 0)
+            self.assertTrue(export.call_args.kwargs["include_requests"])
+            self.assertEqual(run(self.ws.argv("archive", "verify", str(path), "--identity-file", "private"))[0], 0)
+
+    def test_archive_show_dispatches_plain_and_encrypted(self) -> None:
+        argv = self.ws.argv("archive", "show", "archive", "run-example")
+        with (
+            mock.patch.object(cli.archive, "read_artifact", return_value="original report") as plain,
+            mock.patch.object(cli.archive, "read_encrypted_artifact", return_value="retained log") as encrypted,
+        ):
+            self.assertEqual(run(argv)[1].text, "original report")
+            self.assertEqual(run([*argv, "--identity-file", "private", "--artifact", "log"])[1].text, "retained log")
+            self.assertEqual(plain.call_args.args[-1], "report")
+            self.assertEqual(encrypted.call_args.args[-1], "log")
+
+    def test_archive_restore_dispatches_plain_and_encrypted_and_refuses_existing_destination(self) -> None:
+        path = self.ws.base / "archive"
+        destination = self.ws.base / "restored"
+        argv = self.ws.argv("archive", "restore", str(path), "req-example", str(destination))
+        with (
+            mock.patch.object(cli.archive, "replay_request", return_value=contextlib.nullcontext(path)) as plain,
+            mock.patch.object(
+                cli.archive, "replay_encrypted_request", return_value=contextlib.nullcontext(path)
+            ) as age,
+            mock.patch.object(cli.archive, "copy_checkout") as copy,
+        ):
+            self.assertEqual(run(argv)[0], 0)
+            self.assertEqual(run([*argv, "--identity-file", "private"])[0], 0)
+            plain.assert_called_once()
+            age.assert_called_once()
+            self.assertEqual(copy.call_count, 2)
+            destination.mkdir()
+            self.assertEqual(run(argv)[0], 2)
+
+    def test_worker_prepare_records_identity_only_when_requested(self) -> None:
+        with (
+            mock.patch.object(cli, "RequestStore") as store,
+            mock.patch.object(onboard, "gh_identity", return_value=onboard.GhIdentity("alice-example")) as gh,
+        ):
+            store.return_value.create.return_value = {"id": "req-example"}
+            argv = self.ws.argv("worker", "prepare", "projects/app")
+            self.assertEqual(run(argv)[0], 2)
+            self.assertEqual(run([*argv, "--base", "main"])[0], 0)
+            gh.assert_not_called()
+            self.assertEqual(run([*argv, "--uncommitted", "--record-github-account"])[0], 0)
+            self.assertEqual(store.return_value.create.call_args.kwargs["github_account"], "alice-example")
+            gh.side_effect = onboard.GhError("sign in")
+            self.assertEqual(run([*argv, "--uncommitted", "--record-github-account"])[0], 2)
+            with mock.patch.object(cli, "_resolve_repo", return_value=self.ws.base):
+                self.assertEqual(run([*argv, "--uncommitted"])[0], 2)
+
+    def test_worker_routes_submit_and_status(self) -> None:
+        with (
+            mock.patch.object(cli.worker_client, "submit", return_value={"status": "queued"}) as submit,
+            mock.patch.object(cli.worker_client, "operation", return_value={"status": "running"}) as status,
+        ):
+            argv = [
+                "worker",
+                "submit",
+                "run-example",
+                *self.endpoint,
+                "--request-id",
+                "req-example",
+                "--profile",
+                "team-a",
+                "--send-history",
+            ]
+            self.assertEqual(run(self.ws.argv(*argv))[0], 0)
+            self.ws.conf.unlink()
+            self.assertEqual(run(self.ws.argv("worker", "status", "run-example", *self.endpoint))[0], 0)
+            submit.assert_called_once()
+            self.assertEqual(status.call_args.args[-2:], ("status", "run-example"))
+
+    def test_worker_submit_prints_generated_run_id_before_transport_failure(self) -> None:
+        attempt = "run-" + "a" * 32
+        argv = self.ws.argv(
+            "worker", "submit", *self.endpoint, "--request-id", "req-example", "--profile", "team-a", "--send-history"
+        )
+        with (
+            mock.patch.object(cli.worker_client, "run_id", return_value=attempt),
+            mock.patch.object(cli.worker_client, "submit", side_effect=ConfigError("Connection lost.")) as submit,
+        ):
+            code, output = run(argv)
+        self.assertEqual(code, 2)
+        self.assertIn(f"Remote review run ID: {attempt}", output.errtext)
+        self.assertEqual(submit.call_args.args[-3:], ("req-example", attempt, "team-a"))
+
+    def test_server_launches_queued_runs_with_fixed_arguments(self) -> None:
+        argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
+        with (
+            mock.patch.object(docker, "verify_worker_runtime") as verify,
+            mock.patch.object(cli.worker, "WorkerService") as service,
+            mock.patch.object(cli.subprocess, "Popen") as spawn,
+        ):
+            service.return_value.handle.return_value = {"status": "queued", "run_id": "run-example"}
+            for line in ('{"op":"submit","worker_id":"worker-example"}', "not json"):
+                with io.TextIOWrapper(io.BytesIO(line.encode())) as stream, mock.patch.object(cli.sys, "stdin", stream):
+                    self.assertEqual(run(argv)[0], 0)
+            verify.assert_not_called()
+            spawn.assert_called_once()
+            self.assertIn("_run", spawn.call_args.args[0])
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            self.assertEqual(run(self.ws.argv("worker", "serve", *self.policy))[0], 2)
+            service.return_value.run_job.return_value = 0
+            self.assertEqual(
+                run(self.ws.argv("--docker-context", "rootless", "worker", "_run", *self.policy, "run-example"))[0], 0
+            )
+            service.return_value.run_job.assert_called_once()
+            verify.assert_not_called()
+
+    def test_worker_login_uses_rootless_runner(self) -> None:
+        argv = self.ws.argv("--docker-context", "rootless", "worker", "login", "team-a", "--image", self.image)
+        with (
+            mock.patch.object(docker, "verify_worker_runtime"),
+            mock.patch.object(docker, "run_container", return_value=0) as execute,
+        ):
+            self.assertEqual(run(argv)[0], 0)
+        self.assertIn("0:0", execute.call_args.args[0])
+
+    def test_worker_launch_failure_keeps_the_job_queued(self) -> None:
+        argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
+        line = b'{"op":"submit","worker_id":"worker-example"}\n'
+        with (
+            mock.patch.object(docker, "verify_worker_runtime"),
+            mock.patch.object(cli.worker, "WorkerService") as service,
+            mock.patch.object(cli.subprocess, "Popen", side_effect=OSError("Could not launch.")) as spawn,
+            io.TextIOWrapper(io.BytesIO(line)) as stream,
+            mock.patch.object(cli.sys, "stdin", stream),
+        ):
+            service.return_value.handle.return_value = {"status": "queued", "run_id": "run-example"}
+            code, output = run(argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output.text)["status"], "queued")
+        self.assertIn("Worker launch delayed", output.errtext)
+        command = spawn.call_args.args[0]
+        self.assertEqual(command[command.index("--checkout-root") + 1], str(self.checkout_root))
+
+    def test_server_validates_stop_and_calls_exact_attempt_cleanup(self) -> None:
+        argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
+        line = b'{"op":"stop","run_id":"run-example","worker_id":"worker-example"}\n'
+        with (
+            mock.patch.object(cli.worker, "WorkerService") as service,
+            mock.patch.object(
+                docker, "verify_worker_runtime", side_effect=docker.DockerError("Current context unavailable.")
+            ),
+        ):
+            service.return_value.handle.return_value = {"status": "stopping", "run_id": "run-example"}
+            service.return_value.stop_job.return_value = {"status": "stopped"}
+            with io.TextIOWrapper(io.BytesIO(line)) as stream, mock.patch.object(cli.sys, "stdin", stream):
+                self.assertEqual(json.loads(run(argv)[1].text)["status"], "stopped")
+            service.return_value.stop_job.assert_called_once()
+            with (
+                io.TextIOWrapper(io.BytesIO(line)) as stream,
+                mock.patch.object(cli.sys, "stdin", stream),
+                mock.patch.object(cli.worker, "_MAX_ENVELOPE", 3),
+            ):
+                self.assertIn("error", json.loads(run(argv)[1].text))
+
+    def test_server_reconciles_attempt_on_status(self) -> None:
+        argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
+        line = b'{"op":"status","run_id":"run-example","worker_id":"worker-example"}\n'
+        with (
+            mock.patch.object(cli.worker, "WorkerService") as service,
+            io.TextIOWrapper(io.BytesIO(line)) as stream,
+            mock.patch.object(cli.sys, "stdin", stream),
+        ):
+            service.return_value.handle.return_value = {"status": "unknown", "run_id": "run-example"}
+            service.return_value.status_job.return_value = {"status": "complete", "run_id": "run-example"}
+            self.assertEqual(json.loads(run(argv)[1].text)["status"], "complete")
+            service.return_value.status_job.assert_called_once()
+
+    def test_grouped_start_can_preserve_the_active_github_login(self) -> None:
+        argv = self.ws.argv(
+            "request", "start", "projects/app", "--base", "main", "--profile", "team-a", "--record-github-account"
+        )
+        with (
+            mock.patch.object(docker, "active_context", return_value="local"),
+            mock.patch.object(cli.grouped, "GroupedReviews") as grouped,
+            mock.patch.object(onboard, "gh_identity", return_value=onboard.GhIdentity("alice-example")),
+        ):
+            grouped.return_value.create.return_value = ({"id": "req-example"}, [])
+            grouped.return_value.execute.return_value = 0
+            self.assertEqual(run(argv)[0], 0)
+            self.assertEqual(grouped.return_value.create.call_args.kwargs["github_account"], "alice-example")
 
 
 if __name__ == "__main__":
