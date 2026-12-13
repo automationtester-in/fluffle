@@ -57,7 +57,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Start | `fluffle request start REPO --base REF --profile A [--profile B ...] [--uncommitted] [--include-untracked] [--wait]` | Saves Git objects, base and head, and a checksummed patch for local edits. One request ID; one run ID per attempt. Blocks until every attempt finishes. Output is JSON. |
+| Start | `fluffle request start REPO --profile A [--profile B ...] [--base REF] [--uncommitted] [--include-untracked] [--wait]` | Committed reviews require `--base REF`. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes. Output is JSON. |
 | Inspect | `fluffle request show REQ`, `fluffle request list` | JSON. |
 | Add a reviewer | `fluffle request add REQ --profile C [--wait]` | Uses the saved input even after a branch switch. |
 | Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
@@ -129,8 +129,6 @@ contract.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- `request start --uncommitted` still requires `--base`; the value is ignored and HEAD is used.
-  Pass `--base HEAD`.
 - Dashboard **Run again** and **Start** review the whole repository with default options; the
   original `--base`, `--dir`, and `--agent` are not reused.
 - The live dashboard does not authenticate local users. Use it only on a machine where you

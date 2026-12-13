@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Start a saved local-edit request with `--uncommitted` and no `--base`. The dashboard
+  disables the base field for local edits and shows the saved HEAD for existing requests.
 - Save checksummed private review archives, encrypt them with age, and recreate saved Git input offline.
 - Submit a frozen request to an enrolled rootless Docker worker over restricted OpenSSH. The worker
   keeps one attempt per run ID and the client can reconnect to stop, inspect or fetch it.

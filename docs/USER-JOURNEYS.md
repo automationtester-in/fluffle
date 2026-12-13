@@ -69,8 +69,8 @@ free allowance; the result says what CodeRabbit reviewed.
 3. Read any finished report while others run: the request page in the dashboard, or
    `fluffle logs RUN_ID`.
 
-For local edits, pass `--base HEAD` with `--uncommitted`; HEAD is always the effective base
-([roadmap 2.4](../ROADMAP.md#2-release-blocking-fixes)).
+For local edits, run `fluffle request start . --uncommitted --profile team-a`, or select
+**Review local edits against saved HEAD** in the dashboard. Fluffle saves HEAD as the base.
 
 ### 8. Add a reviewer after switching branches
 

@@ -164,7 +164,7 @@ class GroupedIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200)
         (dashboard_request,) = json.loads(payload)["requests"]
         self.assertEqual(dashboard_request["id"], request_id)
-        self.assertEqual(dashboard_request["base"], base)
+        self.assertEqual(dashboard_request["base"], head)
         self.assertEqual(dashboard_request["head"], head)
         self.assertEqual(
             [row["id"] for row in dashboard_request["runs"]],

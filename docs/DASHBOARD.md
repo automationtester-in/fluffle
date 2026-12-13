@@ -83,12 +83,10 @@ are not reused ([roadmap 2.7](../ROADMAP.md#2-release-blocking-fixes)). The stan
 
 ## Review requests
 
-Select **New review request** to choose the repository, base revision, and one or
-more reviewer profiles. The checklist groups profiles by provider and shows
-each profile's free slots and next slot when full. Select **Review local edits against saved HEAD** to review the working-tree
-changes against the saved HEAD. The base revision field is still required in this mode
-and must name a revision that exists, because Fluffle resolves it; enter `HEAD`. The review
-compares against HEAD ([roadmap 2.4](../ROADMAP.md#2-release-blocking-fixes)).
+Select **New review request** to choose the repository and one or more reviewer profiles.
+The checklist groups profiles by provider and shows each profile's free slots and next slot
+when full. Choose a base revision for committed changes. Select **Review local edits against
+saved HEAD** to review working-tree changes and disable the base revision field.
 Select **Include untracked files** to include files that Git does not ignore.
 Waiting is off by default. The selection summary shows which profiles have reached their rolling-hour target. By default
 the request still asks CodeRabbit to review and records the provider’s result. Fluffle uses
@@ -96,7 +94,8 @@ the profiles you choose.
 
 Search review requests by repository, request ID, revision, run ID, provider,
 profile, or result. Open a request to see its stable URL, saved revisions, patch
-checksum when applicable, and every attempt, newest first. Each attempt shows
+checksum when applicable, and every attempt, newest first. Local-edit requests show
+saved HEAD as the revision used for the review. Each attempt shows
 its provider, profile, result, and run ID. Expand **Read original report** to
 read it on the same page, including reports from incomplete attempts. You can
 keep reports open while other reviews are running. **Log** opens the attempt's
@@ -109,7 +108,7 @@ saved change on the same account. Both actions submit without waiting for the
 local target. Retry becomes available after any required container cleanup
 and while the reviewer has no active attempt. **Previous attempt** jumps to
 the original run. **Set up a review of the latest checkout** opens a fresh form
-for that repository. Choose a base revision and reviewers before starting it.
+for that repository. Choose the scope and reviewers before starting it.
 **Stop run** applies to the selected attempt. "Stop requested" means Fluffle recorded the
 stop; Docker may not have confirmed it yet. **Stop outstanding runs** targets
 the request's active and queued attempts. If the launch process exits before
