@@ -201,9 +201,10 @@ def _entry_identity(path: Path) -> tuple[int, int] | None:
 
 
 class RequestStore:
-    def __init__(self, state: State, *, migrate: bool = True) -> None:
+    def __init__(self, state: State, *, migrate: bool = True, checkout_root: Path | None = None) -> None:
         self.state = state
         self.root = state.data_dir / ".fluffle-requests"
+        self.checkout_root = self.root if checkout_root is None else checkout_root
         self.records = self.root / "records"
         self.runs_dir = self.root / "runs"
         self.lock = self.root / ".lock"
@@ -536,7 +537,7 @@ class RequestStore:
             GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1"
         )
         frozen_git = functools.partial(_git, environment=environment)
-        with tempfile.TemporaryDirectory(prefix="checkout-", dir=self.root) as temp:
+        with tempfile.TemporaryDirectory(prefix="checkout-", dir=self.checkout_root) as temp:
             try:
                 if row["patch_sha256"] is not None:
                     patch = (saved / "changes.patch").read_bytes()

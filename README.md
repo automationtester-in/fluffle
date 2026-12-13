@@ -146,6 +146,7 @@ timeout, Retry checks the original daemon before it starts a new attempt.
 
 For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
 ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.
+Set `--checkout-root` on the worker to keep expanded checkouts on a separate filesystem.
 
 ## Authentication
 

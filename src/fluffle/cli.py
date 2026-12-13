@@ -204,6 +204,7 @@ Put global options before the command. Use fluffle completion --help to enable t
         p.add_argument("--worker-id", required=True)
         p.add_argument("--allow-profile", action="append", required=True)
         p.add_argument("--image", required=True, help="prebuilt runner image ID")
+        p.add_argument("--checkout-root", type=Path, help="private checkout directory on a separate filesystem")
         if action == "_run":
             p.add_argument("run_id")
 
@@ -784,6 +785,8 @@ def _launch_worker(args: argparse.Namespace, config: Config, state: State, conte
     ]
     for profile in args.allow_profile:
         command.extend(("--allow-profile", profile))
+    if args.checkout_root is not None:
+        command.extend(("--checkout-root", str(args.checkout_root)))
     command.append(run_id)
     log = ensure_private_dir(state.root / "worker") / "launcher.log"
     with log.open("ab") as output:
@@ -826,7 +829,9 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
     }
     service = worker.WorkerService(state.root, args.worker_id, profiles)
     if args.worker_action == "_run":
-        return service.run_job(args.run_id, config, state, context, _source_dir(), image=args.image)
+        return service.run_job(
+            args.run_id, config, state, context, _source_dir(), image=args.image, checkout_root=args.checkout_root
+        )
     limit = worker._MAX_ENVELOPE
     raw = sys.stdin.buffer.readline(limit + 1)
     try:
@@ -842,7 +847,10 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
             docker.verify_worker_runtime(context, args.image)
             response = service.stop_job(response["run_id"], config, state, context, _source_dir(), image=args.image)
         if request.get("op") in {"submit", "status"} and response.get("status") == "queued":
-            _launch_worker(args, config, state, context, response["run_id"])
+            try:
+                _launch_worker(args, config, state, context, response["run_id"])
+            except OSError as exc:
+                print(f"Worker launch delayed: {type(exc).__name__}", file=sys.stderr)
     except (ValueError, docker.DockerError, OSError, RecursionError) as exc:
         print(f"Worker request rejected: {type(exc).__name__}", file=sys.stderr)
         response = {"worker_id": args.worker_id, "error": "request rejected"}

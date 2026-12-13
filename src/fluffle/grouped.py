@@ -249,11 +249,18 @@ class GroupedReviews:
     """Create frozen review requests and run one isolated attempt per profile."""
 
     def __init__(
-        self, config: Config, state: State, context: str | None, source_dir: Path, *, image: str | None = None
+        self,
+        config: Config,
+        state: State,
+        context: str | None,
+        source_dir: Path,
+        *,
+        image: str | None = None,
+        checkout_root: Path | None = None,
     ) -> None:
         self.config, self.state, self.context, self.source_dir = config, state, context, Path(source_dir)
         self.image = image
-        self.store = RequestStore(state)
+        self.store = RequestStore(state, checkout_root=checkout_root)
         self._execution_lock = threading.Lock()
         self._executing: set[str] = set()
         self._cancellations: dict[str, threading.Event] = {}

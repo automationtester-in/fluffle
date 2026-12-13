@@ -1689,6 +1689,27 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             self.assertEqual(run(argv)[0], 0)
         self.assertIn("0:0", execute.call_args.args[0])
 
+    def test_worker_launch_failure_keeps_the_job_queued(self) -> None:
+        checkout_root = self.ws.base / "checkouts"
+        argv = self.ws.argv(
+            "--docker-context", "rootless", "worker", "serve", *self.policy, "--checkout-root", str(checkout_root)
+        )
+        line = b'{"op":"submit","worker_id":"worker-example"}\n'
+        with (
+            mock.patch.object(docker, "verify_worker_runtime"),
+            mock.patch.object(cli.worker, "WorkerService") as service,
+            mock.patch.object(cli.subprocess, "Popen", side_effect=OSError("Could not launch.")) as spawn,
+            io.TextIOWrapper(io.BytesIO(line)) as stream,
+            mock.patch.object(cli.sys, "stdin", stream),
+        ):
+            service.return_value.handle.return_value = {"status": "queued", "run_id": "run-example"}
+            code, output = run(argv)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output.text)["status"], "queued")
+        self.assertIn("Worker launch delayed", output.errtext)
+        command = spawn.call_args.args[0]
+        self.assertEqual(command[command.index("--checkout-root") + 1], str(checkout_root))
+
     def test_server_validates_stop_and_calls_exact_attempt_cleanup(self) -> None:
         argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
         line = b'{"op":"stop","run_id":"run-example","worker_id":"worker-example"}\n'

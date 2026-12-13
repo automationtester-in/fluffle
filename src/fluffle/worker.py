@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import tempfile
 import time
@@ -227,6 +228,7 @@ class WorkerService:
                 staged.rename(input_dir)
             row = {
                 "run_id": run_id,
+                "attempt_id": f"remote-{secrets.token_hex(16)}",
                 "request_id": request_id,
                 "profile": profile,
                 "digest": actual_digest,
@@ -247,6 +249,7 @@ class WorkerService:
         source_dir: Path,
         *,
         image: str | None = None,
+        checkout_root: Path | None = None,
     ) -> int:
         """Run one admitted frozen request through the existing grouped Docker coordinator.
 
@@ -259,6 +262,8 @@ class WorkerService:
             row = self._load_job(run_id)
             if row["status"] != "queued":
                 return 0 if row["status"] in {"complete", "skipped"} else 1
+            if "attempt_id" not in row:
+                row["attempt_id"] = f"remote-{secrets.token_hex(16)}"
             row["status"] = "running"
             row["worker_pid"] = os.getpid()
             row["worker_started"] = process_started(os.getpid())
@@ -269,6 +274,10 @@ class WorkerService:
         try:
             if image is not None:
                 docker.verify_worker_runtime(context, image)
+            if checkout_root is not None:
+                checkout_root = checkout_root.expanduser().resolve()
+                if not checkout_root.is_dir() or checkout_root.stat().st_dev == self.root.stat().st_dev:
+                    raise ConfigError("Set --checkout-root to a private directory on a separate filesystem.")
             store, selected = self._prepare_claimed(row, state)
         except Exception as exc:
             self._publish_result(run_id, "failure", str(exc))
@@ -276,9 +285,11 @@ class WorkerService:
 
         request_id = row["request_id"]
         try:
-            executor = GroupedReviews(config, state, context, Path(source_dir), image=image)
+            executor = GroupedReviews(
+                config, state, context, Path(source_dir), image=image, checkout_root=checkout_root
+            )
             code = executor.execute(request_id, [selected])
-            current = next(item for item in store.runs(request_id) if item.get("id") == run_id)
+            current = next(item for item in store.runs(request_id) if self._owns_attempt(row, item))
             status = "recovering" if terminal_cleanup_pending(current) else current["status"]
             self._publish_result(run_id, status, current.get("reason"))
         except Exception as exc:
@@ -292,6 +303,8 @@ class WorkerService:
             row["status"] = status
             row["reason"] = reason
             self._write(self.jobs / f"{run_id}.json", row)
+            if status in _TERMINAL:
+                shutil.rmtree(self.inputs / run_id, ignore_errors=True)
         return self._public(row)
 
     def _prepare_claimed(self, row: dict[str, Any], state: State) -> tuple[RequestStore, dict]:
@@ -323,7 +336,10 @@ class WorkerService:
                 if existing != metadata:
                     raise ConfigError("Worker request ID conflicts with existing private request state.")
                 runs = store.runs(request_id)
-                if not any(item.get("id") == run_id for item in runs):
+                existing_run = next((item for item in runs if item.get("id") == row["attempt_id"]), None)
+                if existing_run is not None and not self._owns_attempt(row, existing_run):
+                    raise ConfigError("Worker attempt ID conflicts with existing private request state.")
+                if existing_run is None:
                     busy = any(
                         item.get("profile") == row["profile"]
                         and (item.get("status") in {"pending", "running"} or terminal_cleanup_pending(item))
@@ -345,18 +361,34 @@ class WorkerService:
                         self._write_bytes(staged / "changes.patch", patch)
                     store._write(staged / "runs.json", [self._run_record(row)])
                     staged.rename(record)
-        if row.get("stop_requested"):
-            state.request_cancel(run_id)
         runs = store.runs(request_id)
-        selected = next((item for item in runs if item.get("id") == run_id), None)
+        selected = next((item for item in runs if self._owns_attempt(row, item)), None)
         if selected is None:
             raise ConfigError("Worker run ID is missing from its saved request.")
+        with file_lock(self.lock):
+            if self._load_job(run_id)["stop_requested"]:
+                state.request_cancel(selected["id"])
         return store, selected
+
+    def _owns_attempt(self, job: dict[str, Any], attempt: dict[str, Any]) -> bool:
+        if attempt.get("request_id") != job["request_id"] or attempt.get("profile") != job["profile"]:
+            return False
+        if "attempt_id" in job:
+            return attempt.get("id") == job["attempt_id"] and attempt.get("worker_digest") == job["digest"]
+        # Older workers used the client run ID. The detached launcher identity binds those records.
+        return (
+            attempt.get("id") == job["run_id"]
+            and type(job.get("worker_pid")) is int
+            and bool(job.get("worker_started"))
+            and attempt.get("launch_pid") == job["worker_pid"]
+            and attempt.get("launch_started") == job["worker_started"]
+        )
 
     def _run_record(self, job: dict[str, Any]) -> dict[str, Any]:
         return {
-            "id": job["run_id"],
+            "id": job["attempt_id"],
             "request_id": job["request_id"],
+            "worker_digest": job["digest"],
             "provider": "coderabbit",
             "profile": job["profile"],
             "status": "pending",
@@ -410,7 +442,7 @@ class WorkerService:
         request_id = job["request_id"]
         record = store.records / request_id
         runs = store.runs(request_id) if (record / "request.json").is_file() else []
-        attempt = next((item for item in runs if item.get("id") == run_id), None)
+        attempt = next((item for item in runs if self._owns_attempt(job, item)), None)
         if attempt is None:
             if response["status"] == "failure":
                 return response
@@ -430,8 +462,8 @@ class WorkerService:
                 prior = row["status"]
                 row["status"] = "stopped" if prior == "queued" else "stopping"
                 self._write(self.jobs / f"{run_id}.json", row)
-                if prior != "queued":
-                    State(self.root).request_cancel(run_id)
+                if prior == "queued":
+                    shutil.rmtree(self.inputs / run_id, ignore_errors=True)
             return self._public(row)
 
     def stop_job(
@@ -453,8 +485,10 @@ class WorkerService:
             return result
         store = RequestStore(state)
         request_id = result["request_id"]
-        if any(item.get("id") == run_id for item in store.runs(request_id)):
-            GroupedReviews(config, state, context, source_dir, image=image).stop(request_id, run_id)
+        job = self._load_job(run_id)
+        attempt = next((item for item in store.runs(request_id) if self._owns_attempt(job, item)), None)
+        if attempt is not None:
+            GroupedReviews(config, state, context, source_dir, image=image).stop(request_id, attempt["id"])
         return result
 
     def _fetch(self, run_id: str) -> dict[str, Any]:
@@ -465,10 +499,15 @@ class WorkerService:
             )
         result: dict[str, Any] = {"worker_id": self.worker_id, "run": self._public(row), "artifacts": {}}
         state = State(self.root)
+        attempts = RequestStore(state).runs(row["request_id"])
+        attempt = next((item for item in attempts if self._owns_attempt(row, item)), None)
+        if attempt is None:
+            return result
+        attempt_id = attempt["id"]
         artifact_paths = {
-            "report.txt": state.review_dir(row["profile"]) / f"{run_id}.txt",
-            "run.log": state.retained_log(run_id),
-            "evidence.json": state.data_dir / "evidence" / f"{run_id}.json",
+            "report.txt": state.review_dir(row["profile"]) / f"{attempt_id}.txt",
+            "run.log": state.retained_log(attempt_id),
+            "evidence.json": state.data_dir / "evidence" / f"{attempt_id}.json",
         }
         total = 0
         for name, path in artifact_paths.items():
@@ -514,6 +553,7 @@ class WorkerService:
             return None
         return {
             "complete": "Review complete.",
+            "skipped": "Review was skipped.",
             "failure": "Review failed; inspect the worker log.",
             "refused": "Review was refused by a quota or provider limit.",
             "stopped": "Review was stopped.",

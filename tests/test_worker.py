@@ -107,7 +107,8 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(status["status"], "recovering")
         with self.assertRaisesRegex(ConfigError, "no confirmed terminal result"):
             self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})
-        RequestStore(state).update_run("req-001", "run-001", docker_cleanup_confirmed=True)
+        attempt_id = self.service._load_job("run-001")["attempt_id"]
+        RequestStore(state).update_run("req-001", attempt_id, docker_cleanup_confirmed=True)
         with patch("fluffle.worker.pid_alive", return_value=False):
             status = self.service.status_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name))
         self.assertEqual(status["status"], "stopped")
@@ -256,6 +257,8 @@ class WorkerServiceTests(unittest.TestCase):
         )
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         self.assertEqual((request_dir / "objects.pack").read_bytes(), self.pack)
+        self.assertFalse((self.service.inputs / "run-001").exists())
+        self.assertEqual(self.service.handle(self.request())["status"], "complete")
 
     def test_claimed_job_records_runtime_failure_and_status_keeps_its_reason(self) -> None:
         self.service.handle(self.request())
@@ -338,6 +341,7 @@ class WorkerServiceTests(unittest.TestCase):
         with patch.object(State, "request_cancel", side_effect=OSError("unavailable")) as cancel:
             stopped = self.service.handle({"op": "stop", "worker_id": "worker-a", "run_id": "run-002"})
         self.assertEqual(stopped["status"], "stopped")
+        self.assertFalse((self.service.inputs / "run-002").exists())
         cancel.assert_not_called()
         self.assertEqual(
             self.service.run_job("run-002", SimpleNamespace(), State(self.root), None, Path(self.temp.name)), 1
@@ -363,17 +367,24 @@ class WorkerServiceTests(unittest.TestCase):
             self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})
         row["status"] = "complete"
         job_path.write_text(json.dumps(row), encoding="utf-8")
+        fetch = {"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"}
+        attempt_id = row["attempt_id"]
         profile_reports = self.root / "data" / "alice-example"
         profile_reports.mkdir(parents=True)
-        (profile_reports / "run-001.txt").write_text("report", encoding="utf-8")
+        (profile_reports / "run-001.txt").write_text("unrelated report", encoding="utf-8")
+        (profile_reports / f"{attempt_id}.txt").write_text("report", encoding="utf-8")
         log_dir = self.root / "logs"
         log_dir.mkdir()
-        (log_dir / "run-001.log").write_text("log", encoding="utf-8")
+        (log_dir / f"{attempt_id}.log").write_text("log", encoding="utf-8")
         evidence_dir = self.root / "data" / "evidence"
         evidence_dir.mkdir()
-        (evidence_dir / "run-001.json").write_text("{}", encoding="utf-8")
-        fetched = self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})
+        (evidence_dir / f"{attempt_id}.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.service.handle(fetch)["artifacts"], {})
+        store = RequestStore(State(self.root))
+        store._write(store.records / "req-001" / "runs.json", [self.service._run_record(row)])
+        fetched = self.service.handle(fetch)
         self.assertEqual(set(fetched["artifacts"]), {"report.txt", "run.log", "evidence.json"})
+        self.assertEqual(base64.b64decode(fetched["artifacts"]["report.txt"]), b"report")
         with patch("fluffle.worker._MAX_FETCH_BYTES", 5):
             with self.assertRaisesRegex(ConfigError, "safe transfer limit"):
                 self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})
@@ -389,12 +400,13 @@ class WorkerServiceTests(unittest.TestCase):
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         request_dir.mkdir(parents=True)
         (request_dir / "request.json").write_text(json.dumps(dict(self.metadata, head="different")), encoding="utf-8")
-        job_path = self.root / "worker" / "jobs" / "run-001.json"
+        self.service.handle(self.request(run_id="run-002"))
+        job_path = self.root / "worker" / "jobs" / "run-002.json"
         row = json.loads(job_path.read_text(encoding="utf-8"))
-        row["status"] = "queued"
+        del row["attempt_id"]
         job_path.write_text(json.dumps(row), encoding="utf-8")
         with self.assertRaisesRegex(ConfigError, "conflicts with existing"):
-            self.service.run_job("run-001", SimpleNamespace(), State(self.root), None, Path(self.temp.name))
+            self.service.run_job("run-002", SimpleNamespace(), State(self.root), None, Path(self.temp.name))
 
     def test_running_job_is_already_claimed(self) -> None:
         self.service.handle(self.request())
@@ -444,7 +456,8 @@ class WorkerServiceTests(unittest.TestCase):
             self.assertEqual(self.service.run_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name)), 130)
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         self.assertEqual((request_dir / "changes.patch").read_bytes(), patch_bytes)
-        self.assertTrue(state.cancel_requested("run-001"))
+        self.assertTrue(state.cancel_requested(self.service._load_job("run-001")["attempt_id"]))
+        self.assertFalse(state.cancel_requested("run-001"))
 
     def test_run_job_requires_the_saved_attempt(self) -> None:
         self.service.handle(self.request())
@@ -533,13 +546,7 @@ class WorkerServiceTests(unittest.TestCase):
         request_dir.mkdir(parents=True)
         (request_dir / "request.json").write_text(json.dumps(self.metadata), encoding="utf-8")
         (request_dir / "objects.pack").write_bytes(self.pack)
-        existing_run = {
-            "id": "run-001",
-            "request_id": "req-001",
-            "provider": "coderabbit",
-            "profile": "alice-example",
-            "status": "pending",
-        }
+        existing_run = self.service._run_record(self.service._load_job("run-001"))
         RequestStore(state)._write(request_dir / "runs.json", [existing_run])
         with patch("fluffle.grouped.GroupedReviews") as executor_type:
 
@@ -550,6 +557,72 @@ class WorkerServiceTests(unittest.TestCase):
 
             executor_type.return_value.execute.side_effect = execute
             self.assertEqual(self.service.run_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name)), 0)
+
+    def test_run_job_refuses_an_attempt_owned_by_another_profile(self) -> None:
+        self.service.handle(self.request())
+        state = State(self.root)
+        store = RequestStore(state)
+        record = store.records / "req-001"
+        record.mkdir(parents=True)
+        (record / "request.json").write_text(json.dumps(self.metadata), encoding="utf-8")
+        attempt = self.service._run_record(self.service._load_job("run-001"))
+        store._write(record / "runs.json", [dict(attempt, profile="bob-example")])
+        with patch("fluffle.grouped.GroupedReviews") as grouped:
+            with self.assertRaisesRegex(ConfigError, "attempt ID conflicts"):
+                self.service.run_job("run-001", SimpleNamespace(), state, None, self.root)
+        grouped.assert_not_called()
+
+    def test_legacy_attempts_require_the_original_launcher_identity(self) -> None:
+        self.service.handle(self.request())
+        job = self.service._load_job("run-001")
+        del job["attempt_id"]
+        job.update(worker_pid=1000, worker_started="started")
+        attempt = {
+            "id": "run-001",
+            "request_id": "req-001",
+            "profile": "alice-example",
+            "launch_pid": 1000,
+            "launch_started": "started",
+        }
+        self.assertTrue(self.service._owns_attempt(job, attempt))
+        self.assertFalse(self.service._owns_attempt(job, dict(attempt, launch_started="other")))
+
+    def test_worker_checkout_root_requires_a_separate_filesystem(self) -> None:
+        state = State(self.root)
+        for run_id, path in (("run-001", self.root / "missing"), ("run-002", self.root)):
+            self.service.handle(self.request(run_id=run_id))
+            with self.assertRaisesRegex(ConfigError, "checkout-root.*separate filesystem"):
+                self.service.run_job(run_id, SimpleNamespace(), state, None, self.root, checkout_root=path)
+
+        checkout_root = self.root / "checkouts"
+        checkout_root.mkdir()
+        device = self.root.stat().st_dev
+        stat = type(checkout_root).stat
+
+        def mounted_stat(path: Path, **kwargs: object) -> object:
+            result = stat(path, **kwargs)
+            if path == checkout_root:
+                return SimpleNamespace(st_dev=device + 1, st_mode=result.st_mode)
+            return result
+
+        self.service.handle(self.request(run_id="run-003"))
+        with (
+            patch.object(type(checkout_root), "stat", mounted_stat),
+            patch("fluffle.grouped.GroupedReviews") as grouped,
+        ):
+
+            def execute(request_id: str, runs: list[dict]) -> int:
+                RequestStore(state).update_run(request_id, runs[0]["id"], status="skipped", reason="no changes")
+                return 0
+
+            grouped.return_value.execute.side_effect = execute
+            self.assertEqual(
+                self.service.run_job("run-003", SimpleNamespace(), state, None, self.root, checkout_root=checkout_root),
+                0,
+            )
+        self.assertEqual(grouped.call_args.kwargs["checkout_root"], checkout_root)
+        status = self.service.handle({"op": "status", "worker_id": "worker-a", "run_id": "run-003"})
+        self.assertEqual(status["reason"], "Review was skipped.")
 
     def test_stop_terminal_job_and_missing_request_record(self) -> None:
         self.service.handle(self.request())
@@ -581,7 +654,8 @@ class WorkerServiceTests(unittest.TestCase):
             result = self.service.stop_job("run-002", SimpleNamespace(), state, None, Path(self.temp.name))
         grouped.assert_not_called()
         self.assertEqual(result["status"], "stopping")
-        self.assertTrue(state.cancel_marker("run-002").is_file())
+        self.assertTrue(result["stop_requested"])
+        self.assertFalse(state.cancel_marker("run-002").exists())
 
     def test_status_job_reconciles_a_dead_attempt_without_restarting(self) -> None:
         self.service.handle(self.request())
@@ -589,15 +663,12 @@ class WorkerServiceTests(unittest.TestCase):
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         request_dir.mkdir(parents=True)
         (request_dir / "request.json").write_text(json.dumps(self.metadata), encoding="utf-8")
-        run = {
-            "id": "run-001",
-            "request_id": "req-001",
-            "provider": "coderabbit",
-            "profile": "alice-example",
-            "status": "running",
-            "worker_pid": 99999999,
-            "worker_started": "gone",
-        }
+        run = dict(
+            self.service._run_record(self.service._load_job("run-001")),
+            status="running",
+            worker_pid=99999999,
+            worker_started="gone",
+        )
         RequestStore(state)._write(request_dir / "runs.json", [run])
         job_path = self.root / "worker" / "jobs" / "run-001.json"
         job = json.loads(job_path.read_text(encoding="utf-8"))
@@ -652,14 +723,7 @@ class WorkerServiceTests(unittest.TestCase):
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         request_dir.mkdir(parents=True)
         (request_dir / "request.json").write_text(json.dumps(self.metadata), encoding="utf-8")
-        active = {
-            "id": "run-001",
-            "request_id": "req-001",
-            "profile": "alice-example",
-            "status": "pending",
-            "launch_pid": os.getpid(),
-            "launch_started": process_started(os.getpid()),
-        }
+        active = self.service._run_record(self.service._load_job("run-001"))
         RequestStore(state)._write(request_dir / "runs.json", [active])
         job_path = self.root / "worker" / "jobs" / "run-001.json"
         job = json.loads(job_path.read_text(encoding="utf-8"))
@@ -686,18 +750,8 @@ class WorkerServiceTests(unittest.TestCase):
         record.mkdir(parents=True)
         (record / "request.json").write_text(json.dumps(self.metadata), encoding="utf-8")
         store = RequestStore(state)
-        store._write(
-            record / "runs.json",
-            [
-                {
-                    "id": "run-001",
-                    "request_id": "req-001",
-                    "provider": "coderabbit",
-                    "profile": "alice-example",
-                    "status": "running",
-                }
-            ],
-        )
+        attempt = self.service._run_record(self.service._load_job("run-001"))
+        store._write(record / "runs.json", [dict(attempt, status="running")])
         job_path = self.root / "worker" / "jobs" / "run-001.json"
         job = json.loads(job_path.read_text(encoding="utf-8"))
         job["status"] = "running"
@@ -707,7 +761,7 @@ class WorkerServiceTests(unittest.TestCase):
                 "run-001", SimpleNamespace(), state, "rootless", Path(self.temp.name), image="sha256:" + "a" * 64
             )
         self.assertEqual(result["status"], "stopping")
-        grouped.return_value.stop.assert_called_once_with("req-001", "run-001")
+        grouped.return_value.stop.assert_called_once_with("req-001", attempt["id"])
 
     def test_submit_rejects_untrusted_schema_and_content(self) -> None:
         cases = [

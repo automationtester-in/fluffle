@@ -15,17 +15,19 @@ Each image update needs a new approved ID. Create an admin-controlled Fluffle
 configuration and private state directory. For each allowed profile, authenticate
 from the admin session with `fluffle --docker-context rootless worker login
 PROFILE --image IMAGE_ID`. Use the same configuration and state directory for
-provisioning and serving. Assign each reviewer account to one worker. Put worker state and
-temporary checkouts on a dedicated filesystem with a size limit or enforce a filesystem quota
-for the worker account. Decompressed Git objects and checkouts can consume more space than
-the submission limit. Monitor the worker's free space along with its review queue.
+provisioning and serving. Assign each reviewer account to one worker. Create a private
+temporary checkout directory on a filesystem separate from worker state and give it a size limit
+or quota. Pass that directory as `--checkout-root`. Expanded Git objects and checkouts can consume
+more space than the submission limit. A full checkout filesystem leaves job state writable.
+Existing installations that omit the option keep using the state filesystem for checkouts.
+Monitor free space on both filesystems along with the review queue.
 
 Use a dedicated OpenSSH client key. On the worker, install only its public key
 with `restrict` and a forced command. For example, the command portion of the
 `authorized_keys` entry can look like this:
 
 ```text
-restrict,command="/opt/fluffle/bin/fluffle --config /etc/fluffle/profiles.conf --state-dir /var/lib/fluffle/state --docker-context rootless worker serve --worker-id worker-example --allow-profile team-a --image IMAGE_ID"
+restrict,command="/opt/fluffle/bin/fluffle --config /etc/fluffle/profiles.conf --state-dir /var/lib/fluffle/state --docker-context rootless worker serve --worker-id worker-example --allow-profile team-a --image IMAGE_ID --checkout-root /mnt/fluffle-checkouts"
 ```
 
 Append the client's public key to that entry. Provision the account, paths and
@@ -68,7 +70,9 @@ before connecting. A submission explicitly permits the reachable Git history and
 patch to reach the worker. Pick an enrolled machine accordingly. The client
 records the submission route and digest before transfer. If the connection drops,
 query its status and resend the same IDs and profile if the worker did not record
-it. A repeated submission keeps the original attempt. Once you know the previous
+it. A repeated submission keeps the original attempt. If the server accepts the input but
+cannot launch the worker process, it reports `queued`. A status request tries to launch it again.
+Once you know the previous
 outcome, omit the run ID again to start a new attempt.
 
 Fetched reports, logs, evidence and result metadata are published under
@@ -76,6 +80,8 @@ Fetched reports, logs, evidence and result metadata are published under
 and uses its own profile credentials and quota ledger. A worker crash can leave
 an outcome unknown. The client keeps that attempt available for reconciliation. A status check records a failure
 if the worker exited before dispatch. A failed Docker startup probe also records a failure.
+The worker binds cancellation and fetched artifacts to its own attempt and discards the staged
+submission when the job settles.
 If a review may have started, keep checking status
 until the worker confirms the outcome and Docker cleanup. Fetch waits for that confirmation.
 The pilot caps one submission at 20 MiB of raw Git input and one fetch at 90 MiB
@@ -88,7 +94,8 @@ Run one committed request through two separately authenticated profiles on a
 configured worker. Confirm that a dropped client connection leaves the run
 retrievable, a repeated submission does not spend another slot, and Stop reports
 the terminal outcome. Check that a changed host key blocks the connection and
-that the dedicated key cannot open a shell or forward traffic. Keep the synthetic
+that the dedicated key cannot open a shell or forward traffic. Confirm checkout filesystem
+exhaustion leaves worker state writable. Keep the synthetic
 tests and the results of this live check distinct.
 
 Kubernetes Jobs are a follow-up. The worker contract, durable artifacts outside

@@ -1044,6 +1044,8 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertIsNone(review._review_account(sidecar))
         sidecar.write_text("Account: alice-example\n", encoding="utf-8")
         self.assertEqual(review._review_account(sidecar), "alice-example")
+        sidecar.write_text("Account: team'lead@example.com\n", encoding="utf-8")
+        self.assertEqual(review._review_account(sidecar), "team'lead@example.com")
 
     def test_requested_scope_records_only_review_options(self) -> None:
         repo = self.ws.root / "projects/app"

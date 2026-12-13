@@ -87,7 +87,8 @@ folders. In particular, `evidence` is reserved for structured review evidence.
   See [archive setup](ARCHIVE.md) for age encryption and historical limits.
 - `fluffle worker prepare` freezes a request. `worker submit`, `status`, `stop`, and `fetch` operate
   on that attempt over explicitly enrolled OpenSSH. Omit the run ID when submitting a new
-  attempt for the same request. See [worker setup](REMOTE-EXECUTION.md).
+  attempt for the same request. Worker administrators can set `--checkout-root` to isolate
+  temporary Git checkouts on a separate filesystem. See [worker setup](REMOTE-EXECUTION.md).
 - `request start` or `worker prepare` can save the verified active GitHub CLI account with
   `--record-github-account`. It is independent of the CodeRabbit login recorded privately when the runner sees it.
 

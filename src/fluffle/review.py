@@ -362,7 +362,7 @@ def _review_account(path: Path) -> str | None:
     if match is None:
         return None
     account = match[1].strip()
-    email = re.search(r"[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", account)
+    email = re.search(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", account)
     if email is not None:
         return email[0]
     return account if re.fullmatch(r"[A-Za-z0-9_.-]{1,254}", account) else None

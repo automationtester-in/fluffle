@@ -325,6 +325,16 @@ class RequestStoreTests(unittest.TestCase):
                 self.assertEqual((restored / "tracked.txt").read_bytes(), b"base\n")
                 self.assertEqual((restored / "saved.txt").read_bytes(), b"saved\r\n")
 
+    def test_restore_uses_and_cleans_the_configured_checkout_root(self) -> None:
+        request = self.store.create(self.repo, "example/repo", base="HEAD")
+        checkout_root = self.root / "checkouts"
+        checkout_root.mkdir()
+        store = RequestStore(self.store.state, checkout_root=checkout_root)
+        with store.materialize(request["id"]) as restored:
+            self.assertEqual(restored.parent.parent, checkout_root)
+            self.assertEqual((restored / "tracked.txt").read_bytes(), b"base\n")
+        self.assertEqual(list(checkout_root.iterdir()), [])
+
     def test_capture_is_discarded_if_head_moves_before_publish(self) -> None:
         original_run = subprocess.run
         moved = False
