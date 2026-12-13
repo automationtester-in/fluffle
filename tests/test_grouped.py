@@ -623,7 +623,10 @@ class GroupedTests(unittest.TestCase):
 
         with patch.object(docker, "stop_container", side_effect=stop) as stop_container:
             result = self.coordinator.stop(request["id"])
-        self.assertEqual(result, {row["id"]: True for row in attempts})
+        self.assertEqual(
+            result,
+            {row["id"]: {"stop_requested": True, "docker_confirmed": True, "status": "running"} for row in attempts},
+        )
         self.assertEqual(stop_container.call_count, 2)
 
     def test_retry_recovers_terminal_attempt_with_pending_cleanup(self) -> None:
@@ -1039,11 +1042,17 @@ class GroupedTests(unittest.TestCase):
         def finish_then_stop(*args, **kwargs):
             self.workspace.state.append_run({"request_id": run_id, "result": "success"})
             self.workspace.state.write_evidence(run_id, {"completion_status": "review_completed"})
-            self.assertEqual(self.coordinator.stop(request["id"], run_id), {run_id: True})
+            self.assertEqual(
+                self.coordinator.stop(request["id"], run_id),
+                {run_id: {"stop_requested": True, "docker_confirmed": True, "status": "running"}},
+            )
             self.assertTrue(self.workspace.state.cancel_requested(run_id))
             return EXIT_OK
 
-        with patch("fluffle.grouped.run_review", side_effect=finish_then_stop), patch.object(docker, "stop_container"):
+        with (
+            patch("fluffle.grouped.run_review", side_effect=finish_then_stop),
+            patch.object(docker, "stop_container", return_value=True),
+        ):
             self.assertEqual(self.coordinator.execute(request["id"], [attempt]), EXIT_OK)
         self.assertEqual(self.coordinator.store.runs(request["id"])[0]["status"], "complete")
         self.assertFalse(self.workspace.state.cancel_requested(run_id))
@@ -1205,7 +1214,13 @@ class GroupedTests(unittest.TestCase):
         self.coordinator.store.update_run(request["id"], runs[1]["id"], status="running")
         with patch.object(docker, "stop_container", return_value=True) as stop:
             result = self.coordinator.stop(request["id"])
-        self.assertEqual(result, {runs[0]["id"]: True, runs[1]["id"]: True})
+        self.assertEqual(
+            result,
+            {
+                runs[0]["id"]: {"stop_requested": True, "docker_confirmed": None, "status": "stopped"},
+                runs[1]["id"]: {"stop_requested": True, "docker_confirmed": True, "status": "running"},
+            },
+        )
         stop.assert_called_once_with(None, f"fluffle-{runs[1]['id']}")
         statuses = {row["id"]: row["status"] for row in self.coordinator.store.runs(request["id"])}
         self.assertEqual(statuses[runs[0]["id"]], "stopped")
@@ -1227,9 +1242,18 @@ class GroupedTests(unittest.TestCase):
             )
             with (
                 patch.object(docker, "daemon_id", return_value=reached) as daemon,
-                patch.object(docker, "stop_container") as stop,
+                patch.object(docker, "stop_container", return_value=True) as stop,
             ):
-                self.assertEqual(self.coordinator.stop(request["id"], run_id), {run_id: True})
+                self.assertEqual(
+                    self.coordinator.stop(request["id"], run_id),
+                    {
+                        run_id: {
+                            "stop_requested": True,
+                            "docker_confirmed": recorded == reached and recorded is not None,
+                            "status": "running",
+                        }
+                    },
+                )
                 if recorded is None:
                     daemon.assert_not_called()
                 else:
@@ -1272,18 +1296,27 @@ class GroupedTests(unittest.TestCase):
 
     def test_stop_finished_and_pending_without_local_executor(self) -> None:
         request, runs = self.create(["team-a", "team-b"])
+        self.assertIsNone(self.coordinator.stop_run("run-unrelated"))
         self.coordinator.store.update_run(request["id"], runs[0]["id"], status="complete")
         with patch("fluffle.grouped.stop_running") as stop:
             result = self.coordinator.stop(request["id"])
-        self.assertEqual(result, {runs[1]["id"]: True})
+        self.assertEqual(
+            result, {runs[1]["id"]: {"stop_requested": True, "docker_confirmed": None, "status": "stopped"}}
+        )
         stop.assert_not_called()
 
-    def test_group_stop_omits_terminal_runs_and_explicit_stop_keeps_boolean(self) -> None:
+    def test_group_stop_omits_terminal_runs_and_explicit_stop_reports_status(self) -> None:
         request, runs = self.create(["team-a", "team-b"])
         self.coordinator.store.update_run(request["id"], runs[0]["id"], status="complete")
         with patch("fluffle.grouped.stop_running", return_value=False):
-            self.assertEqual(self.coordinator.stop(request["id"]), {runs[1]["id"]: True})
-            self.assertEqual(self.coordinator.stop(request["id"], runs[0]["id"]), {runs[0]["id"]: False})
+            self.assertEqual(
+                self.coordinator.stop(request["id"]),
+                {runs[1]["id"]: {"stop_requested": True, "docker_confirmed": None, "status": "stopped"}},
+            )
+            self.assertEqual(
+                self.coordinator.stop(request["id"], runs[0]["id"]),
+                {runs[0]["id"]: {"stop_requested": False, "docker_confirmed": None, "status": "complete"}},
+            )
 
     def test_keyboard_interrupt_stops_every_worker_and_marks_pending_results(self) -> None:
         request, runs = self.create(["team-a", "team-b"])

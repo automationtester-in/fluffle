@@ -77,7 +77,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   required for committed scope; existing records display the effective base; tests cover
   CLI, API, and page.
   Docs: README (saved change), DASHBOARD, USER-JOURNEYS.
-- [ ] **2.5 Grouped Stop reports what happened.** Separate "stop requested", "Docker
+- [x] **2.5 Grouped Stop reports what happened.** Separate "stop requested", "Docker
   confirmed the stop", and "stopped" in CLI output, API responses, and the page. Record the
   stop intent even when the current Docker context cannot be read. `fluffle stop RUN_ID` uses
   the attempt's saved Docker target for grouped attempts. Its not-found hint points to

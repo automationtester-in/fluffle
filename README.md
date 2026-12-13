@@ -76,7 +76,9 @@ Fluffle prompts before creating settings and offers CodeRabbit sign-in for a new
 Use `fluffle add <repo> --profile <name>` to choose a profile explicitly, for example when the
 repository has no GitHub `origin`. The dry run
 prints the container command without starting the review. Use the run ID with
-`fluffle logs <id>` to read its output or `fluffle stop <id>` to stop it.
+`fluffle logs <id>` to read its output or `fluffle stop <id>` to request a stop.
+For a grouped attempt, the output distinguishes the recorded stop request, Docker
+confirmation, and the attempt's saved status. The worker records the final outcome.
 
 With Colima, make sure the VM shares both the repository and the state directory.
 Use `fluffle --docker-context <context> doctor` to check a particular context.
@@ -120,7 +122,13 @@ fluffle request stop REQUEST_ID RUN_ID     # one attempt
 ```
 
 `request start` requires at least one `--profile` and waits until every attempt finishes.
-All `request` commands print JSON.
+All `request` commands print JSON. `request stop` returns an object keyed by run ID.
+Each result reports `stop_requested`, `docker_confirmed`, and the saved `status`.
+Queued attempts are marked stopped without Docker. For a running attempt, Fluffle
+records stop intent before contacting the Docker daemon saved for that attempt. If
+Docker cannot confirm a stop, Fluffle still returns the recorded intent. An explicit
+terminal attempt returns `stop_requested: false` with its current status. Bulk stop
+includes only attempts that accepted the request.
 
 Committed reviews require `--base REF`. Fluffle resolves the base and HEAD when you start the
 request. For local edits, use `fluffle request start . --uncommitted --profile team-a`.
@@ -140,7 +148,9 @@ other runs available. Pass `--wait` to `start`, `add`, or `retry` to wait for an
 the dashboard's Add and Retry never wait. Grouped attempts use the profile's saved sign-in and run
 CodeRabbit in agent mode; `--api-key` applies only to `fluffle review` and `batch`. To stop an
 individual attempt, pass its run ID after the request ID. After a Docker create
-timeout, Retry checks the original daemon before it starts a new attempt.
+timeout, Retry checks the original daemon before it starts a new attempt. `fluffle stop RUN_ID`
+also stops a grouped attempt through its saved Docker target. If that run ID is unknown,
+the hint points to `fluffle runs`.
 
 For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
 ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.

@@ -61,7 +61,11 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Inspect | `fluffle request show REQ`, `fluffle request list` | JSON. |
 | Add a reviewer | `fluffle request add REQ --profile C [--wait]` | Uses the saved input even after a branch switch. |
 | Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
-| Stop | `fluffle request stop REQ [RUN]` | All attempts or one. |
+| Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running attempts record intent before contacting their saved Docker target. |
+
+An explicit terminal attempt returns `stop_requested: false` and its current status. Bulk stop
+returns only attempts that accepted the request. `docker_confirmed` is null when stopping
+the attempt requires no Docker call.
 
 - Any configured profile can review a request, mapped to the checkout or not.
 - One active attempt per profile per request.
@@ -77,7 +81,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | --- | --- | --- |
 | Run index | `fluffle history` (`runs`) `[-n/--last N] [--wide] [--json]` | `--json` includes evidence. |
 | Output | `fluffle logs ID` | The finished report, or the live log of a running review. |
-| Stop | `fluffle stop ID` | A queued review is cancelled; a started one is stopped through Docker. |
+| Stop | `fluffle stop ID` | Cancels a queued review or stops a started review. For grouped attempts, reports whether stop intent was recorded, whether Docker confirmed the stop, and the saved attempt status. Uses the attempt's saved Docker target. Unknown IDs point to `fluffle runs`. |
 | Evidence | automatic | Per run: requested scope, observed base, provider review type, completion status. |
 
 ## Archive and remote worker

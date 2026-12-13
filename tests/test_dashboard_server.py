@@ -351,7 +351,7 @@ class GroupedEndpointTests(unittest.TestCase):
             page = self.srv.request("GET", "/")[1]
             self.assertIn(b"run-test", page)
             self.assertIn(b"const GROUPED_ACTIONS = true;", page)
-            self.assertIn(b'data[id] ? "Cancellation requested for the attempt."', page)
+            self.assertIn(b"docker_confirmed", page)
             self.assertNotIn(b"claim-secret", page)
             self.assertNotIn(b"daemon-secret", page)
             srv = Server(self, self.ws)
@@ -1631,7 +1631,9 @@ class RetrySettingsTests(unittest.TestCase):
         with mock.patch.object(dashboard, "spawn") as launch:
             status, body = self.srv.post(f"/api/requests/{outstanding['id']}/stop/{pending['id']}")
         self.assertEqual(status, 200, body)
-        self.assertEqual(json.loads(body), {pending["id"]: True})
+        self.assertEqual(
+            json.loads(body), {pending["id"]: {"stop_requested": True, "docker_confirmed": None, "status": "stopped"}}
+        )
         launch.assert_not_called()
         stored = {run["id"]: run for run in self.grouped.store.runs(outstanding["id"])}
         self.assertEqual(stored[pending["id"]]["status"], "stopped")
@@ -2318,23 +2320,21 @@ class StopEndpointTests(unittest.TestCase):
         rid = "run-" + "1" * 32
         self.entry(rid)
         manager = mock.Mock()
-        manager.store.list.return_value = [{"id": "req-123"}]
-        manager.store.runs.return_value = [{"id": rid, "status": "running"}]
-        manager.stop.return_value = {rid: True}
+        attempt = {"stop_requested": True, "docker_confirmed": False, "status": "running"}
+        manager.stop_run.return_value = attempt
         server = Server(self, self.ws, command_prefix=["python3"], docker_context="changed-context", grouped=manager)
         with mock.patch.object(dashboard.review, "stop_running") as legacy_stop:
             status, body = server.post(f"/api/stop/{rid}")
         self.assertEqual(status, 200)
-        self.assertIn(b"grouped attempt", body)
-        manager.stop.assert_called_once_with("req-123", rid)
+        self.assertEqual(json.loads(body), {"ok": True, "attempt": attempt})
+        manager.stop_run.assert_called_once_with(rid)
         legacy_stop.assert_not_called()
 
     def test_grouped_stop_falls_back_when_the_attempt_is_not_found(self) -> None:
         rid = "run-" + "2" * 32
         self.entry(rid)
         manager = mock.Mock()
-        manager.store.list.return_value = [{"id": "other-request"}]
-        manager.store.runs.return_value = [{"id": "run-" + "9" * 32, "status": "running"}]
+        manager.stop_run.return_value = None
         server = Server(self, self.ws, command_prefix=["python3"], docker_context="ctx", grouped=manager)
         with mock.patch.object(dashboard.review, "stop_running", return_value=True) as stop:
             status, _body = server.post(f"/api/stop/{rid}")
@@ -2345,14 +2345,13 @@ class StopEndpointTests(unittest.TestCase):
         rid = "run-" + "3" * 32
         self.entry(rid)
         manager = mock.Mock()
-        manager.store.list.return_value = [{"id": "req-123"}]
-        manager.store.runs.return_value = [{"id": rid, "status": "running"}]
-        manager.stop.return_value = {rid: False}
+        attempt = {"stop_requested": False, "docker_confirmed": None, "status": "complete"}
+        manager.stop_run.return_value = attempt
         server = Server(self, self.ws, command_prefix=["python3"], docker_context="ctx", grouped=manager)
         with mock.patch.object(dashboard.review, "stop_running") as legacy_stop:
             status, body = server.post(f"/api/stop/{rid}")
-        self.assertEqual(status, 409)
-        self.assertIn(b"no longer active", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "attempt": attempt})
         legacy_stop.assert_not_called()
 
     def test_stop_that_docker_does_not_confirm_is_a_retryable_conflict(self) -> None:
@@ -6744,6 +6743,48 @@ assert.equal(focusIdentity(summary), 'summary[data-profile-repos="alice-example"
         html = dashboard.render_html({}, served=False)
         self.assertIn('"Read-only snapshot"', html)
         self.assertIn('$("nav-new").hidden = $("new-request").hidden;', html)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_grouped_stop_results_report_intent_confirmation_and_current_status(self) -> None:
+        helpers = dashboard._TEMPLATE.split("function stopAttemptMessage", 1)[1].split(
+            "async function launchOutcome", 1
+        )[0]
+        stop = dashboard._TEMPLATE.split("async function stopReview(id, groupedRequest)", 1)[1].split(
+            "function stopAttemptMessage", 1
+        )[0]
+        script = (
+            r"""
+const assert = require("node:assert/strict");
+let liveStatus = "";
+const $ = () => ({set textContent(value) { liveStatus = value; }});
+let response;
+async function api() { return response; }
+async function refresh() {}
+"""
+            + "function stopAttemptMessage"
+            + helpers
+        )
+        script += "async function stopReview(id, groupedRequest)" + stop
+        script += r"""
+(async () => {
+  response = {"run-1": {stop_requested: true, docker_confirmed: false, status: "running"}};
+  await stopReview("run-1", "request-1");
+  assert.equal(liveStatus,
+    "Run run-1. Stop requested. Docker has not confirmed the stop. Current status is running.");
+  response = {ok: true, attempt: {stop_requested: false, docker_confirmed: null, status: "complete"}};
+  await stopReview("run-1");
+  assert.equal(liveStatus, "Run run-1. Current status is complete.");
+  assert.equal(stopResultsMessage({
+    "run-1": {stop_requested: true, docker_confirmed: true, status: "stopped"},
+    "run-2": {stop_requested: true, docker_confirmed: null, status: "stopped"},
+    "run-3": {stop_requested: false, docker_confirmed: null, status: "failure"},
+  }), "Run run-1. Stop requested. Docker confirmed the stop. Current status is stopped. " +
+    "Run run-2. Stop requested. The attempt stopped before Docker started. " +
+    "Run run-3. Current status is failure.");
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

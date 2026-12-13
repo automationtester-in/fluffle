@@ -979,7 +979,13 @@ def make_handler(
 
         def _stop(self, request_id: str) -> None:
             """Stop a review in progress. A running container is stopped; a queued one is interrupted."""
-            info = state.running_info(request_id) if REQUEST_ID_RE.match(request_id) else None
+            valid_id = REQUEST_ID_RE.fullmatch(request_id) is not None
+            if valid_id and grouped is not None:
+                attempt = grouped.stop_run(request_id)
+                if attempt is not None:
+                    self._json(200, {"ok": True, "attempt": attempt})
+                    return
+            info = state.running_info(request_id) if valid_id else None
             if info is None:
                 self._json(404, {"error": "that review is not in progress"})
                 return
@@ -987,14 +993,6 @@ def make_handler(
                 # The waiting runner checks for this marker and cleans up itself, on every platform.
                 self._json(200, {"ok": True, "cancel_requested": "queued review"})
                 return
-            if grouped is not None:
-                for request in grouped.store.list():
-                    if any(run["id"] == request_id for run in grouped.store.runs(request["id"])):
-                        if grouped.stop(request["id"], request_id).get(request_id):
-                            self._json(200, {"ok": True, "stopped": "grouped attempt"})
-                        else:
-                            self._json(409, {"error": "The grouped attempt is no longer active."})
-                        return
             # Not queued any more (it started between the read above and the stop): stop the container.
             if not review.stop_running(state, docker_context, request_id):
                 # Docker has not confirmed the stop (the container may not be registered yet). Do not
@@ -2985,8 +2983,9 @@ async function stopReview(id, groupedRequest) {
       ? "/api/requests/" + encodeURIComponent(groupedRequest) + "/stop/" + encodeURIComponent(id)
       : "/api/stop/" + encodeURIComponent(id);
     const data = await api(path);
-    if (groupedRequest) {
-      status(data[id] ? "Cancellation requested for the attempt." : "The attempt is no longer active.");
+    if (groupedRequest || data.attempt) {
+      const attempt = data.attempt || data[id];
+      status(attempt ? stopAttemptMessage(id, attempt) : "The attempt is no longer active.");
     } else if (data.cancel_requested) {
       status("Cancellation requested for the queued review.");
     } else {
@@ -2996,6 +2995,21 @@ async function stopReview(id, groupedRequest) {
     status("Could not stop: " + err.message);
   }
   await refresh({afterAction: true});
+}
+function stopAttemptMessage(id, attempt) {
+  const run = "Run " + id + ". ";
+  const current = "Current status is " + attempt.status + ".";
+  if (!attempt.stop_requested) return run + current;
+  if (attempt.docker_confirmed === true) return run + "Stop requested. Docker confirmed the stop. " + current;
+  if (attempt.docker_confirmed === false) {
+    return run + "Stop requested. Docker has not confirmed the stop. " + current;
+  }
+  return run + "Stop requested. The attempt stopped before Docker started.";
+}
+function stopResultsMessage(results) {
+  const entries = Object.entries(results || {});
+  if (!entries.length) return "No outstanding runs.";
+  return entries.map(([id, attempt]) => stopAttemptMessage(id, attempt)).join(" ");
 }
 async function launchOutcome(id) {
   try {
@@ -4026,9 +4040,7 @@ $("groups").addEventListener("click", async (event) => {
   try {
     const result = await api(path + (run ? "/" + encodeURIComponent(run) : ""), action === "add" ? {profile} : {});
     if (action === "stop") {
-      const confirmed = Object.values(result);
-      if (!confirmed.length) showStatus("No outstanding runs.");
-      else showStatus(confirmed.every(Boolean) ? "Stop requested." : "Some stops were not confirmed.");
+      showStatus(stopResultsMessage(result));
     } else {
       if (action === "add" && groupProfileSelection.get(group) === profile) groupProfileSelection.delete(group);
       showStatus("Saved attempt " + result.runs[0].id);
