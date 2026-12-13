@@ -6,9 +6,12 @@
 - Submit a frozen request to an enrolled rootless Docker worker over restricted OpenSSH. The worker
   keeps one attempt per run ID and the client can reconnect to stop, inspect or fetch it.
   Every job operation enforces the key's profile allowlist. The worker enforces the input limit,
-  and Fetch waits for confirmed Docker cleanup.
+  and Fetch waits for confirmed Docker cleanup. The worker records startup probe failures and
+  acknowledges Stop before creating a grouped attempt. Omit the run ID on `worker submit`
+  to allocate another attempt for the same saved request.
 - Preserve Git index timestamps during capture so same-timestamp local edits stay in the patch.
   Verify cached packs before reuse and bind newly captured packs to their saved requests.
+  Replay uses the saved Git attributes and ignores host attributes.
 - Profile names that match Fluffle's internal state folders are refused. The name `evidence` is
   reserved in every letter case so profile reports cannot collide with structured review evidence.
 - State directories and files are created with owner-only modes on first use, including the first

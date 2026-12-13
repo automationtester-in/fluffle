@@ -185,7 +185,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     p.add_argument("--record-github-account", action="store_true", help="save the active gh login with the request")
     for action in ("submit", "status", "stop", "fetch"):
         p = worker_sub.add_parser(action, help=f"{action} a remote review")
-        p.add_argument("run_id", metavar="RUN_ID")
+        p.add_argument("run_id", metavar="RUN_ID", nargs="?" if action == "submit" else None)
         p.add_argument("--host", required=True)
         p.add_argument("--user", required=True)
         p.add_argument("--port", type=int, default=22)
@@ -746,7 +746,11 @@ def cmd_worker_client(args: argparse.Namespace) -> int:
         args.worker_id,
     )
     if args.worker_action == "submit":
-        reply = worker_client.submit(state, endpoint, args.request_id, args.run_id, args.profile)
+        run_id = args.run_id
+        if run_id is None:
+            run_id = worker_client.run_id()
+            print(f"Remote review run ID: {run_id}", file=sys.stderr, flush=True)
+        reply = worker_client.submit(state, endpoint, args.request_id, run_id, args.profile)
     else:
         reply = worker_client.operation(state, endpoint, args.worker_action, args.run_id)
     print(json.dumps(reply, sort_keys=True))
@@ -822,7 +826,6 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
     }
     service = worker.WorkerService(state.root, args.worker_id, profiles)
     if args.worker_action == "_run":
-        docker.verify_worker_runtime(context, args.image)
         return service.run_job(args.run_id, config, state, context, _source_dir(), image=args.image)
     limit = worker._MAX_ENVELOPE
     raw = sys.stdin.buffer.readline(limit + 1)

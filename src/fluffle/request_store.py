@@ -532,7 +532,9 @@ class RequestStore:
         saved = self.records / request_id
         patch = b""
         environment = {key: value for key, value in git_checkout_environment().items() if not key.startswith("GIT_")}
-        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
+        environment.update(
+            GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1"
+        )
         frozen_git = functools.partial(_git, environment=environment)
         with tempfile.TemporaryDirectory(prefix="checkout-", dir=self.root) as temp:
             try:
@@ -545,8 +547,8 @@ class RequestStore:
                     Path(temp), "init", "-q", "--template=", f"--object-format={row['object_format']}", str(target)
                 )
                 frozen_git(target, "config", "core.hooksPath", str(Path(temp) / "disabled-hooks"))
-                # The restored bytes must match the saved patch exactly. Keep this repository's own settings
-                # over a user's core.autocrlf and core.eol, which Windows installs may set to CRLF.
+                # Ignore host attributes and line-ending defaults while honoring the saved .gitattributes.
+                frozen_git(target, "config", "core.attributesFile", os.devnull)
                 frozen_git(target, "config", "core.autocrlf", "false")
                 frozen_git(target, "config", "core.eol", "lf")
                 pack_path = saved / "objects.pack"

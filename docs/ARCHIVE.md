@@ -48,6 +48,6 @@ For an encrypted archive, use the encrypted file as the first argument and add
 `--identity-file`. Choose a new destination. Fluffle verifies and restores the
 saved Git input in isolation, then copies the recreated checkout. It does not
 run a review as part of restore. A new provider run can return different findings
-even when the saved Git input is identical. Git checkout rules such as line-ending
-attributes may affect the restored on-disk bytes. Local-edit capture refuses
+even when the saved Git input is identical. Replay honors the saved repository's
+`.gitattributes`, including line-ending rules, and ignores host Git attributes. Local-edit capture refuses
 indexes whose skip-worktree or assume-unchanged flags could hide edits.

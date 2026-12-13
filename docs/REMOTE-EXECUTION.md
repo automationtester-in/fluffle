@@ -37,7 +37,9 @@ so enroll only machines you trust with both.
 
 Use OpenSSH with a directly reachable address or OpenSSH reached over a private
 network such as Tailscale. Verify the server host key out of band and put it in a
-dedicated known-hosts file. Use the installed OpenSSH server for this integration
+dedicated known-hosts file. Use absolute paths without whitespace, quotes, percent
+signs or `${...}` expressions for the SSH key and known-hosts file.
+Use the installed OpenSSH server for this integration
 so its forced-command and forwarding restrictions apply. A host key change
 requires deliberate verification before updating the pin. Use a new worker ID
 for a replacement worker that has a different run store.
@@ -60,24 +62,25 @@ fluffle worker fetch RUN_ID "${endpoint[@]}"
 # To stop a running attempt: fluffle worker stop RUN_ID "${endpoint[@]}"
 ```
 
-Use the request ID and run ID printed by `prepare`. For a second profile on the
-same saved request, provide a distinct `run-` ID with 32 lowercase hexadecimal
-digits. A submission explicitly permits the reachable Git history and any local
+Use the request ID and run ID printed by `prepare`. To submit the same frozen request
+to another profile, omit the run ID. Fluffle prints the new run ID to standard error
+before connecting. A submission explicitly permits the reachable Git history and any local
 patch to reach the worker. Pick an enrolled machine accordingly. The client
 records the submission route and digest before transfer. If the connection drops,
 query its status and resend the same IDs and profile if the worker did not record
-it. A repeated submission keeps the original attempt. Use a fresh run ID to make
-an explicit retry once you know the previous outcome.
+it. A repeated submission keeps the original attempt. Once you know the previous
+outcome, omit the run ID again to start a new attempt.
 
 Fetched reports, logs, evidence and result metadata are published under
 `remote-runs/` in the client's private state. The worker validates frozen inputs
 and uses its own profile credentials and quota ledger. A worker crash can leave
 an outcome unknown. The client keeps that attempt available for reconciliation. A status check records a failure
-if the worker exited before dispatch. If a review may have started, keep checking status
+if the worker exited before dispatch. A failed Docker startup probe also records a failure.
+If a review may have started, keep checking status
 until the worker confirms the outcome and Docker cleanup. Fetch waits for that confirmation.
 The pilot caps one submission at 20 MiB of raw Git input and one fetch at 90 MiB
 of artifacts. Larger results stay available to the worker administrator. Remote
-reviews refuse symbolic links that could leave the checkout.
+reviews refuse symbolic links with absolute targets or targets containing a `..` component.
 
 ## Pilot acceptance
 

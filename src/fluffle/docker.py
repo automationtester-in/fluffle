@@ -248,6 +248,8 @@ def mount_args(source: Path, target: str, readonly: bool) -> list[str]:
 
 # The grace period for `docker stop` is 10 seconds; this leaves room on top of it.
 STOP_TIMEOUT_SECONDS = 30
+# Three runtime probes must fit within the SSH request deadline.
+_WORKER_PROBE_TIMEOUT_SECONDS = 30
 
 
 def _run_captured(args: list[str], timeout: float = 900) -> subprocess.CompletedProcess[str]:
@@ -367,16 +369,21 @@ def verify_worker_runtime(context: DockerContext, image: str) -> None:
     context_name = context.context if isinstance(context, DockerTarget) else context
     try:
         endpoint = _run_captured(
-            [*_base(context), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context_name]
+            [*_base(context), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", context_name],
+            timeout=_WORKER_PROBE_TIMEOUT_SECONDS,
         )
         if endpoint.returncode or not endpoint.stdout.strip().startswith("unix:///"):
             raise DockerError("The worker Docker context must use a local Unix socket.")
         security = _run_captured(
-            [*_base(context), "info", "--format", "{{range .SecurityOptions}}{{println .}}{{end}}"]
+            [*_base(context), "info", "--format", "{{range .SecurityOptions}}{{println .}}{{end}}"],
+            timeout=_WORKER_PROBE_TIMEOUT_SECONDS,
         )
         if security.returncode or "name=rootless" not in security.stdout.splitlines():
             raise DockerError("The worker Docker daemon must run in rootless mode.")
-        pinned = _run_captured([*_base(context), "image", "inspect", "--format", "{{.Id}}", image])
+        pinned = _run_captured(
+            [*_base(context), "image", "inspect", "--format", "{{.Id}}", image],
+            timeout=_WORKER_PROBE_TIMEOUT_SECONDS,
+        )
         if pinned.returncode or pinned.stdout.strip() != image:
             raise DockerError("The approved worker image ID is unavailable in the selected Docker context.")
     except subprocess.TimeoutExpired as exc:

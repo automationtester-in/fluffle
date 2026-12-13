@@ -1643,6 +1643,20 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             submit.assert_called_once()
             self.assertEqual(status.call_args.args[-2:], ("status", "run-example"))
 
+    def test_worker_submit_prints_generated_run_id_before_transport_failure(self) -> None:
+        attempt = "run-" + "a" * 32
+        argv = self.ws.argv(
+            "worker", "submit", *self.endpoint, "--request-id", "req-example", "--profile", "team-a", "--send-history"
+        )
+        with (
+            mock.patch.object(cli.worker_client, "run_id", return_value=attempt),
+            mock.patch.object(cli.worker_client, "submit", side_effect=ConfigError("Connection lost.")) as submit,
+        ):
+            code, output = run(argv)
+        self.assertEqual(code, 2)
+        self.assertIn(f"Remote review run ID: {attempt}", output.errtext)
+        self.assertEqual(submit.call_args.args[-3:], ("req-example", attempt, "team-a"))
+
     def test_server_launches_queued_runs_with_fixed_arguments(self) -> None:
         argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
         with (
@@ -1664,6 +1678,7 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
                 run(self.ws.argv("--docker-context", "rootless", "worker", "_run", *self.policy, "run-example"))[0], 0
             )
             service.return_value.run_job.assert_called_once()
+            verify.assert_called_once()
 
     def test_worker_login_uses_rootless_runner(self) -> None:
         argv = self.ws.argv("--docker-context", "rootless", "worker", "login", "team-a", "--image", self.image)

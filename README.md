@@ -144,6 +144,9 @@ CodeRabbit in agent mode; `--api-key` applies only to `fluffle review` and `batc
 individual attempt, pass its run ID after the request ID. After a Docker create
 timeout, Retry checks the original daemon before it starts a new attempt.
 
+For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
+ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.
+
 ## Authentication
 
 Each profile needs one of these. Neither stores credentials in the repository or in the run index.

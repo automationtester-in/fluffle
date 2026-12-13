@@ -129,6 +129,9 @@ class WorkerSSHTests(unittest.TestCase):
         cases = (
             SSHWorker("worker.example", "fluffle", 22, spaced, self.known_hosts, "worker-a"),
             SSHWorker("worker.example", "fluffle", 22, self.identity, percent, "worker-a"),
+            SSHWorker("worker.example", "fluffle", 22, self.identity, percent.with_name("team's-pins"), "worker-a"),
+            SSHWorker("worker.example", "fluffle", 22, self.identity, percent.with_name('team"pins'), "worker-a"),
+            SSHWorker("worker.example", "fluffle", 22, self.identity, percent.with_name("${USER}-pins"), "worker-a"),
             SSHWorker("worker.example", "fluffle", 22, str(self.identity), self.known_hosts, "worker-a"),
         )
         for worker in cases:

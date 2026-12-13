@@ -186,6 +186,7 @@ class CommandRunningTests(unittest.TestCase):
         with mock.patch.object(docker, "_run_captured", side_effect=[local, rootless, inspected]) as run:
             docker.verify_worker_runtime("worker", image)
             self.assertEqual(run.call_args.args[0][-1], image)
+            self.assertEqual([probe.kwargs["timeout"] for probe in run.call_args_list], [30, 30, 30])
         for responses in ([], [local], [local, rootless]):
             with (
                 mock.patch.object(

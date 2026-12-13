@@ -311,6 +311,20 @@ class RequestStoreTests(unittest.TestCase):
             with self.store.materialize(request["id"]) as restored:
                 self.assertEqual((restored / "tracked.txt").read_bytes(), b"changed\n")
 
+    def test_restore_ignores_host_attributes_and_keeps_saved_attributes(self) -> None:
+        (self.repo / ".gitattributes").write_bytes(b"saved.txt text eol=crlf\n")
+        (self.repo / "saved.txt").write_bytes(b"saved\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "saved attributes")
+        request = self.store.create(self.repo, "example/repo", base="HEAD", local=False)
+        config = self.root / "xdg"
+        (config / "git").mkdir(parents=True)
+        (config / "git" / "attributes").write_bytes(b"tracked.txt text eol=crlf\n")
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(config)}):
+            with self.store.materialize(request["id"]) as restored:
+                self.assertEqual((restored / "tracked.txt").read_bytes(), b"base\n")
+                self.assertEqual((restored / "saved.txt").read_bytes(), b"saved\r\n")
+
     def test_capture_is_discarded_if_head_moves_before_publish(self) -> None:
         original_run = subprocess.run
         moved = False

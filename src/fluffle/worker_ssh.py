@@ -62,9 +62,9 @@ def _validate(worker: SSHWorker, request: dict[str, Any], timeout: float) -> Non
         if (
             not isinstance(field, Path)
             or not field.is_absolute()
-            or any(char in str(field) for char in ("%", "\n", "\r", "\t", " "))
+            or any(token in str(field) for token in ("%", "${", "'", '"', "\n", "\r", "\t", " "))
         ):
-            raise ConfigError(f"Set the {label} path to an absolute path without spaces or OpenSSH token characters.")
+            raise ConfigError(f"Set the {label} path to an absolute path without whitespace, quotes, or SSH expansion.")
         try:
             valid = field.is_file() and field.stat().st_size > 0
         except OSError:

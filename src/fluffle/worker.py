@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fluffle import docker
 from fluffle.config import ConfigError, check_profile_name
 from fluffle.request_store import RequestStore, valid_branch, validate_request_id
 from fluffle.state import State, ensure_private_dir, file_lock, pid_alive, process_started, restrict, utc_iso
@@ -266,6 +267,8 @@ class WorkerService:
         from fluffle.grouped import GroupedReviews, terminal_cleanup_pending
 
         try:
+            if image is not None:
+                docker.verify_worker_runtime(context, image)
             store, selected = self._prepare_claimed(row, state)
         except Exception as exc:
             self._publish_result(run_id, "failure", str(exc))
@@ -409,6 +412,8 @@ class WorkerService:
         runs = store.runs(request_id) if (record / "request.json").is_file() else []
         attempt = next((item for item in runs if item.get("id") == run_id), None)
         if attempt is None:
+            if response["status"] == "failure":
+                return response
             return self._publish_result(run_id, "failure", "Worker exited before review dispatch.")
         settled = attempt
         if abandoned_run(attempt) or terminal_cleanup_pending(attempt):
@@ -448,7 +453,7 @@ class WorkerService:
             return result
         store = RequestStore(state)
         request_id = result["request_id"]
-        if (store.records / request_id / "request.json").is_file():
+        if any(item.get("id") == run_id for item in store.runs(request_id)):
             GroupedReviews(config, state, context, source_dir, image=image).stop(request_id, run_id)
         return result
 

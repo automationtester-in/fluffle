@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from fluffle import docker
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
 from fluffle.state import State, process_started
@@ -255,6 +256,27 @@ class WorkerServiceTests(unittest.TestCase):
         )
         request_dir = self.root / "data" / ".fluffle-requests" / "records" / "req-001"
         self.assertEqual((request_dir / "objects.pack").read_bytes(), self.pack)
+
+    def test_claimed_job_records_runtime_failure_and_status_keeps_its_reason(self) -> None:
+        self.service.handle(self.request())
+        state = State(self.root)
+        image = "sha256:" + "a" * 64
+        reason = "The approved worker image ID is unavailable."
+        with (
+            patch.object(docker, "verify_worker_runtime", side_effect=docker.DockerError(reason)) as verify,
+            patch("fluffle.grouped.GroupedReviews") as grouped,
+        ):
+            with self.assertRaisesRegex(docker.DockerError, reason):
+                self.service.run_job("run-001", SimpleNamespace(), state, "rootless", self.root, image=image)
+            self.assertEqual(
+                self.service.run_job("run-001", SimpleNamespace(), state, "rootless", self.root, image=image), 1
+            )
+        verify.assert_called_once_with("rootless", image)
+        grouped.assert_not_called()
+        with patch("fluffle.worker.pid_alive", return_value=False):
+            response = self.service.status_job("run-001", SimpleNamespace(), state, "rootless", self.root, image=image)
+        self.assertEqual(response["status"], "failure")
+        self.assertEqual(self.service._load_job("run-001")["reason"], reason)
 
     def test_run_job_does_not_repeat_after_an_execution_exception(self) -> None:
         self.service.handle(self.request())
@@ -550,9 +572,16 @@ class WorkerServiceTests(unittest.TestCase):
         job = json.loads(job_path.read_text(encoding="utf-8"))
         job["status"] = "running"
         job_path.write_text(json.dumps(job), encoding="utf-8")
+        state = State(self.root)
+        request_dir = RequestStore(state).records / "req-001"
+        request_dir.mkdir(parents=True)
+        (request_dir / "request.json").write_text(json.dumps(self.metadata), encoding="utf-8")
+        (request_dir / "runs.json").write_text('[{"id": "run-001"}]', encoding="utf-8")
         with patch("fluffle.grouped.GroupedReviews") as grouped:
-            self.service.stop_job("run-002", SimpleNamespace(), State(self.root), None, Path(self.temp.name))
+            result = self.service.stop_job("run-002", SimpleNamespace(), state, None, Path(self.temp.name))
         grouped.assert_not_called()
+        self.assertEqual(result["status"], "stopping")
+        self.assertTrue(state.cancel_marker("run-002").is_file())
 
     def test_status_job_reconciles_a_dead_attempt_without_restarting(self) -> None:
         self.service.handle(self.request())
