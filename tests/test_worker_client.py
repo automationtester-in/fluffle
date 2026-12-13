@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,11 @@ class WorkerClientTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        config = self.root / "gitconfig"
+        config.write_text("", encoding="utf-8")
+        config_override = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)})
+        config_override.start()
+        self.addCleanup(config_override.stop)
         self.repo = self.root / "checkout"
         self.repo.mkdir()
         git(self.repo, "init", "-q")
@@ -33,7 +39,7 @@ class WorkerClientTests(unittest.TestCase):
         git(self.repo, "commit", "-qm", "initial")
         self.state = State(self.root / "client")
         self.store = RequestStore(self.state)
-        self.saved = self.store.create(self.repo, "examples/checkout", base="HEAD")
+        self.saved = self.store.create(self.repo, "examples/checkout", base="HEAD", github_account="alice-example")
         self.run_id = worker_client.run_id()
         self.endpoint = SSHWorker("worker.example.com", "worker", 22, self.root / "key", self.root / "pins", "worker-a")
         worker_state = State(self.root / "worker")
@@ -84,12 +90,14 @@ class WorkerClientTests(unittest.TestCase):
         path = record / "request.json"
         metadata = json.loads(path.read_text())
         (record / "objects.pack").write_bytes(b"damaged")
-        with self.assertRaisesRegex(ConfigError, "failed checksum"):
-            self.submit()
-        metadata.pop("pack_sha256")
-        path.write_text(json.dumps(metadata))
-        with self.assertRaisesRegex(ConfigError, "predates verified capture"):
-            self.submit()
+        with patch.object(worker_client, "call_worker") as transport:
+            with self.assertRaisesRegex(ConfigError, "failed checksum"):
+                worker_client.submit(self.state, self.endpoint, self.saved["id"], self.run_id, "team-a")
+            metadata.pop("pack_sha256")
+            path.write_text(json.dumps(metadata))
+            with self.assertRaisesRegex(ConfigError, "predates verified capture"):
+                worker_client.submit(self.state, self.endpoint, self.saved["id"], self.run_id, "team-a")
+            transport.assert_not_called()
         with self.assertRaisesRegex(ConfigError, "too large"):
             worker_client._read_bytes(record / "objects.pack", 1)
 

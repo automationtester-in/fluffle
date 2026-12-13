@@ -19,7 +19,8 @@ provisioning and serving. Assign each reviewer account to one worker. Create a p
 temporary checkout directory on a filesystem separate from worker state and give it a size limit
 or quota. Pass that directory as `--checkout-root`. Expanded Git objects and checkouts can consume
 more space than the submission limit. A full checkout filesystem leaves job state writable.
-Existing installations that omit the option keep using the state filesystem for checkouts.
+Worker commands that serve reviews require `--checkout-root`. Update existing forced commands
+before upgrading the worker.
 Monitor free space on both filesystems along with the review queue.
 
 Use a dedicated OpenSSH client key. On the worker, install only its public key
@@ -70,10 +71,10 @@ before connecting. A submission explicitly permits the reachable Git history and
 patch to reach the worker. Pick an enrolled machine accordingly. The client
 records the submission route and digest before transfer. If the connection drops,
 query its status and resend the same IDs and profile if the worker did not record
-it. A repeated submission keeps the original attempt. If the server accepts the input but
-cannot launch the worker process, it reports `queued`. A status request tries to launch it again.
-Once you know the previous
-outcome, omit the run ID again to start a new attempt.
+it. A repeated submission returns the recorded attempt even during a Docker outage. If the
+server accepts the input but cannot launch the worker process, it reports `queued`. A status
+request tries to launch it again. Once you know the previous outcome, omit the run ID again
+to start a new attempt.
 
 Fetched reports, logs, evidence and result metadata are published under
 `remote-runs/` in the client's private state. The worker validates frozen inputs

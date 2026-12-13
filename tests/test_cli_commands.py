@@ -1557,7 +1557,17 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             str(self.ws.base / "known-hosts"),
         ]
         self.image = "sha256:" + "1" * 64
-        self.policy = ["--worker-id", "worker-example", "--image", self.image, "--allow-profile", "team-a"]
+        self.checkout_root = self.ws.base / "checkouts"
+        self.policy = [
+            "--worker-id",
+            "worker-example",
+            "--image",
+            self.image,
+            "--allow-profile",
+            "team-a",
+            "--checkout-root",
+            str(self.checkout_root),
+        ]
 
     def test_archive_export_and_verify(self) -> None:
         path = self.ws.base / "archive"
@@ -1668,7 +1678,7 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             for line in ('{"op":"submit","worker_id":"worker-example"}', "not json"):
                 with io.TextIOWrapper(io.BytesIO(line.encode())) as stream, mock.patch.object(cli.sys, "stdin", stream):
                     self.assertEqual(run(argv)[0], 0)
-            verify.assert_called_once()
+            verify.assert_not_called()
             spawn.assert_called_once()
             self.assertIn("_run", spawn.call_args.args[0])
             self.assertTrue(spawn.call_args.kwargs["start_new_session"])
@@ -1678,7 +1688,7 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
                 run(self.ws.argv("--docker-context", "rootless", "worker", "_run", *self.policy, "run-example"))[0], 0
             )
             service.return_value.run_job.assert_called_once()
-            verify.assert_called_once()
+            verify.assert_not_called()
 
     def test_worker_login_uses_rootless_runner(self) -> None:
         argv = self.ws.argv("--docker-context", "rootless", "worker", "login", "team-a", "--image", self.image)
@@ -1690,10 +1700,7 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
         self.assertIn("0:0", execute.call_args.args[0])
 
     def test_worker_launch_failure_keeps_the_job_queued(self) -> None:
-        checkout_root = self.ws.base / "checkouts"
-        argv = self.ws.argv(
-            "--docker-context", "rootless", "worker", "serve", *self.policy, "--checkout-root", str(checkout_root)
-        )
+        argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
         line = b'{"op":"submit","worker_id":"worker-example"}\n'
         with (
             mock.patch.object(docker, "verify_worker_runtime"),
@@ -1708,14 +1715,16 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
         self.assertEqual(json.loads(output.text)["status"], "queued")
         self.assertIn("Worker launch delayed", output.errtext)
         command = spawn.call_args.args[0]
-        self.assertEqual(command[command.index("--checkout-root") + 1], str(checkout_root))
+        self.assertEqual(command[command.index("--checkout-root") + 1], str(self.checkout_root))
 
     def test_server_validates_stop_and_calls_exact_attempt_cleanup(self) -> None:
         argv = self.ws.argv("--docker-context", "rootless", "worker", "serve", *self.policy)
         line = b'{"op":"stop","run_id":"run-example","worker_id":"worker-example"}\n'
         with (
             mock.patch.object(cli.worker, "WorkerService") as service,
-            mock.patch.object(docker, "verify_worker_runtime"),
+            mock.patch.object(
+                docker, "verify_worker_runtime", side_effect=docker.DockerError("Current context unavailable.")
+            ),
         ):
             service.return_value.handle.return_value = {"status": "stopping", "run_id": "run-example"}
             service.return_value.stop_job.return_value = {"status": "stopped"}

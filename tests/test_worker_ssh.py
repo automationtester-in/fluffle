@@ -161,7 +161,10 @@ class WorkerSSHTests(unittest.TestCase):
         popen.return_value = _FakeProcess(
             b'{"worker_id":"worker-a"}', stderr=b"remote diagnostic", input_error=BrokenPipeError()
         )
+        read = mock.Mock(wraps=popen.return_value.stderr.read)
+        popen.return_value.stderr.read = read
         self.assertEqual(call_worker(self.worker, self.request), {"worker_id": "worker-a"})
+        self.assertEqual(read.call_args_list, [mock.call(65536), mock.call(65536)])
 
     @mock.patch("fluffle.worker_ssh.subprocess.Popen")
     def test_translates_timeout_and_startup_failure(self, popen: mock.Mock) -> None:

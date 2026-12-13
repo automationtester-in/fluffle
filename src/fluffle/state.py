@@ -283,6 +283,12 @@ class State:
         ):
             ensure_private_dir(directory)
 
+    def review_account_path(self, profile: str, run_id: str) -> Path:
+        return self.review_dir(profile) / f".{run_id}.account"
+
+    def clear_review_account(self, profile: str, run_id: str) -> None:
+        _remove_quietly(self.review_account_path(profile, run_id))
+
     def ledger_stamps(self, profile: str) -> list[int]:
         try:
             text = (self.review_dir(profile) / ".ledger").read_text(encoding="utf-8")

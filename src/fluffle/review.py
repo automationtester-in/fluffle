@@ -683,7 +683,7 @@ def run_review(
             raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
     request_id = request_id or make_request_id()
-    sidecar_path = state.review_dir(sel.profile) / f".{request_id}.account"
+    sidecar_path = state.review_account_path(sel.profile, request_id)
     branch = current_branch(sel.repo)
     # The host alone decides when to wait. The container starts with WAIT_FOR_SLOT=0, so it never waits
     # itself: a slot taken after the host's check is refused there, and the loop below waits again.

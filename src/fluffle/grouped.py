@@ -204,6 +204,8 @@ def settle_abandoned(
             return store.update_run(request_id, run_id, reason=_CLEANUP_PENDING)
         if running:
             state.clear_running(run_id)
+        if profile := run.get("profile"):
+            state.clear_review_account(profile, run_id)
         if terminal_cleanup:
             settled = store.update_run(
                 request_id,
@@ -749,6 +751,10 @@ class GroupedReviews:
                     running.append((item["id"], latest))
         for target_id, latest in running:
             target = docker.target_from_run(latest) or latest.get("docker_context", self.context)
+            if self.image:
+                daemon_id = latest.get("docker_daemon_id")
+                if not daemon_id or docker.daemon_id(target) != daemon_id:
+                    continue
             docker.stop_container(target, f"fluffle-{target_id}")
         if run_id is None:
             result = {key: accepted for key, accepted in result.items() if accepted}

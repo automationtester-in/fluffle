@@ -68,6 +68,16 @@ def input_digest(profile: str, metadata: dict[str, Any], pack: bytes, patch: byt
     return hashlib.sha256(prefix.encode("utf-8") + b"\0" + pack + b"\0" + patch).hexdigest()
 
 
+def _sync_directory(path: Path) -> None:
+    if os.name == "nt":  # pragma: no cover - Windows cannot fsync a directory with os.open
+        return
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class WorkerService:
     """Handle a single request from the forced SSH command against durable private state."""
 
@@ -214,6 +224,7 @@ class WorkerService:
                     or row.get("request_id") != request_id
                 ):
                     raise ConfigError("Run ID was already admitted with different input.")
+                _sync_directory(self.jobs)
                 return self._public(row)
             input_dir = self.inputs / run_id
             if input_dir.exists():
@@ -225,7 +236,11 @@ class WorkerService:
                 self._write_bytes(staged / "objects.pack", pack)
                 if metadata["local"]:
                     self._write_bytes(staged / "changes.patch", patch)
+                _sync_directory(staged)
                 staged.rename(input_dir)
+            _sync_directory(self.inputs)
+            _sync_directory(self.root / "worker")
+            _sync_directory(self.root)
             row = {
                 "run_id": run_id,
                 "attempt_id": f"remote-{secrets.token_hex(16)}",
@@ -575,10 +590,17 @@ class WorkerService:
     def _write(self, path: Path, value: object) -> None:
         ensure_private_dir(path.parent)
         temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(json.dumps(value, sort_keys=True), encoding="utf-8")
-        restrict(temporary, 0o600)
+        with temporary.open("w", encoding="utf-8") as file:
+            restrict(temporary, 0o600)
+            file.write(json.dumps(value, sort_keys=True))
+            file.flush()
+            os.fsync(file.fileno())
         os.replace(temporary, path)
+        _sync_directory(path.parent)
 
     def _write_bytes(self, path: Path, value: bytes) -> None:
-        path.write_bytes(value)
-        restrict(path, 0o600)
+        with path.open("wb") as file:
+            restrict(path, 0o600)
+            file.write(value)
+            file.flush()
+            os.fsync(file.fileno())

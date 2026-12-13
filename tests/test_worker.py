@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fluffle import docker
+from fluffle import docker, worker
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
 from fluffle.state import State, process_started
@@ -67,6 +67,20 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(saved_pack.read_bytes(), self.pack)
         if os.name != "nt":
             self.assertEqual(saved_pack.stat().st_mode & 0o777, 0o600)
+
+    def test_submit_retries_if_the_frozen_input_cannot_be_synced(self) -> None:
+        sync = worker._sync_directory
+
+        def fail_sync(path: Path) -> None:
+            if path == self.service.inputs:
+                raise OSError("Could not sync saved input.")
+            sync(path)
+
+        with patch.object(worker, "_sync_directory", side_effect=fail_sync):
+            with self.assertRaisesRegex(OSError, "sync saved input"):
+                self.service.handle(self.request())
+        self.assertFalse((self.service.jobs / "run-001.json").exists())
+        self.assertEqual(self.service.handle(self.request())["status"], "queued")
 
     def test_submit_accepts_root_and_git_branch_punctuation(self) -> None:
         self.metadata.update(repository=".", branch="feature/api+docs", provider_origin="")
@@ -656,6 +670,7 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(result["status"], "stopping")
         self.assertTrue(result["stop_requested"])
         self.assertFalse(state.cancel_marker("run-002").exists())
+        self.assertFalse(state.cancel_marker(job["attempt_id"]).exists())
 
     def test_status_job_reconciles_a_dead_attempt_without_restarting(self) -> None:
         self.service.handle(self.request())
@@ -714,6 +729,7 @@ class WorkerServiceTests(unittest.TestCase):
         record.mkdir(parents=True)
         store._write(record / "request.json", self.metadata)
         store._write(record / "runs.json", [])
+        job_path.write_text(json.dumps(job), encoding="utf-8")
         no_attempt = self.service.status_job("run-001", SimpleNamespace(), state, None, Path(self.temp.name))
         self.assertEqual(no_attempt["status"], "failure")
 

@@ -204,7 +204,9 @@ Put global options before the command. Use fluffle completion --help to enable t
         p.add_argument("--worker-id", required=True)
         p.add_argument("--allow-profile", action="append", required=True)
         p.add_argument("--image", required=True, help="prebuilt runner image ID")
-        p.add_argument("--checkout-root", type=Path, help="private checkout directory on a separate filesystem")
+        p.add_argument(
+            "--checkout-root", type=Path, required=True, help="private checkout directory on a separate filesystem"
+        )
         if action == "_run":
             p.add_argument("run_id")
 
@@ -785,8 +787,7 @@ def _launch_worker(args: argparse.Namespace, config: Config, state: State, conte
     ]
     for profile in args.allow_profile:
         command.extend(("--allow-profile", profile))
-    if args.checkout_root is not None:
-        command.extend(("--checkout-root", str(args.checkout_root)))
+    command.extend(("--checkout-root", str(args.checkout_root)))
     command.append(run_id)
     log = ensure_private_dir(state.root / "worker") / "launcher.log"
     with log.open("ab") as output:
@@ -838,13 +839,10 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
         if len(raw) > limit:
             raise ConfigError("Worker request exceeds the maximum size.")
         request = json.loads(raw)
-        if isinstance(request, dict) and request.get("op") == "submit":
-            docker.verify_worker_runtime(context, args.image)
         response = service.handle(request)
         if request.get("op") == "status":
             response = service.status_job(response["run_id"], config, state, context, _source_dir(), image=args.image)
         elif request.get("op") == "stop" and response.get("status") == "stopping":
-            docker.verify_worker_runtime(context, args.image)
             response = service.stop_job(response["run_id"], config, state, context, _source_dir(), image=args.image)
         if request.get("op") in {"submit", "status"} and response.get("status") == "queued":
             try:

@@ -10,8 +10,8 @@
   acknowledges Stop before creating a grouped attempt. Omit the run ID on `worker submit`
   to allocate another attempt for the same saved request.
 - Bind remote Stop and Fetch to the worker's own attempt. Keep admitted jobs queued when
-  spawning fails, and remove redundant staging input after the attempt settles. Set
-  `worker serve --checkout-root` to isolate expanded checkouts from job state.
+  spawning fails, and remove redundant staging input after the attempt settles.
+  `worker serve` requires `--checkout-root` on a separate filesystem for expanded checkouts.
 - Preserve Git index timestamps during capture so same-timestamp local edits stay in the patch.
   Verify cached packs before reuse and bind newly captured packs to their saved requests.
   Replay uses the saved Git attributes and ignores host attributes.
