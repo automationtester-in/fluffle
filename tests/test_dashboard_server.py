@@ -93,12 +93,14 @@ class RequestChecksTests(unittest.TestCase):
         self.srv = Server(self, self.ws, command_prefix=["python3"])
 
     def test_post_from_a_foreign_host_is_refused(self) -> None:
-        status, _ = self.srv.post("/api/start", {"repo": "projects/app"}, host="evil.example:1")
+        status, body = self.srv.request("POST", "/api/start", headers={"Host": "evil.example:1", "X-Fluffle": "1"})
         self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)["error"], "forbidden")
 
     def test_post_without_the_header_is_refused(self) -> None:
-        status, _ = self.srv.request("POST", "/api/start", body=b"{}", headers={"Content-Type": "application/json"})
+        status, body = self.srv.request("POST", "/api/start")
         self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body)["error"], "missing action header")
 
     def test_bad_content_length_is_a_bad_request(self) -> None:
         status, _ = self.srv.request("POST", "/api/start", headers={"X-Fluffle": "1", "Content-Length": "abc"})

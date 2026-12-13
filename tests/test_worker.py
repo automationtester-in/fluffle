@@ -23,7 +23,7 @@ class WorkerServiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / "state"
+        self.root = Path(self.temp.name).resolve() / "state"
         credential_home = self.root / "secrets" / "alice-example" / "home"
         credential_home.mkdir(parents=True)
         self.pack = b"frozen git pack"
@@ -251,6 +251,19 @@ class WorkerServiceTests(unittest.TestCase):
             self.skipTest(f"Windows cannot create the test symlink: {exc}")
         with self.assertRaisesRegex(ConfigError, "symbolic links"):
             WorkerService(self.root, "worker-a", {"alice-example": WorkerProfile(1, home)})
+
+    def test_constructor_accepts_the_configured_state_root_alias(self) -> None:
+        alias = self.root.with_name("state-alias")
+        try:
+            alias.symlink_to(self.root, target_is_directory=True)
+        except OSError as exc:
+            if os.name != "nt":
+                raise
+            self.skipTest(f"Windows cannot create the test symlink: {exc}")
+        for root in (alias, self.root):
+            home = State(root).auth_home("alice-example")
+            service = WorkerService(alias, "worker-a", {"alice-example": WorkerProfile(1, home)})
+            self.assertEqual(service.root, self.root)
 
     def test_run_job_reconstructs_request_and_records_terminal_result(self) -> None:
         self.service.handle(self.request())

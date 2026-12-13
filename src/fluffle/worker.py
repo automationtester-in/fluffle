@@ -84,15 +84,18 @@ class WorkerService:
     def __init__(self, root: Path, worker_id: str, profiles: dict[str, WorkerProfile]) -> None:
         if not isinstance(worker_id, str) or not _ID.fullmatch(worker_id):
             raise ConfigError("Worker ID must contain only letters, digits, dots, underscores, or hyphens.")
-        self.root = Path(root).expanduser().resolve()
+        configured_root = Path(root).expanduser().absolute()
+        self.root = configured_root.resolve()
         if not profiles:
             raise ConfigError("Configure at least one worker profile before starting the worker service.")
         for name, profile in profiles.items():
             check_profile_name(name)
             if not isinstance(profile, WorkerProfile) or type(profile.limit) is not int or profile.limit < 1:
                 raise ConfigError(f"Worker profile '{name}' needs a positive hourly review target.")
-            credential_home = self.root / "secrets" / name / "home"
-            if Path(profile.credential_home).expanduser().absolute() != credential_home:
+            credential_path = Path("secrets") / name / "home"
+            credential_home = self.root / credential_path
+            configured_home = Path(profile.credential_home).expanduser().absolute()
+            if configured_home not in (configured_root / credential_path, credential_home):
                 raise ConfigError(
                     f"Worker credentials for profile '{name}' must use its private Fluffle credential home."
                 )
