@@ -2811,6 +2811,14 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertIn("'TEAM-A' differs from 'team-a' only by case", json.loads(body)["error"])
         self.assertNotIn("TEAM-A", self.ws.config().profiles)
 
+    def test_provider_setup_refuses_reserved_evidence_name_before_writing(self) -> None:
+        for name in ("evidence", "EVIDENCE"):
+            with self.subTest(name=name):
+                status, body = self.srv.post("/api/setup/profile", {"profile": name, "limit": 3})
+                self.assertEqual(status, 400)
+                self.assertIn("reserved for Fluffle state", json.loads(body)["error"])
+                self.assertNotIn(name, self.ws.config().profiles)
+
     def test_settings_path_replaced_by_directory_keeps_last_valid_config(self) -> None:
         self.ws.conf.unlink()
         self.ws.conf.mkdir()

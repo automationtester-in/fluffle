@@ -42,6 +42,8 @@ class ConfigErrorTests(unittest.TestCase):
             "profile bad!name 3\n": "invalid profile name",
             "profile dup 3\nprofile dup 4\n": "duplicate profile",
             "profile TeamA 3\nprofile teama 4\n": "profile 'teama' differs from 'TeamA' only by case",
+            "profile evidence 3\n": "profile name 'evidence' is reserved for Fluffle state",
+            "profile EVIDENCE 3\n": "profile name 'EVIDENCE' is reserved for Fluffle state",
             "profile p zero\n": "reviews-per-hour must be a positive integer",
             "profile p 0\n": "reviews-per-hour must be a positive integer",
             "profile p 3\nrepo projects/a\n": "expected 'repo",
@@ -62,6 +64,21 @@ class ConfigErrorTests(unittest.TestCase):
             conf = base / "profiles.conf"
             conf.write_text(f"root {base / 'code'}\nprofile Requests 5\n", encoding="utf-8")
             self.assertIn("Requests", parse_config(conf).profiles)
+
+    def test_reserved_name_is_refused_when_existing_state_contains_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            state_dir = base / "state"
+            evidence_dir = state_dir / "data" / "evidence"
+            evidence_dir.mkdir(parents=True)
+            record = evidence_dir / "run.json"
+            record.write_text('{"provider":"coderabbit"}', encoding="utf-8")
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\nstate {state_dir}\nprofile evidence 5\n", encoding="utf-8")
+            with self.assertRaisesRegex(ConfigError, "reserved for Fluffle state"):
+                parse_config(conf)
+            self.assertEqual(record.read_text(encoding="utf-8"), '{"provider":"coderabbit"}')
 
     def test_profile_record_with_a_leading_dash_is_refused_with_a_rename_message(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

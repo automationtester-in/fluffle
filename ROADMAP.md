@@ -60,7 +60,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   AC: tests create state through each first-write path under a permissive umask and assert
   the modes; an existing permissive snapshot is replaced with a private one.
   Docs: ARCHITECTURE (security model), SECURITY.
-- [ ] **2.3 Reserve internal state names.** A profile named `evidence` (or any other name
+- [x] **2.3 Reserve internal state names.** A profile named `evidence` (or any other name
   used under `data/`) must not share a directory with Fluffle's own records.
   AC: the reserved names are refused with a clear message, or evidence moves to a hidden
   namespace with migration of existing records; tests cover both a new and an existing state
@@ -221,6 +221,12 @@ In order.
     dashboard's first-run screen point to the same next step.
 14. **Non-GitHub remotes.** Document today's GitHub-only owner detection; then support
     GitLab and Bitbucket owner inference or a clear manual path.
+15. **Host load and stale-lock handling.** On macOS, CodeRabbit can die repeatedly after a
+    stale lock, and concurrent reviews can exceed the machine's available resources. Diagnose
+    the lock owner and admit reviews against configurable host resource thresholds. AC: when a
+    configured threshold is unmet, a review waits with a message naming the limiting resource;
+    it resumes when the threshold is met; an unrecognized lock is never removed automatically.
+    Tests cover wait, resume, and stale-lock diagnosis without invoking CodeRabbit or Docker.
 
 ## Milestone 0.2: a second provider
 
