@@ -124,7 +124,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     )
     p = request_sub.add_parser("start", help="freeze a repository and start reviews for profiles")
     p.add_argument("repo", metavar="REPO")
-    p.add_argument("--base", required=True, metavar="REF")
+    p.add_argument("--base", metavar="REF", help="base revision for committed changes (required unless --uncommitted)")
     p.add_argument("--profile", action="append", required=True, metavar="NAME")
     p.add_argument("--uncommitted", action="store_true", help="review only uncommitted tracked changes")
     p.add_argument("--include-untracked", action="store_true", help="include untracked files with --uncommitted")
@@ -650,6 +650,8 @@ def cmd_review(args: argparse.Namespace, config: Config, state: State, context: 
 
 
 def cmd_request(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.request_action == "start" and not args.uncommitted and args.base is None:
+        raise ConfigError("Pass --base REF for a committed review.")
     if args.request_action not in {"list", "show"}:
         # Record the daemon an attempt starts on; a later `docker context use` must not hide its container.
         context = docker.active_context(context)

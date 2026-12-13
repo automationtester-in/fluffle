@@ -1003,6 +1003,23 @@ class GroupedEndpointTests(unittest.TestCase):
             docker_create_started=None,
         )
 
+    def test_group_start_requires_base_only_for_committed_changes(self) -> None:
+        payload = {key: value for key, value in self.payload.items() if key != "base"}
+        status, result = self.srv.post("/api/requests", payload)
+        self.assertEqual(status, 400)
+        self.assertIn("Base revision is required", json.loads(result)["error"])
+        self.grouped.create.assert_not_called()
+        request = {"id": "req-1", "local": True, "base": "head-sha", "head": "head-sha"}
+        self.grouped.create.return_value = request, [{"id": "run-1", "status": "pending"}]
+        with mock.patch.object(dashboard, "spawn"):
+            for extra in ({}, {"base": "unavailable-ref"}):
+                with self.subTest(extra=extra):
+                    status, result = self.srv.post("/api/requests", {**payload, "local": True, **extra})
+                    self.assertEqual(status, 202)
+                    self.assertEqual(json.loads(result)["request"], request)
+                    self.assertIsNone(self.grouped.create.call_args.kwargs["base"])
+                    self.assertTrue(self.grouped.create.call_args.kwargs["local"])
+
     def test_group_start_rejects_a_relative_path_when_its_root_changed(self) -> None:
         changed_root = self.ws.base / "moved-code"
         changed_root.mkdir()
@@ -5773,6 +5790,56 @@ listeners.submit({preventDefault() {}}).then(async () => {
         self.assertIn('pattern="[A-Za-z0-9_][A-Za-z0-9_\\-]*"', html)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_local_request_page_disables_base_and_displays_saved_head(self) -> None:
+        scope = (
+            "function syncGroupScope()"
+            + dashboard._TEMPLATE.split("function syncGroupScope()", 1)[1].split(
+                '$("group-local").addEventListener', 1
+            )[0]
+        )
+        card = (
+            "function renderSavedRequest("
+            + dashboard._TEMPLATE.split("function renderSavedRequest(", 1)[1].split("function updateAttemptRow", 1)[0]
+        )
+        harness = r"""
+const assert = require("node:assert/strict");
+const GROUPED_ACTIONS = false;
+const elements = {"group-base": {value: "main"}, "group-local": {checked: true}, "group-untracked": {checked: true}};
+const $ = id => elements[id];
+function node(_tag, _class, textContent) {
+  return {textContent, dataset: {}, children: [], append(...children) {this.children.push(...children);},
+    setAttribute() {}};
+}
+const isOutstanding = () => false;
+"""
+        assertions = r"""
+syncGroupScope();
+assert.equal(elements["group-base"].disabled, true);
+assert.equal(elements["group-base"].required, false);
+assert.equal(elements["group-untracked"].disabled, false);
+elements["group-local"].checked = false;
+syncGroupScope();
+assert.equal(elements["group-base"].disabled, false);
+assert.equal(elements["group-base"].required, true);
+assert.equal(elements["group-base"].value, "main");
+assert.equal(elements["group-untracked"].checked, false);
+const record = {id: "req-test", repository: "example/repo", base: "old-base", head: "saved-head", runs: []};
+const revisions = request => renderSavedRequest(request).children[0].children[2].textContent;
+assert.equal(revisions({...record, local: true}), "Saved HEAD saved-head");
+assert.equal(revisions({...record, local: false}), "Saved base old-base · Saved HEAD saved-head");
+"""
+        result = subprocess.run(
+            ["node", "-"],
+            input=harness + scope + card + assertions,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
     def test_editing_a_request_draft_invalidates_an_in_flight_response(self) -> None:
         submit_code = dashboard._TEMPLATE.split("function invalidateGroupDraft(event)", 1)[1].split(
             '$("group-status").addEventListener', 1
@@ -5795,7 +5862,7 @@ const elements = {
     addEventListener: (name, handler) => { listeners["repo-" + name] = handler; },
   },
   "group-base": {value: "main"},
-  "group-local": {checked: false},
+  "group-local": {checked: true},
   "group-untracked": {checked: false},
   "group-wait": {checked: false},
 };
@@ -5817,6 +5884,7 @@ exactCheckoutDraft = {input: longCanonicalPath, canonicalPath: longCanonicalPath
 listeners.change();
 assert.equal(exactCheckoutDraft.input, longCanonicalPath, "reviewer changes preserve an exact checkout");
 const pending = listeners.submit({preventDefault() {}});
+assert.equal(JSON.parse(JSON.stringify(sentBody)).base, undefined, "local edits omit the base from the payload");
 assert.equal(sentBody.exact_repo, true, "the request retains the exact checkout selection");
 assert.equal(sentBody.repo, "./" + longRepository, "the request preserves literal-tilde checkout semantics");
 assert.equal(sentBody.expected_checkout, longCanonicalPath);

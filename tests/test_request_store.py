@@ -612,8 +612,16 @@ class RequestStoreTests(unittest.TestCase):
         (self.repo / "tracked.txt").write_text("later\n", encoding="utf-8", newline="\n")
         git(self.repo, "commit", "-qam", "later")
         head = git(self.repo, "rev-parse", "HEAD")
-        request = self.store.create(self.repo, "example/repo", base=base, local=True)
-        self.assertEqual(request["base"], base)
+        request = self.store.create(self.repo, "example/repo", base="missing-ref", local=True)
+        self.assertEqual(request["base"], head)
+        path = self.store.records / request["id"] / "request.json"
+        legacy = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(legacy["base"], head)
+        legacy["base"] = base
+        self.store._write(path, legacy)
+        self.assertEqual(self.store.read(request["id"])["base"], head)
+        self.assertEqual(self.store.list()[0]["base"], head)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["base"], base)
         with self.store.materialize(request["id"]) as restored:
             self.assertEqual(git(restored, "config", "coderabbit.baseBranch"), "fluffle-base")
             self.assertEqual(git(restored, "rev-parse", "origin/fluffle-base"), head)

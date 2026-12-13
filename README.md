@@ -119,16 +119,14 @@ fluffle request stop REQUEST_ID            # all active attempts
 fluffle request stop REQUEST_ID RUN_ID     # one attempt
 ```
 
-`--base` and at least one `--profile` are required. `request start` waits until every attempt
-finishes. All `request` commands print JSON.
+`request start` requires at least one `--profile` and waits until every attempt finishes.
+All `request` commands print JSON.
 
-Fluffle resolves the base and head when you start the request. By default it reviews
-committed changes. Use `--uncommitted` to review local changes against the saved
-HEAD and add `--include-untracked` to include files that Git does not ignore. In that mode
-`--base` is still required and must name a commit that exists, because Fluffle resolves and saves
-it, but the review compares against HEAD. Pass `--base HEAD` (roadmap 2.4). The checkout needs at
-least one commit. The saved input lives in
-private Fluffle state. Adding a reviewer or retrying
+Committed reviews require `--base REF`. Fluffle resolves the base and HEAD when you start the
+request. For local edits, use `fluffle request start . --uncommitted --profile team-a`.
+Fluffle records the saved HEAD as the base and ignores any supplied `--base`. Add
+`--include-untracked` to include files that Git does not ignore. The checkout needs at least
+one commit. The saved input lives in private Fluffle state. Adding a reviewer or retrying
 uses that input even after you switch branches. Each attempt has a run ID for
 `fluffle logs RUN_ID` and a separate result in the dashboard.
 

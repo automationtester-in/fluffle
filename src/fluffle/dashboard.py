@@ -665,12 +665,12 @@ def make_handler(
             if grouped is None or not command_prefix:
                 self._json(503, {"error": "grouped reviews are unavailable"})
                 return
-            repo, profiles, base = body.get("repo"), body.get("profiles"), body.get("base")
-            if not isinstance(repo, str) or not isinstance(base, str) or not repo.strip() or not base.strip():
-                self._json(400, {"error": "Repository and base revision are required."})
+            repo, profiles = body.get("repo"), body.get("profiles")
+            if not isinstance(repo, str) or not repo.strip():
+                self._json(400, {"error": "Repository is required."})
                 return
-            if "\0" in repo or "\0" in base:
-                self._json(400, {"error": "Repository and base revision cannot contain NUL characters."})
+            if "\0" in repo:
+                self._json(400, {"error": "Repository cannot contain NUL characters."})
                 return
             if not isinstance(profiles, list) or not profiles or not all(isinstance(name, str) for name in profiles):
                 self._json(400, {"error": "Choose one or more profiles."})
@@ -688,6 +688,17 @@ def make_handler(
             ):
                 self._json(400, {"error": "Scope and wait options must be true or false."})
                 return
+            local = body.get("local", False)
+            base = None
+            if not local:
+                base = body.get("base")
+                if not isinstance(base, str) or not base.strip():
+                    self._json(400, {"error": "Base revision is required for committed changes."})
+                    return
+                if "\0" in base:
+                    self._json(400, {"error": "Base revision cannot contain NUL characters."})
+                    return
+                base = base.strip()
             try:
                 current = self._refresh_config()
                 if expected_root is not None and not _matches_checkout(current.root, expected_root):
@@ -749,8 +760,8 @@ def make_handler(
                 request, runs = grouped.create(
                     repo,
                     profiles,
-                    base=base.strip(),
-                    local=body.get("local", False),
+                    base=base,
+                    local=local,
                     include_untracked=body.get("include_untracked", False),
                     config=current,
                     **({"expected_repository": expected_repository} if expected_repository is not None else {}),
@@ -2679,8 +2690,10 @@ function renderSavedRequest(request, forUpdate = false) {
   const title = node("h2", "", request.repository);
   title.id = "saved-request-title";
   title.tabIndex = -1;
+  const savedHead = "Saved HEAD " + request.head;
+  const revisions = request.local ? savedHead : "Saved base " + request.base + " · " + savedHead;
   heading.append(title, node("p", "muted small wrap", "Request ID " + request.id),
-    node("p", "request-input small", "Saved base " + request.base + " · Saved HEAD " + request.head));
+    node("p", "request-input small", revisions));
   if (request.local) heading.append(node("p", "small", "Local edits against saved HEAD"));
   if (request.patch_sha256) heading.append(node("p", "request-input small", "Patch SHA-256 " + request.patch_sha256));
   if (GROUPED_ACTIONS) {
@@ -3681,7 +3694,7 @@ function resetNewRequestDraft() {
   $("group-form").reset();
   groupReviewerDraft.clear();
   for (const input of $("group-profiles").querySelectorAll("input")) input.checked = false;
-  $("group-untracked").disabled = true;
+  syncGroupScope();
   $("group-status").textContent = "";
   updateReviewerSelection();
 }
@@ -3857,10 +3870,14 @@ $("runs").addEventListener("click", (e) => {
 $("group-search").addEventListener("input", () => renderGroups());
 $("group-profiles").addEventListener("change", rememberReviewerSelection);
 $("group-wait").addEventListener("change", updateReviewerSelection);
-$("group-local").addEventListener("change", (event) => {
-  $("group-untracked").disabled = !event.target.checked;
-  if (!event.target.checked) $("group-untracked").checked = false;
-});
+function syncGroupScope() {
+  const local = $("group-local").checked;
+  $("group-base").disabled = local;
+  $("group-base").required = !local;
+  $("group-untracked").disabled = !local;
+  if (!local) $("group-untracked").checked = false;
+}
+$("group-local").addEventListener("change", syncGroupScope);
 let groupSubmitting = false;
 let groupDraftId = 0;
 let groupDraftRoot = DATA.setup?.root || "";
@@ -3892,14 +3909,15 @@ $("group-form").addEventListener("submit", async (event) => {
   message.textContent = "Saving request…";
   try {
     const exact = exactCheckoutDraft?.input === $("group-repo").value;
+    const local = $("group-local").checked;
     const data = await api("/api/requests", {
       repo: exact
         ? (exactCheckoutDraft.expectedRepository.startsWith("~")
           ? "./" + exactCheckoutDraft.expectedRepository : exactCheckoutDraft.expectedRepository)
         : $("group-repo").value,
-      base: $("group-base").value.trim(),
+      base: local ? undefined : $("group-base").value.trim(),
       profiles,
-      local: $("group-local").checked,
+      local,
       include_untracked: $("group-untracked").checked,
       wait: $("group-wait").checked,
       expected_root: groupDraftRoot || undefined,

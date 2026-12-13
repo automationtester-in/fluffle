@@ -156,7 +156,10 @@ def _index_stamp(repo: Path) -> tuple[int, int, int]:
 
 
 def _public(row: dict) -> dict:
-    return {key: row[key] for key in _PUBLIC_KEYS}
+    public = {key: row[key] for key in _PUBLIC_KEYS}
+    if row["local"]:
+        public["base"] = row["head"]
+    return public
 
 
 def _pack_digest(path: Path, object_format: str) -> str:
@@ -276,7 +279,7 @@ class RequestStore:
         repo: Path,
         repository: str,
         *,
-        base: str,
+        base: str | None = None,
         local: bool = False,
         include_untracked: bool = False,
         profiles: tuple[str, ...] | list[str] = (),
@@ -292,12 +295,17 @@ class RequestStore:
             raise ConfigError("Git replacement refs cannot be saved in a review request. Remove them and retry.")
         initial_index = _index_stamp(repo) if local else None
         head = _resolve_commit(repo, "HEAD")
-        if not isinstance(base, str) or not base.strip():
-            raise ConfigError("Choose a non-empty base commit or branch for the review request.")
-        if "\0" in base:
-            raise ConfigError("The base commit or branch cannot contain a NUL character.")
-        resolved_base = _resolve_commit(repo, base)
-        _reject_uncapturable_content(repo, (head, resolved_base), local=local, include_untracked=include_untracked)
+        if local:
+            resolved_base = head
+            revisions = (head,)
+        else:
+            if not isinstance(base, str) or not base.strip():
+                raise ConfigError("Choose a non-empty base commit or branch for the review request.")
+            if "\0" in base:
+                raise ConfigError("The base commit or branch cannot contain a NUL character.")
+            resolved_base = _resolve_commit(repo, base)
+            revisions = (head, resolved_base)
+        _reject_uncapturable_content(repo, revisions, local=local, include_untracked=include_untracked)
         branch = _git(repo, "symbolic-ref", "--quiet", "--short", "HEAD", check=False).strip()
         captured_branch = branch
         if branch and not valid_branch(repo, branch):
@@ -355,7 +363,7 @@ class RequestStore:
             current_index = _index_stamp(repo) if local else None
             if current_head != head or current_branch != captured_branch or current_index != initial_index:
                 raise ConfigError("The checkout moved while saving the request. Start the request again.")
-            _reject_uncapturable_content(repo, (head, resolved_base), local=local, include_untracked=include_untracked)
+            _reject_uncapturable_content(repo, revisions, local=local, include_untracked=include_untracked)
             if local and self._capture_patch(repo, head, include_untracked) != patch:
                 raise ConfigError("Local changes moved while saving the request. Start the request again.")
             if _shallow_boundary(repo) != shallow:

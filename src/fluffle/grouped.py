@@ -272,7 +272,7 @@ class GroupedReviews:
         repo: str,
         profiles: list[str],
         *,
-        base: str,
+        base: str | None = None,
         local: bool = False,
         include_untracked: bool = False,
         config: Config | None = None,

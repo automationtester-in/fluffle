@@ -18,8 +18,10 @@ from unittest import mock
 
 from fluffle import cli, dashboard, docker, onboard, review
 from fluffle.config import ConfigError
+from fluffle.request_store import RequestStore
 from fluffle.state import State, utc_iso
 from tests.support import Workspace
+from tests.test_request_store import git
 
 NO_DOCKER = {
     "build_image": mock.patch.object(docker, "build_image", return_value=None),
@@ -153,6 +155,35 @@ class RequestCommandTests(unittest.TestCase):
             factory.return_value.store.runs.return_value = []
             self.assertEqual(run(ws.argv("request", "list"))[0], 0)
             self.assertEqual(run(ws.argv("request", "show", "req-saved"))[0], 0)
+
+    def test_request_start_uses_saved_head_for_local_edits(self) -> None:
+        ws = Workspace(self)
+        repo = ws.root / "projects/app"
+        git(repo, "init", "--template=")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        git(repo, "config", "core.hooksPath", str(ws.base / "disabled-hooks"))
+        tracked = repo / "tracked.txt"
+        tracked.write_bytes(b"before\n")
+        git(repo, "add", "tracked.txt")
+        git(repo, "commit", "-qm", "base")
+        tracked.write_bytes(b"after\n")
+        head = git(repo, "rev-parse", "HEAD")
+        argv = ws.argv("request", "start", ".", "--profile", "team-a")
+        with (
+            mock.patch.object(cli.Path, "cwd", return_value=repo),
+            mock.patch.object(cli.grouped.GroupedReviews, "execute", return_value=0) as execute,
+        ):
+            rc, output = run(argv)
+            self.assertEqual(rc, 2)
+            self.assertIn("Pass --base REF", output.errtext)
+            execute.assert_not_called()
+            rc, output = run([*argv, "--uncommitted"])
+        self.assertEqual(rc, 0, output.errtext)
+        request = json.loads(output.text)["request"]
+        self.assertEqual((request["base"], request["head"]), (head, head))
+        self.assertEqual(RequestStore(ws.state)._read(request["id"])["base"], head)
+        execute.assert_called_once()
 
     def test_request_actions_use_shared_coordinator(self) -> None:
         ws = Workspace(self)

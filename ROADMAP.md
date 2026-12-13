@@ -70,9 +70,8 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   local edits and verify saved packs before using them.
   AC: a same-timestamp edit survives offline restore, a corrupt cache is rebuilt, and a pack
   that fails its recorded checksum cannot be restored.
-- [ ] **2.4 Local-edits requests do not need `--base`.** `request start --uncommitted`
-  reviews against saved HEAD, so a base is unused. Today it is required, resolved, packed,
-  and shown as "Saved base".
+- [x] **2.4 Local-edits requests do not need `--base`.** `request start --uncommitted`
+  reviews against saved HEAD.
   AC: `fluffle request start . --uncommitted --profile a` succeeds and records base = head;
   the dashboard form hides or disables the base field for local edits; `--base` stays
   required for committed scope; existing records display the effective base; tests cover
