@@ -109,11 +109,14 @@ local target. Retry becomes available after any required container cleanup
 and while the reviewer has no active attempt. **Previous attempt** jumps to
 the original run. **Set up a review of the latest checkout** opens a fresh form
 for that repository. Choose the scope and reviewers before starting it.
-**Stop run** applies to the selected attempt. "Stop requested" means Fluffle recorded the
-stop; Docker may not have confirmed it yet. **Stop outstanding runs** targets
-the request's active and queued attempts. If the launch process exits before
-claiming an attempt, Fluffle marks it as failed. If a worker dies during a
-review, Retry becomes available after Docker confirms the old container is
+**Stop run** applies to the selected attempt. The response separates whether Fluffle
+recorded the stop request, whether Docker confirmed the stop, and the attempt's saved
+status. A queued attempt is marked stopped without contacting Docker. For a running
+attempt, Fluffle records intent before contacting the Docker daemon saved for that
+attempt. The worker records the final outcome.
+**Stop outstanding runs** targets the request's active and queued attempts. If
+the launch process exits before claiming an attempt, Fluffle marks it as failed.
+If a worker dies during a review, Retry becomes available after Docker confirms the old container is
 gone. A read-only HTML snapshot lists saved attempts and links to the original
 report files alongside it in the state directory.
 
@@ -127,6 +130,9 @@ These are verified by tests; the live run is roadmap step 4.3.
   resolve their original reports.
 - Two CodeRabbit profiles can share one request. A quota refusal, stop, or
   failure on one profile leaves the other run and its report available.
+- Stop responses distinguish accepted intent, Docker confirmation, and saved
+  attempt status. Stop intent is persisted even if the Docker context cannot be
+  read; grouped stops use the attempt's saved Docker target.
 - Adding a reviewer after a branch moves uses the saved input. Retrying
   creates a new run ID under that same request.
 - The live view supports keyboard navigation, visible focus, announced status

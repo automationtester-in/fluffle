@@ -652,7 +652,7 @@ def cmd_review(args: argparse.Namespace, config: Config, state: State, context: 
 def cmd_request(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     if args.request_action == "start" and not args.uncommitted and args.base is None:
         raise ConfigError("Pass --base REF for a committed review.")
-    if args.request_action not in {"list", "show"}:
+    if args.request_action not in {"list", "show", "stop"}:
         # Record the daemon an attempt starts on; a later `docker context use` must not hide its container.
         context = docker.active_context(context)
         if context is None and not os.environ.get("DOCKER_HOST"):
@@ -1133,9 +1133,23 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
 
 def cmd_stop(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     request_id = args.request_id
-    info = state.running_info(request_id) if REQUEST_ID_RE.match(request_id) else None
+    valid_id = REQUEST_ID_RE.fullmatch(request_id) is not None
+    if valid_id:
+        outcome = grouped.GroupedReviews(config, state, context, _source_dir()).stop_run(request_id)
+        if outcome is not None:
+            if not outcome["stop_requested"]:
+                console.print(Text(f"Attempt status: {outcome['status']}"))
+                return EXIT_OK
+            if outcome["status"] == "stopped":
+                console.print("Stop requested. The attempt is stopped.")
+            elif outcome["docker_confirmed"]:
+                console.print("Stop requested. Docker confirmed the stop. Check the attempt for its final status.")
+            else:
+                console.print("Stop requested. Docker has not confirmed the stop.")
+            return EXIT_OK
+    info = state.running_info(request_id) if valid_id else None
     if info is None:
-        console.print(f"[yellow]No review with id {request_id} is in progress.[/] See: fluffle status or fluffle dash")
+        console.print(Text(f"No review with id {request_id} is in progress. See fluffle runs.", style="yellow"))
         return EXIT_FAIL
     if info.get("status") == "waiting" and state.stop_queued(request_id):
         # The waiting runner checks for this marker and cleans up itself, on every platform.

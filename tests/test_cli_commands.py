@@ -211,7 +211,8 @@ class RequestCommandTests(unittest.TestCase):
                 with self.subTest(args=args):
                     rc, _ = run(ws.argv("request", *args))
                     self.assertEqual(rc, 0)
-            self.assertEqual(factory.call_args.args[2], "active-ctx")
+            self.assertEqual(factory.call_args_list[0].args[2], "active-ctx")
+            self.assertIsNone(factory.call_args.args[2])
             manager.create.assert_called_once_with(
                 str((ws.root / "projects/app").resolve()), ["team-a"], base="HEAD", local=False, include_untracked=False
             )
@@ -1176,6 +1177,61 @@ class ReviewLifecycleTests(unittest.TestCase):
         rc, cap = run(self.ws.argv("stop", "20261201T120000Z-1-1"))
         self.assertEqual(rc, 1)
         self.assertIn("is in progress", cap.text)
+        self.assertIn("fluffle runs", cap.text)
+
+    def test_grouped_stop_uses_saved_target_when_current_context_is_unreadable(self) -> None:
+        repo = self.ws.root / "projects/app"
+        git(repo, "init", "--template=")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        git(repo, "config", "core.hooksPath", str(self.ws.base / "disabled-hooks"))
+        git(repo, "commit", "--allow-empty", "-qm", "base")
+        store = RequestStore(self.ws.state)
+        request, (running, pending) = store.create_with_runs(
+            repo, "projects/app", base="HEAD", profiles=["team-a", "team-b"]
+        )
+        active_id = running["id"]
+        target = docker.DockerTarget(self.ws.base / "saved-docker", "original")
+        store.update_run(
+            request["id"],
+            active_id,
+            status="running",
+            docker_context=target.context,
+            docker_config_dir=str(target.config_dir),
+            docker_daemon_id="recorded",
+        )
+        args = self.ws.argv("--docker-context", "changed")
+        with (
+            mock.patch.object(docker, "active_context", side_effect=docker.DockerError("context unreadable")) as active,
+            mock.patch.object(
+                docker, "daemon_id", side_effect=[OSError("unreadable"), "recorded", "recorded"]
+            ) as daemon,
+            mock.patch.object(docker, "stop_container", side_effect=[False, True]) as stop,
+        ):
+            rc, cap = run([*args, "request", "stop", request["id"], active_id])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                json.loads(cap.text),
+                {active_id: {"stop_requested": True, "docker_confirmed": False, "status": "running"}},
+            )
+            stop.assert_not_called()
+            self.assertTrue(self.ws.state.cancel_requested(active_id))
+            rc, cap = run([*args, "stop", active_id])
+            self.assertEqual(rc, 0)
+            self.assertIn("Docker has not confirmed", cap.text)
+            rc, cap = run([*args, "stop", active_id])
+            self.assertEqual(rc, 0)
+            self.assertIn("Docker confirmed the stop", cap.text)
+            rc, cap = run([*args, "stop", pending["id"]])
+            self.assertEqual(rc, 0)
+            self.assertIn("attempt is stopped", cap.text)
+            rc, cap = run([*args, "stop", pending["id"]])
+            self.assertEqual(rc, 0)
+            self.assertIn("Attempt status: stopped", cap.text)
+        active.assert_not_called()
+        self.assertEqual(daemon.call_args_list, [mock.call(target)] * 3)
+        self.assertEqual(stop.call_args_list, [mock.call(target, f"fluffle-{active_id}")] * 2)
+        self.assertEqual(store.runs(request["id"])[0]["status"], "running")
 
     def test_stop_running_container(self) -> None:
         rid = "20261201T120000Z-2-2"

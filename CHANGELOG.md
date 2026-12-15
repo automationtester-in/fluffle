@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Report grouped stop intent, Docker confirmation, and saved attempt status separately
+  in the CLI, API, and dashboard. Stop intent is recorded even when Docker context
+  inspection fails. Grouped attempts use their saved Docker target. `fluffle stop`
+  recognizes grouped run IDs and directs unknown IDs to `fluffle runs`.
 - Start a saved local-edit request with `--uncommitted` and no `--base`. The dashboard
   disables the base field for local edits and shows the saved HEAD for existing requests.
 - Save checksummed private review archives, encrypt them with age, and recreate saved Git input offline.

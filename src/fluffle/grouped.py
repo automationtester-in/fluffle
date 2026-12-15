@@ -9,6 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TypedDict
 
 from fluffle import docker, onboard
 from fluffle.config import Config, ConfigError, resolve_path
@@ -36,6 +37,12 @@ _RESULT_STATUSES = {
 }
 _WORKER_EXITED = "Review worker exited. Retry the attempt."
 _CLEANUP_PENDING = "Docker could not confirm container cleanup. Fluffle will check again before allowing Retry."
+
+
+class StopResult(TypedDict):
+    stop_requested: bool
+    docker_confirmed: bool | None
+    status: str
 
 
 def attempt_owner(run: dict) -> int | None:
@@ -719,7 +726,14 @@ class GroupedReviews:
                     for item in eligible:
                         self._cancellations.pop(item["id"], None)
 
-    def stop(self, request_id: str, run_id: str | None = None) -> dict[str, bool]:
+    def stop_run(self, run_id: str) -> StopResult | None:
+        """Stop a grouped attempt by run ID, or return None for a standalone review."""
+        for request in self.store.list():
+            if any(run["id"] == run_id for run in self.store.runs(request["id"])):
+                return self.stop(request["id"], run_id)[run_id]
+        return None
+
+    def stop(self, request_id: str, run_id: str | None = None) -> dict[str, StopResult]:
         self.store.read(request_id)
         runs = self.store.runs(request_id)
         targets = [
@@ -730,15 +744,21 @@ class GroupedReviews:
         ]
         if run_id is not None and not targets:
             raise ConfigError(f"Run '{run_id}' was not found in request '{request_id}'.")
-        result: dict[str, bool] = {item["id"]: False for item in targets}
+        result: dict[str, StopResult] = {}
         running: list[tuple[str, dict]] = []
         with self.state.transition():
             latest_runs = {entry["id"]: entry for entry in self.store.runs(request_id)}
             for item in targets:
                 latest = latest_runs.get(item["id"], item)
-                if latest["status"] not in {"pending", "running"}:
+                outcome: StopResult = {
+                    "stop_requested": latest["status"] in {"pending", "running"},
+                    "docker_confirmed": None,
+                    "status": latest["status"],
+                }
+                if run_id is not None or outcome["stop_requested"]:
+                    result[item["id"]] = outcome
+                if not outcome["stop_requested"]:
                     continue
-                result[item["id"]] = True
                 self.state.request_cancel(item["id"])
                 with self._execution_lock:
                     cancel = self._cancellations.get(item["id"])
@@ -747,15 +767,22 @@ class GroupedReviews:
                 if latest["status"] == "pending":
                     self.store.update_run(request_id, item["id"], status="stopped", reason="stopped by user")
                     self.state.cancel_marker(item["id"]).unlink(missing_ok=True)
+                    outcome["status"] = "stopped"
                 else:
                     running.append((item["id"], latest))
         for target_id, latest in running:
-            target = docker.target_from_run(latest) or latest.get("docker_context", self.context)
-            if self.image:
-                daemon_id = latest.get("docker_daemon_id")
-                if not daemon_id or docker.daemon_id(target) != daemon_id:
-                    continue
-            docker.stop_container(target, f"fluffle-{target_id}")
-        if run_id is None:
-            result = {key: accepted for key, accepted in result.items() if accepted}
+            result[target_id]["docker_confirmed"] = self._confirm_stop(target_id, latest)
         return result
+
+    def _confirm_stop(self, run_id: str, run: dict) -> bool:
+        target = docker.target_from_run(run) or run.get("docker_context", self.context)
+        daemon_id = run.get("docker_daemon_id")
+        try:
+            if daemon_id:
+                if docker.daemon_id(target) != daemon_id:
+                    return False
+            elif self.image:
+                return False
+            return docker.stop_container(target, f"fluffle-{run_id}")
+        except (docker.DockerError, TimeoutError, OSError):
+            return False
