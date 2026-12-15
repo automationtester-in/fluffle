@@ -85,10 +85,9 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   AC: tests for an unreadable context, a Docker stop that returns false, and a stop after a
   context switch.
   Docs: DASHBOARD, README (stop).
-- [ ] **2.6 One exit-code contract.** Define the exit codes for `review`, `batch`, and
-  `request` and make the code match. Today `review` never returns 75 but returns 76 and 77,
-  while `request` maps every refusal, including a plan limit, to 75 and returns the highest
-  code across attempts.
+- [x] **2.6 One exit-code contract.** Use the same exit codes for `review`, `batch`, and
+  `request`. Code 75 is a runner slot refusal that `--wait` retries before returning a
+  final exit code. Code 76 is a provider plan refusal.
   AC: a table-driven test asserts each command's code for success, review failure, local
   target refusal (`--wait`), provider plan limit, HEAD moved, not signed in, bad input, and
   interrupted; the README and ARCHITECTURE tables are generated from or checked against the

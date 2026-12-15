@@ -953,7 +953,7 @@ def cmd_batch(args: argparse.Namespace, config: Config, state: State, context: s
         console.print(Text.assemble((f"  exit {rc:<3} ", style), f"{profiles[job]:<20} {job.repo}"))
     if cancellation.is_set():
         return EXIT_INTERRUPTED
-    return max((rc for _, rc in results if rc != EXIT_OK), default=EXIT_OK)
+    return review.aggregate_exit_codes(rc for _, rc in results)
 
 
 def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | None, context: str | None) -> int:

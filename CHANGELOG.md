@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Use the same review exit codes in `review`, `batch`, and grouped requests. Grouped requests
+  return 76 for CodeRabbit plan limits and keep other runner failure codes. An interrupted
+  attempt takes precedence when `batch` or `request` reports a combined result.
 - Report grouped stop intent, Docker confirmation, and saved attempt status separately
   in the CLI, API, and dashboard. Stop intent is recorded even when Docker context
   inspection fails. Grouped attempts use their saved Docker target. `fluffle stop`

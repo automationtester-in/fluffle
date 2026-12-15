@@ -235,19 +235,22 @@ CodeRabbit resolves the branch from `HEAD`, so a repository with no commits may 
 
 ### Exit codes
 
-Current behavior. Roadmap item 2.6 will make these one contract across commands.
+`review`, batch jobs, and grouped request attempts use the same terminal codes. Batch and
+request execution return 130 if any attempt was interrupted. Otherwise they return the highest
+failure code or 0 if all attempts succeeded. Request control commands have their own results. Run history
+and runner evidence keep the underlying result for each attempt.
 
-| Code | `fluffle review` and `batch` jobs | `fluffle request` |
-|---|---|---|
-| 0 | Success (or a dry run) | Every attempt succeeded |
-| 1 | Review or infrastructure failure (Docker, build, daemon). Recorded in the run index | Highest code across attempts |
-| 2 | Usage or configuration error, or a CodeRabbit usage error. Nothing started for usage errors | Same |
-| 64 | Bad input to the runner | — |
-| 75 | Not returned; with `--wait` the host waits again | Any refusal, including a CodeRabbit plan limit |
-| 76 | CodeRabbit refused under its plan limit; the local slot is refunded | Reported as 75 |
-| 77 | HEAD moved after Fluffle pinned it | — |
-| 78 | The profile is not signed in | Same |
-| 130 | Interrupted. Recorded in the run index | Same; one stopped attempt makes the request return 130 |
+| Code | Meaning |
+|---|---|
+| 0 | Completed, skipped, or dry run where supported. |
+| 1 | Review execution failure, including Docker, image build, or daemon failure. |
+| 2 | Usage or settings error. |
+| 64 | Runner input is invalid. |
+| 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
+| 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
+| 77 | HEAD moved after Fluffle pinned it. |
+| 78 | The profile is not signed in. |
+| 130 | Interrupted. |
 
 ### Environment variables
 
@@ -382,7 +385,7 @@ for building and verifying distributions before publishing.
 - **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`.
 - **`bind source path does not exist`:** the state directory or repository is not under a path the Docker engine shares. Move them under a shared folder, or change the Colima mount.
 - **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current `--api-key`.
-- **CodeRabbit plan limit (exit 76, or 75 from `request`):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait, or use another profile with `--profile`.
+- **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait, or use another profile with `--profile`.
 - **Local hourly target reached:** Fluffle warns and submits anyway. Add `--wait` to wait for a slot instead.
 - **HEAD moved (exit 77):** the checkout changed after the review started. Run it again.
 - **`has no profile mapping`:** add one `repo <path> <profile>` line to `profiles.conf`.
