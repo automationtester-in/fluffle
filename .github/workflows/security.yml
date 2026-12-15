@@ -109,10 +109,10 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v7
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@v4
         with:
           languages: python, actions
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
         with:
           # Private verification can run analysis without a code scanning entitlement.
           upload: ${{ (!github.event.repository.private || vars.FLUFFLE_CODEQL_UPLOAD == 'true') && 'always' || 'never' }}
