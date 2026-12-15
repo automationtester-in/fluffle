@@ -448,7 +448,7 @@ class GroupedTests(unittest.TestCase):
                 request, runs = self.create()
                 self.workspace.state.record_provider_limit("team-a", reset_at, 3)
                 with patch("fluffle.grouped.run_review", return_value=EXIT_RATE_LIMITED):
-                    self.assertEqual(self.coordinator.execute(request["id"], runs), EXIT_QUOTA)
+                    self.assertEqual(self.coordinator.execute(request["id"], runs), EXIT_RATE_LIMITED)
                 row = self.coordinator.store.runs(request["id"])[0]
                 self.assertEqual(row["status"], "refused")
                 self.assertTrue(row["reason"].startswith("CodeRabbit's own review limit is reached"))

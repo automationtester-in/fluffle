@@ -20,6 +20,7 @@ from fluffle.review import (
     EXIT_QUOTA,
     EXIT_RATE_LIMITED,
     Selection,
+    aggregate_exit_codes,
     run_review,
     stop_running,
 )
@@ -369,14 +370,15 @@ class GroupedReviews:
         results: dict[str, int] = {}
         claim = secrets.token_hex(16)
 
-        def record_locked(item: dict, status: str, reason: str, *, cleanup_confirmed: bool = False) -> int:
+        def record_locked(
+            item: dict, status: str, reason: str, *, cleanup_confirmed: bool = False, exit_code: int | None = None
+        ) -> int:
             # A worker may have persisted its terminal result just before a setup or
             # interrupt exception reaches the coordinator. Never replace that result.
             current = next((row for row in self.store.runs(request_id) if row["id"] == item["id"]), item)
-            if current["status"] not in {"pending", "running"}:
-                status, reason = current["status"], current.get("reason") or ""
-            elif current.get("execution_claim") not in {None, claim}:
-                status, reason = current["status"], current.get("reason") or ""
+            if current["status"] not in {"pending", "running"} or current.get("execution_claim") not in {None, claim}:
+                status = current["status"]
+                exit_code = results.get(item["id"])
             else:
                 self.store.update_run(
                     request_id,
@@ -388,20 +390,26 @@ class GroupedReviews:
                 )
                 self.state.cancel_marker(item["id"]).unlink(missing_ok=True)
             code = (
-                EXIT_INTERRUPTED
-                if status == "stopped"
-                else EXIT_QUOTA
-                if status == "refused"
-                else EXIT_OK
-                if status in {"complete", "skipped"}
-                else 1
+                exit_code
+                if exit_code is not None
+                else (
+                    EXIT_INTERRUPTED
+                    if status == "stopped"
+                    else EXIT_QUOTA
+                    if status == "refused"
+                    else EXIT_OK
+                    if status in {"complete", "skipped"}
+                    else 1
+                )
             )
             results[item["id"]] = code
             return code
 
-        def record(item: dict, status: str, reason: str, *, cleanup_confirmed: bool = False) -> int:
+        def record(
+            item: dict, status: str, reason: str, *, cleanup_confirmed: bool = False, exit_code: int | None = None
+        ) -> int:
             with self.state.transition():
-                return record_locked(item, status, reason, cleanup_confirmed=cleanup_confirmed)
+                return record_locked(item, status, reason, cleanup_confirmed=cleanup_confirmed, exit_code=exit_code)
 
         def run_one(item: dict, repo_path: Path, base_commit: str) -> int:
             run_id = item["id"]
@@ -556,7 +564,7 @@ class GroupedReviews:
                 reason = "CodeRabbit's own review limit is reached"
                 if isinstance(reset_at, (int, float)):
                     reason += f"; it resets at {utc_iso(reset_at)}"
-                result = record(item, "refused", reason, cleanup_confirmed=True)
+                result = record(item, "refused", reason, cleanup_confirmed=True, exit_code=EXIT_RATE_LIMITED)
                 docker.release_target(target)
                 return result
             history = next((row for row in reversed(self.state.read_runs()) if row.get("request_id") == run_id), None)
@@ -580,6 +588,7 @@ class GroupedReviews:
                     "failure",
                     evidence_reason or f"review exited with status {rc}",
                     cleanup_confirmed=True,
+                    exit_code=rc or 1,
                 )
             docker.release_target(target)
             return outcome
@@ -642,14 +651,14 @@ class GroupedReviews:
                             )
                             claimed.append({**item, **updated})
                 if not claimed:
-                    return max(results.values(), default=EXIT_OK)
+                    return aggregate_exit_codes(results.values())
                 with self.store.materialize(request_id) as repo_path:
                     if self.image:
                         try:
                             _check_worker_symlinks(repo_path)
                         except ConfigError as exc:
                             settle_undispatched("failure", str(exc), cleanup_confirmed=True)
-                            return max(results.values(), default=1)
+                            return aggregate_exit_codes(results.values(), default=1)
                     with ThreadPoolExecutor(max_workers=max(1, len({item["profile"] for item in claimed}))) as pool:
                         futures = {}
                         try:
@@ -706,11 +715,11 @@ class GroupedReviews:
                 settle_undispatched("failure", str(exc))
                 if results:
                     print(f"grouped review setup or cleanup failed: {exc}", file=sys.stderr)
-                return max(results.values(), default=1)
+                return aggregate_exit_codes(results.values(), default=1)
             except KeyboardInterrupt:
                 settle_undispatched("stopped", "interrupted by user")
-                return max(results.values(), default=EXIT_INTERRUPTED)
-            return max(results.values())
+                return aggregate_exit_codes(results.values(), default=EXIT_INTERRUPTED)
+            return aggregate_exit_codes(results.values())
         finally:
             try:
                 rows = {row["id"]: row for row in self.store.runs(request_id)}

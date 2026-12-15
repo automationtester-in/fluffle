@@ -142,6 +142,25 @@ automatically (roadmap 0.1 item 2).
   including `fluffle request start` and `fluffle dash`. The `dashboard.html` snapshot is written
   atomically and replaced with a private file if an older permissive copy exists.
 
+## Exit codes
+
+`review`, batch jobs, and grouped request attempts use the same terminal codes. Batch and
+request execution return 130 if any attempt was interrupted. Otherwise they return the highest
+failure code or 0 if all attempts succeeded. Request control commands have their own results. Run history
+and runner evidence keep the underlying result for each attempt.
+
+| Code | Meaning |
+|---|---|
+| 0 | Completed, skipped, or dry run where supported. |
+| 1 | Review execution failure, including Docker, image build, or daemon failure. |
+| 2 | Usage or settings error. |
+| 64 | Runner input is invalid. |
+| 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
+| 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
+| 77 | HEAD moved after Fluffle pinned it. |
+| 78 | The profile is not signed in. |
+| 130 | Interrupted. |
+
 ## Multi-review requests
 
 A request owns a frozen input. Fluffle resolves the base and head and saves

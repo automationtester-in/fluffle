@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -28,6 +28,16 @@ EXIT_RATE_LIMITED = 76  # CodeRabbit's own plan limit refused the review; no Flu
 
 _WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 DEFAULT_MAX_FILES = 150  # CodeRabbit rejects larger reviews
+
+
+def aggregate_exit_codes(codes: Iterable[int], *, default: int = EXIT_OK) -> int:
+    """Return interruption first, then the highest failure code for this invocation."""
+    outcomes = tuple(codes)
+    if not outcomes:
+        return default
+    if EXIT_INTERRUPTED in outcomes:
+        return EXIT_INTERRUPTED
+    return max((code for code in outcomes if code != EXIT_OK), default=EXIT_OK)
 
 
 @dataclass(frozen=True)

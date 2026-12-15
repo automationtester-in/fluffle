@@ -112,22 +112,24 @@ page on `127.0.0.1` (port 8765 by default).
 
 Details: [dashboard guide](DASHBOARD.md).
 
-## Exit codes (current behavior)
+## Exit codes
 
-| Code | `fluffle review` | `fluffle request` |
-| --- | --- | --- |
-| 0 | Success or dry run | Every attempt succeeded |
-| 1 | Review or infrastructure failure | Highest code across attempts |
-| 2 | Usage or settings error; nothing started | Same |
-| 64 | Bad runner input | — |
-| 75 | Only from the runner when `--wait` is set and the slot was taken; the host waits again | Any refusal, including a provider plan limit |
-| 76 | CodeRabbit plan limit (slot refunded) | Mapped to 75 |
-| 77 | HEAD moved after it was pinned | — |
-| 78 | Profile not signed in | Same |
-| 130 | Interrupted | Same; one stopped attempt makes the request return 130 |
+`review`, batch jobs, and grouped request attempts use the same terminal codes. Batch and
+request execution return 130 if any attempt was interrupted. Otherwise they return the highest
+failure code or 0 if all attempts succeeded. Request control commands have their own results. Run history
+and runner evidence keep the underlying result for each attempt.
 
-The roadmap item [2.6](../ROADMAP.md#2-release-blocking-fixes) will replace this with one
-contract.
+| Code | Meaning |
+|---|---|
+| 0 | Completed, skipped, or dry run where supported. |
+| 1 | Review execution failure, including Docker, image build, or daemon failure. |
+| 2 | Usage or settings error. |
+| 64 | Runner input is invalid. |
+| 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
+| 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
+| 77 | HEAD moved after Fluffle pinned it. |
+| 78 | The profile is not signed in. |
+| 130 | Interrupted. |
 
 ## Known issues
 
