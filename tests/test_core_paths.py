@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import subprocess
 import tempfile
@@ -1013,7 +1014,9 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(evidence["cli_version"], "0.9.7")
         self.assertEqual(evidence["head_commit"], head)
         self.assertEqual(evidence["requested_base_commit"], base)
-        self.assertEqual(evidence["requested_scope"], {"base_commit": base, "type": "committed"})
+        self.assertEqual(evidence["requested_scope"], {"base_commit": base, "type": "committed", "agent": True})
+        self.assertEqual(evidence["replay_args"], ["--base-commit", base, "-t", "committed", "--agent"])
+        self.assertNotIn("synthetic", json.dumps(evidence["replay_args"]))
         self.assertEqual(evidence["mode"], "agent")
         self.assertEqual(evidence["review_type"], "committed")
         self.assertEqual(evidence["reported_base_branch"], "main")
@@ -1057,6 +1060,16 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(scope, {"base": "main", "dir": ".", "uncommitted": True, "include_untracked": True})
         self.assertEqual(resolved, base)
         self.assertIn("origin/main^{commit}", git.call_args.args)
+        self.assertEqual(
+            review.safe_replay_args(["--base", "main", "--dir", "src", "--agent", "--api-key", "private", "--wait"]),
+            ["--base", "main", "--dir", "src", "--agent"],
+        )
+        self.assertEqual(review.safe_replay_args(["--base=", "--dir", "--agent"]), ["--agent"])
+        self.assertEqual(review.safe_replay_args(["--dir", "--base"]), [])
+        self.assertEqual(review.safe_replay_args(["--dir", "\0"]), [])
+        self.assertEqual(review.safe_replay_args(["--base=main"]), ["--base", "main"])
+        self.assertEqual(review.safe_replay_args(["--dir", "-src"]), ["--dir=-src"])
+        self.assertEqual(review.safe_replay_args(["-t", "-committed"]), ["--type=-committed"])
         with mock.patch.object(review, "_git", return_value=base) as git:
             self.assertEqual(review._review_scope(repo, ["--base", "main"])[1], base)
             git.assert_called_once()

@@ -404,7 +404,7 @@ def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
         value = _flag_value(args, flag)
         if value is not None:
             requested["type" if flag == "-t" else flag[2:].replace("-", "_")] = value
-    for flag in ("--uncommitted", "--committed", "--include-untracked"):
+    for flag in ("--uncommitted", "--committed", "--include-untracked", "--agent"):
         if flag in args:
             requested[flag[2:].replace("-", "_")] = True
     selected_repo, problem = _review_directory(repo, args)
@@ -419,6 +419,41 @@ def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
             repo, "rev-parse", "--verify", "--quiet", f"origin/{branch}^{{commit}}"
         )
     return requested, None
+
+
+def safe_replay_args(args: list[str]) -> list[str]:
+    """Keep only scope options that the dashboard may replay from run history."""
+    valued = {"--base", "--base-commit", "--dir", "--type", "-t"}
+    flags = {"--uncommitted", "--committed", "--include-untracked", "--agent"}
+    replay: list[str] = []
+    index = 0
+    while index < len(args):
+        option = args[index]
+        if option in flags:
+            replay.append(option)
+        elif (
+            option in valued
+            and index + 1 < len(args)
+            and args[index + 1]
+            and args[index + 1] not in flags
+            and args[index + 1] not in valued
+            and "\0" not in args[index + 1]
+        ):
+            value = args[index + 1]
+            if value.startswith("-"):
+                replay.append(f"--type={value}" if option == "-t" else f"{option}={value}")
+            else:
+                replay.extend((option, value))
+            index += 1
+        elif any(option.startswith(f"{flag}=") for flag in valued):
+            flag, value = option.split("=", 1)
+            if value and "\0" not in value:
+                if value.startswith("-"):
+                    replay.append(f"--type={value}" if flag == "-t" else option)
+                else:
+                    replay.extend((flag, value))
+        index += 1
+    return replay
 
 
 def _provider_evidence(context: dict, completion: dict) -> dict:
@@ -883,6 +918,7 @@ def run_review(
         "fluffle_version": __version__,
         "mode": "agent" if agent else "text",
         "requested_scope": requested_scope,
+        "replay_args": safe_replay_args(original_review_args),
         "duration_seconds": duration,
         **metadata,
         **_provider_evidence(context, completion),

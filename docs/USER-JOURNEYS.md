@@ -87,9 +87,10 @@ attempt reviews the saved change, not the current checkout.
 
 ### 10. Review the latest checkout again
 
-Select **Run again on current checkout** on a history row. It runs a whole-repository review
-on the same profile; the original scope options are not reused yet
-([roadmap 2.7](../ROADMAP.md#2-release-blocking-fixes)).
+Select **Run again with same scope** on a history row. It checks the current checkout, then
+reuses the recorded scope options and profile. The dashboard stores only supported scope flags,
+never credentials or arbitrary CodeRabbit arguments. Older history entries without scope metadata
+run with CodeRabbit's default options.
 
 ### 11. Many reviews at once
 

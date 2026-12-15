@@ -1791,6 +1791,26 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
         self.assertEqual(json.loads(body)["repo"], "projects/app ")
         self.assertEqual(spawn.call_args.args[0][-1], str(checkout.resolve()))
 
+    def test_start_forwards_only_supported_review_scope(self) -> None:
+        self.ws.add_repo("projects/app")
+        srv = Server(self, self.ws, command_prefix=["fluffle"])
+        scope = ["--base", "main", "--dir=-src", "--agent"]
+        with mock.patch.object(dashboard, "spawn", return_value="launch-id") as spawn:
+            status, body = srv.post("/api/start", {"repo": "projects/app", "profile": "team-a", "review_args": scope})
+        self.assertEqual(status, 200, body)
+        argv = spawn.call_args.args[0]
+        self.assertEqual(argv[-4:], scope)
+        self.assertIn(str((self.ws.root / "projects/app").resolve()), argv)
+
+    def test_start_rejects_credentials_in_replay_scope(self) -> None:
+        self.ws.add_repo("projects/app")
+        srv = Server(self, self.ws, command_prefix=["fluffle"])
+        status, body = srv.post(
+            "/api/start", {"repo": "projects/app", "profile": "team-a", "review_args": ["--api-key", "private"]}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("unsupported", json.loads(body)["error"])
+
     @unittest.skipIf(os.name == "nt", "Windows directory names cannot end with spaces")
     def test_start_uses_trimmed_checkout_only_when_exact_path_is_missing(self) -> None:
         checkout = self.ws.root / "projects/app"
@@ -4153,7 +4173,7 @@ globalThis.fetch = async (url) => {
   confirmAnswer = true;
   await rerunReview("projects/app", "team-a");
   assert.deepEqual(started, [["projects/app", "team-a",
-    {input: "projects/app", canonicalPath: "/root-b/projects/app"}, true]],
+    {input: "projects/app", canonicalPath: "/root-b/projects/app"}, true, []]],
     "accepting starts only the confirmed checkout");
   completed = true;
 })().catch((error) => { console.error(error); process.exitCode = 1; });
@@ -5576,7 +5596,7 @@ function refresh() {}
         harness = r"""
 const assert = require("node:assert/strict");
 let started;
-const runAgain = {dataset: {repo: "projects/app", profile: "team-a"}};
+const runAgain = {dataset: {repo: "projects/app", profile: "team-a", scope: '["--base","X","--dir","Y","--agent"]'}};
 const event = {target: {closest(selector) { return selector === "button[data-repo]" ? runAgain : null; }}};
 const runs = {addEventListener(_name, handler) { this.handler = handler; }};
 const $ = () => runs;
@@ -5586,7 +5606,36 @@ function openReport() {}
         result = subprocess.run(
             ["node", "-"],
             input=harness + '$("runs").addEventListener("click", (e) => {' + code + '\n$("runs").handler(event);\n'
-            'assert.deepEqual(started, ["projects/app", "team-a"]);\n',
+            'assert.deepEqual(started, ["projects/app", "team-a", ["--base", "X", "--dir", "Y", "--agent"]]);\n',
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_history_action_label_and_scope_metadata(self) -> None:
+        action = dashboard._TEMPLATE.split("function actionCell(r) {", 1)[1].split("function renderRuns", 1)[0]
+        result = subprocess.run(
+            ["node", "-"],
+            input=r"""
+const assert = require("node:assert/strict");
+function node(_tag, _className, text = "") {
+  return {textContent: text, dataset: {}, children: [], append(child) { this.children.push(child); }};
+}
+const SERVED = true;
+const r = {repository: "projects/app", profile: "team-a",
+  evidence: {replay_args: ["--base", "X", "--dir", "Y", "--agent"]}};
+"""
+            + "function actionCell(r) {"
+            + action
+            + r"""
+const cell = actionCell(r);
+const button = cell.children[0];
+assert.equal(button.textContent, "Run again with same scope");
+assert.equal(button.dataset.scope, JSON.stringify(r.evidence.replay_args));
+""",
             text=True,
             capture_output=True,
             timeout=10,

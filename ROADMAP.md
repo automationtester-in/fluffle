@@ -93,9 +93,9 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   interrupted; the README and ARCHITECTURE tables are generated from or checked against the
   same table.
   Docs: README (exit codes, troubleshooting), ARCHITECTURE.
-- [ ] **2.7 Run again keeps the original scope.** The dashboard's **Run again on current
-  checkout** and standalone **Start** send only repository and profile, so a scoped review
-  (`--base`, `--dir`, `--agent`) becomes a whole-repository review.
+- [x] **2.7 Run again keeps the original scope.** The dashboard saves supported scope options
+  with standalone run evidence and replays them from **Run again with same scope** on the current
+  checkout and the original profile. Scope replay excludes credentials and arbitrary arguments.
   AC: a rerun replays the recorded scope arguments (never an API key); a test reruns a
   `--base X --dir Y --agent` review and asserts the same arguments; the button text says
   what it does.
