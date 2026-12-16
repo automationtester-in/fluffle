@@ -2286,13 +2286,16 @@ function actionCell(r) {
   const cell = node("td", "nowrap");
   cell.dataset.label = "Action";
   if (!SERVED) { cell.append(node("span", "muted small", "")); return cell; }
-  const b = node("button", "", "Run again with same scope");
+  const hasSavedScope = Array.isArray(r.evidence?.replay_args);
+  const b = node("button", "", hasSavedScope ? "Run again with same scope" : "Run again with default scope");
   b.type = "button";
+  b.id = "rerun-" + r.request_id;
   b.dataset.repo = r.repository.startsWith("~") ? "./" + r.repository : r.repository;
   // Keep the profile this review used, so a repository that is unmapped (or mapped elsewhere now)
   // reruns on the same profile the person reviewed with.
   b.dataset.profile = r.profile || "";
-  b.dataset.scope = JSON.stringify(r.evidence?.replay_args || []);
+  b.dataset.scope = JSON.stringify(hasSavedScope ? r.evidence.replay_args : []);
+  b.dataset.hasSavedScope = String(hasSavedScope);
   cell.append(b);
   return cell;
 }
@@ -3864,7 +3867,7 @@ $("f-result").addEventListener("change", (e) => { filters.result = e.target.valu
 $("f-q").addEventListener("input", (e) => { filters.q = e.target.value; renderRuns(); });
 // A history entry stores only the repository key, not the checkout it ran against. Resolve the key under the
 // current root, show that checkout, and start only the checkout the person confirmed.
-async function rerunReview(repo, profile, reviewArgs = []) {
+async function rerunReview(repo, profile, reviewArgs = [], hasSavedScope = true) {
   act("Checking " + repo + "...");
   let check;
   try {
@@ -3880,7 +3883,8 @@ async function rerunReview(repo, profile, reviewArgs = []) {
     act("Repository root changed. Check the checkout again before starting.");
     return;
   }
-  if (!window.confirm("Run " + repo + " again on this checkout: " + check.canonical_path + "?")) {
+  const scopeDescription = hasSavedScope ? "the saved review scope" : "default scope (no saved scope was recorded)";
+  if (!window.confirm("Run " + repo + " again using " + scopeDescription + " on this checkout: " + check.canonical_path + "?")) {
     act("Not started.");
     return;
   }
@@ -3891,7 +3895,7 @@ $("runs").addEventListener("click", (e) => {
   if (again) {
     let scope = [];
     try { scope = JSON.parse(again.dataset.scope || "[]"); } catch (_) { scope = []; }
-    rerunReview(again.dataset.repo, again.dataset.profile || undefined, scope);
+    rerunReview(again.dataset.repo, again.dataset.profile || undefined, scope, again.dataset.hasSavedScope === "true");
     return;
   }
   const b = e.target.closest("button[data-id]");

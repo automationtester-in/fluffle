@@ -78,8 +78,8 @@ and elapsed time. Live refresh keeps Evidence open and preserves focus on its
 summary while the row stays visible. **Run again with same scope** uses the same repository
 and profile, and reuses supported saved scope options such as `--base`, `--dir`, and `--agent`.
 It reads the checkout at launch time. Older history entries without scope metadata use
-CodeRabbit's default options. The dashboard stores only supported scope flags, never credentials
-or arbitrary CodeRabbit arguments.
+CodeRabbit's default options; their button and confirmation say that default scope will be used.
+The dashboard stores only supported scope flags, never credentials or arbitrary CodeRabbit arguments.
 
 ## Review requests
 
