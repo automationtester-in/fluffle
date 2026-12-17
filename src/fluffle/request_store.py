@@ -528,7 +528,7 @@ class RequestStore:
             row = json.loads((self.records / request_id / "request.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             raise ConfigError(f"unknown request: {request_id}") from None
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, ValueError) as exc:
             raise ConfigError(f"saved request '{request_id}' is unreadable: {exc}") from None
         if not isinstance(row, dict):
             raise ConfigError(f"saved request '{request_id}' must be a JSON object")

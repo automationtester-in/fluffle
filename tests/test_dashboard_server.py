@@ -383,6 +383,24 @@ function updateMappingControls() {}
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"requests": []})
 
+    def test_request_warning_stays_outside_the_saved_request_hidden_overview(self) -> None:
+        html = dashboard._TEMPLATE
+        warning = html.index('<p class="small" id="request-warning"')
+        overview = html.index('<div class="overview" id="overview">')
+        self.assertLess(warning, overview)
+        hidden_request_view = html.split("body.request-page :is(", 1)[1].split("){display:none}", 1)[0]
+        self.assertNotIn("#request-warning", hidden_request_view)
+        self.assertIn(
+            "body.request-page #request-warning:not([hidden]){position:sticky;top:0;z-index:6;"
+            "max-height:min(30vh,12rem);overflow-y:auto}",
+            html,
+        )
+        self.assertIn('<p class="small" id="request-warning" role="status" tabindex="0" hidden></p>', html)
+        self.assertIn("body.request-page #request-warning:not([hidden]){top:56px}", html)
+        self.assertIn("body.request-page:has(.rail.open) #request-warning:not([hidden]){position:static}", html)
+        self.assertEqual(html.count("html:has(body.request-page #request-warning:not([hidden]))"), 2)
+        self.assertNotIn("body.request-page:has(#request-warning:not([hidden])) :is(", html)
+
     def test_dashboard_skips_a_bad_request_and_keeps_valid_attempt_stop_data(self) -> None:
         repo = self.ws.root / "projects/app"
         shutil.rmtree(repo / ".git")
