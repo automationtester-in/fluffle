@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import sys
 import tempfile
 import types
@@ -157,6 +158,28 @@ class RequestCommandTests(unittest.TestCase):
             factory.return_value.store.runs.return_value = []
             self.assertEqual(run(ws.argv("request", "list"))[0], 0)
             self.assertEqual(run(ws.argv("request", "show", "req-saved"))[0], 0)
+
+    def test_request_list_skips_a_damaged_record_and_warns_on_stderr(self) -> None:
+        ws = Workspace(self)
+        repo = ws.root / "projects/app"
+        shutil.rmtree(repo / ".git")
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        store = RequestStore(ws.state)
+        valid = store.create(repo, "projects/app", base="HEAD")
+        damaged = store.create(repo, "projects/bad", base="HEAD")
+        (store.records / damaged["id"] / "request.json").write_text('{"id":', encoding="utf-8")
+
+        rc, output = run(ws.argv("request", "list"))
+
+        self.assertEqual(rc, 0, output.errtext)
+        self.assertEqual([row["id"] for row in json.loads(output.text)], [valid["id"]])
+        self.assertIn(damaged["id"], output.errtext)
+        self.assertIn("warning:", output.errtext)
 
     def test_request_start_uses_saved_head_for_local_edits(self) -> None:
         ws = Workspace(self)

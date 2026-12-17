@@ -58,7 +58,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Feature | Command | Notes |
 | --- | --- | --- |
 | Start | `fluffle request start REPO --profile A [--profile B ...] [--base REF] [--uncommitted] [--include-untracked] [--wait]` | Committed reviews require `--base REF`. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes. Output is JSON. |
-| Inspect | `fluffle request show REQ`, `fluffle request list` | JSON. |
+| Inspect | `fluffle request show REQ`, `fluffle request list` | JSON. `request list` warns to stderr and skips damaged saved records. |
 | Add a reviewer | `fluffle request add REQ --profile C [--wait]` | Uses the saved input even after a branch switch. |
 | Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
 | Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running attempts record intent before contacting their saved Docker target. |
@@ -138,7 +138,6 @@ and runner evidence keep the underlying result for each attempt.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- A damaged `request.json` makes `request list` and the dashboard fail.
 - A `profiles.conf` in the current directory is used automatically.
 - In `batch`, a job for a free profile can wait behind a job for a full profile.
 - `fluffle logs` does not show a retained log when no report exists; the dashboard does.

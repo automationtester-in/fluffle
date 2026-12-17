@@ -108,7 +108,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   launcher arguments. Tests cover the launcher, every route, missing token, foreign Origin
   and cross-site Fetch Metadata.
   Docs: SECURITY, DASHBOARD, ARCHITECTURE, USER-JOURNEYS.
-- [ ] **2.9 One bad saved request does not break the list.** A truncated or wrong-shaped
+- [x] **2.9 One bad saved request does not break the list.** A truncated or wrong-shaped
   `request.json` currently makes `request list` and the dashboard data endpoint fail.
   AC: the bad record is skipped and named in a warning; other requests and their Stop
   controls stay available; tests cover invalid JSON and valid JSON with the wrong shape.
