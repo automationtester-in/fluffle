@@ -1580,10 +1580,18 @@ class SetupCommandTests(unittest.TestCase):
         self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], self.ws.conf.resolve())
 
     def test_missing_default_settings_file_is_normal_on_first_run(self) -> None:
-        rc, cap = run(["setup", "--check"])
+        with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}):
+            rc, cap = run(["setup", "--check"])
         self.assertEqual(rc, 0)
         self.assertIn("Fluffle is ready.", cap.text)
         self.assertNotIn("selected settings file does not exist", cap.text)
+
+    def test_default_settings_path_that_is_directory_fails(self) -> None:
+        (self.home / "profiles.conf").mkdir()
+        with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}):
+            rc, cap = run(["setup", "--check"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[FAIL] selected settings file is not a regular file", cap.text)
 
     def test_check_honors_environment_settings_path(self) -> None:
         env_settings = self.ws.base / "environment.conf"

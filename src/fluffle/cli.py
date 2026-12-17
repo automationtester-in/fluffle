@@ -1037,8 +1037,9 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
         except ConfigError as exc:
             print(f"[FAIL] {exc}")
             settings_valid = False
-    elif settings_explicit:
-        print(f"[FAIL] selected settings file does not exist: {settings}")
+    elif settings_explicit or settings.exists():
+        problem = "does not exist" if not settings.exists() else "is not a regular file"
+        print(f"[FAIL] selected settings file {problem}: {settings}")
         settings_valid = False
     ready = setup.run_setup(
         home=user_config_dir(),
