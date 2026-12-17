@@ -878,6 +878,7 @@ def make_handler(
             expected_checkout = body.get("expected_checkout")
             exact_repo = body.get("exact_repo", False)
             expected_root = body.get("expected_root")
+            review_args = body.get("review_args", [])
             if not isinstance(repo, str) or not repo.strip():
                 self._json(400, {"error": "repo is required"})
                 return
@@ -898,6 +899,14 @@ def make_handler(
                 return
             if not isinstance(exact_repo, bool):
                 self._json(400, {"error": "exact_repo must be a boolean"})
+                return
+            if (
+                not isinstance(review_args, list)
+                or len(review_args) > 32
+                or not all(isinstance(arg, str) for arg in review_args)
+                or review.safe_replay_args(review_args) != review_args
+            ):
+                self._json(400, {"error": "Review scope contains unsupported options."})
                 return
             if expected_root is not None and not isinstance(expected_root, str):
                 self._json(400, {"error": "expected_root must be a path"})
@@ -973,8 +982,8 @@ def make_handler(
             if not command_prefix:
                 self._json(500, {"error": "the server was not started with a launch command"})
                 return
-            argv = [*command_prefix, "review", f"--profile={sel.profile}"]
-            launch = spawn([*argv, str(sel.repo)], state.root / "launches")
+            argv = [*command_prefix, "review", f"--profile={sel.profile}", str(sel.repo), *review_args]
+            launch = spawn(argv, state.root / "launches")
             self._json(200, {"ok": True, "profile": sel.profile, "repo": sel.rel, "launch": launch})
 
         def _stop(self, request_id: str) -> None:
@@ -2277,12 +2286,16 @@ function actionCell(r) {
   const cell = node("td", "nowrap");
   cell.dataset.label = "Action";
   if (!SERVED) { cell.append(node("span", "muted small", "")); return cell; }
-  const b = node("button", "", "Run again on current checkout");
+  const hasSavedScope = Array.isArray(r.evidence?.replay_args);
+  const b = node("button", "", hasSavedScope ? "Run again with same scope" : "Run again with default scope");
   b.type = "button";
+  b.id = "rerun-" + r.request_id;
   b.dataset.repo = r.repository.startsWith("~") ? "./" + r.repository : r.repository;
   // Keep the profile this review used, so a repository that is unmapped (or mapped elsewhere now)
   // reruns on the same profile the person reviewed with.
   b.dataset.profile = r.profile || "";
+  b.dataset.scope = JSON.stringify(hasSavedScope ? r.evidence.replay_args : []);
+  b.dataset.hasSavedScope = String(hasSavedScope);
   cell.append(b);
   return cell;
 }
@@ -3021,13 +3034,14 @@ async function launchOutcome(id) {
   }
   return { status: "retry" };
 }
-async function startReview(repo, profile, fallbackProfile = null, exactRepo = false) {
+async function startReview(repo, profile, fallbackProfile = null, exactRepo = false, reviewArgs = []) {
   act("Starting " + repo + "...");
   let launch = "";
   let expectedCheckout = null;
   const checkGeneration = suggestGeneration;
   try {
     const body = {repo};
+    if (reviewArgs.length) body.review_args = reviewArgs;
     if (exactRepo) body.exact_repo = true;
     const expected = fallbackProfile?.input === repo ? fallbackProfile : fallbackProfile === true
       ? {canonicalPath: checkedRepository?.canonicalPath} : null;
@@ -3853,7 +3867,7 @@ $("f-result").addEventListener("change", (e) => { filters.result = e.target.valu
 $("f-q").addEventListener("input", (e) => { filters.q = e.target.value; renderRuns(); });
 // A history entry stores only the repository key, not the checkout it ran against. Resolve the key under the
 // current root, show that checkout, and start only the checkout the person confirmed.
-async function rerunReview(repo, profile) {
+async function rerunReview(repo, profile, reviewArgs = [], hasSavedScope = true) {
   act("Checking " + repo + "...");
   let check;
   try {
@@ -3869,15 +3883,21 @@ async function rerunReview(repo, profile) {
     act("Repository root changed. Check the checkout again before starting.");
     return;
   }
-  if (!window.confirm("Run " + repo + " again on this checkout: " + check.canonical_path + "?")) {
+  const scopeDescription = hasSavedScope ? "the saved review scope" : "default scope (no saved scope was recorded)";
+  if (!window.confirm("Run " + repo + " again using " + scopeDescription + " on this checkout: " + check.canonical_path + "?")) {
     act("Not started.");
     return;
   }
-  startReview(repo, profile, {input: repo, canonicalPath: check.canonical_path}, true);
+  startReview(repo, profile, {input: repo, canonicalPath: check.canonical_path}, true, reviewArgs);
 }
 $("runs").addEventListener("click", (e) => {
   const again = e.target.closest("button[data-repo]");
-  if (again) { rerunReview(again.dataset.repo, again.dataset.profile || undefined); return; }
+  if (again) {
+    let scope = [];
+    try { scope = JSON.parse(again.dataset.scope || "[]"); } catch (_) { scope = []; }
+    rerunReview(again.dataset.repo, again.dataset.profile || undefined, scope, again.dataset.hasSavedScope === "true");
+    return;
+  }
   const b = e.target.closest("button[data-id]");
   if (b) openReport(b.dataset.id, b.dataset.title);
 });

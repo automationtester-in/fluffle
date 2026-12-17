@@ -135,8 +135,6 @@ and runner evidence keep the underlying result for each attempt.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- Dashboard **Run again** and **Start** review the whole repository with default options; the
-  original `--base`, `--dir`, and `--agent` are not reused.
 - The live dashboard does not authenticate local users. Use it only on a machine where you
   are the only user.
 - A damaged `request.json` makes `request list` and the dashboard fail.

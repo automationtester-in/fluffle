@@ -111,8 +111,18 @@ class RequestChecksTests(unittest.TestCase):
         self.assertEqual(status, 400)
 
     def test_oversized_body_is_refused(self) -> None:
-        status, _ = self.srv.post("/api/start", raw=b"x" * (dashboard.MAX_BODY_BYTES + 1))
-        self.assertEqual(status, 413)
+        with socket.create_connection(("127.0.0.1", self.srv.port), timeout=5) as conn:
+            conn.sendall(
+                (
+                    "POST /api/start HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{self.srv.port}\r\n"
+                    "X-Fluffle: 1\r\n"
+                    f"Content-Length: {dashboard.MAX_BODY_BYTES + 1}\r\n"
+                    "Connection: close\r\n\r\n"
+                ).encode("ascii")
+            )
+            response = conn.recv(4096)
+        self.assertIn(b" 413 ", response.split(b"\r\n", 1)[0])
 
     def test_body_must_be_utf8_json_object(self) -> None:
         self.assertEqual(self.srv.post("/api/start", raw=b"\xff\xfe")[0], 400)
@@ -1790,6 +1800,26 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
         self.assertEqual(status, 200, body)
         self.assertEqual(json.loads(body)["repo"], "projects/app ")
         self.assertEqual(spawn.call_args.args[0][-1], str(checkout.resolve()))
+
+    def test_start_forwards_only_supported_review_scope(self) -> None:
+        self.ws.add_repo("projects/app")
+        srv = Server(self, self.ws, command_prefix=["fluffle"])
+        scope = ["--base", "main", "--dir=-src", "--agent"]
+        with mock.patch.object(dashboard, "spawn", return_value="launch-id") as spawn:
+            status, body = srv.post("/api/start", {"repo": "projects/app", "profile": "team-a", "review_args": scope})
+        self.assertEqual(status, 200, body)
+        argv = spawn.call_args.args[0]
+        self.assertEqual(argv[-4:], scope)
+        self.assertIn(str((self.ws.root / "projects/app").resolve()), argv)
+
+    def test_start_rejects_credentials_in_replay_scope(self) -> None:
+        self.ws.add_repo("projects/app")
+        srv = Server(self, self.ws, command_prefix=["fluffle"])
+        status, body = srv.post(
+            "/api/start", {"repo": "projects/app", "profile": "team-a", "review_args": ["--api-key", "private"]}
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("unsupported", json.loads(body)["error"])
 
     @unittest.skipIf(os.name == "nt", "Windows directory names cannot end with spaces")
     def test_start_uses_trimmed_checkout_only_when_exact_path_is_missing(self) -> None:
@@ -4153,8 +4183,11 @@ globalThis.fetch = async (url) => {
   confirmAnswer = true;
   await rerunReview("projects/app", "team-a");
   assert.deepEqual(started, [["projects/app", "team-a",
-    {input: "projects/app", canonicalPath: "/root-b/projects/app"}, true]],
+    {input: "projects/app", canonicalPath: "/root-b/projects/app"}, true, []]],
     "accepting starts only the confirmed checkout");
+  assert.match(confirmations[1], /saved review scope/);
+  await rerunReview("projects/app", "team-a", [], false);
+  assert.match(confirmations[2], /default scope \(no saved scope was recorded\)/);
   completed = true;
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
@@ -5576,7 +5609,8 @@ function refresh() {}
         harness = r"""
 const assert = require("node:assert/strict");
 let started;
-const runAgain = {dataset: {repo: "projects/app", profile: "team-a"}};
+const runAgain = {dataset: {repo: "projects/app", profile: "team-a", scope: '["--base","X","--dir","Y","--agent"]',
+  hasSavedScope: "true"}};
 const event = {target: {closest(selector) { return selector === "button[data-repo]" ? runAgain : null; }}};
 const runs = {addEventListener(_name, handler) { this.handler = handler; }};
 const $ = () => runs;
@@ -5586,7 +5620,65 @@ function openReport() {}
         result = subprocess.run(
             ["node", "-"],
             input=harness + '$("runs").addEventListener("click", (e) => {' + code + '\n$("runs").handler(event);\n'
-            'assert.deepEqual(started, ["projects/app", "team-a"]);\n',
+            'assert.deepEqual(started, ["projects/app", "team-a", ["--base", "X", "--dir", "Y", "--agent"], true]);\n',
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_history_action_label_and_scope_metadata(self) -> None:
+        action = dashboard._TEMPLATE.split("function actionCell(r) {", 1)[1].split("function renderRuns", 1)[0]
+        result = subprocess.run(
+            ["node", "-"],
+            input=r"""
+const assert = require("node:assert/strict");
+function node(_tag, _className, text = "") {
+  return {textContent: text, dataset: {}, children: [], append(child) { this.children.push(child); }};
+}
+const SERVED = true;
+const r = {repository: "projects/app", profile: "team-a",
+  request_id: "run-1",
+  evidence: {replay_args: ["--base", "X", "--dir", "Y", "--agent"]}};
+"""
+            + "function actionCell(r) {"
+            + action
+            + r"""
+const cell = actionCell(r);
+const button = cell.children[0];
+assert.equal(button.textContent, "Run again with same scope");
+assert.equal(button.id, "rerun-run-1");
+assert.equal(button.dataset.scope, JSON.stringify(r.evidence.replay_args));
+const legacy = actionCell({repository: "projects/app", profile: "team-a", request_id: "run-2"}).children[0];
+assert.equal(legacy.textContent, "Run again with default scope");
+assert.equal(legacy.dataset.hasSavedScope, "false");
+""",
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_rerun_focus_identity_uses_the_saved_run_id(self) -> None:
+        identity = dashboard._TEMPLATE.split("function focusIdentity(target) {", 1)[1].split(
+            "function restoreRenderedFocus", 1
+        )[0]
+        result = subprocess.run(
+            ["node", "-"],
+            input=r"""
+const assert = require("node:assert/strict");
+const CSS = {escape: (value) => value};
+const target = {id: "rerun-run-1", matches: (selector) => selector === 'button[data-repo]'};
+function focusIdentity(target) {
+"""
+            + identity
+            + r"""
+assert.equal(focusIdentity(target), "#rerun-run-1");
+""",
             text=True,
             capture_output=True,
             timeout=10,

@@ -130,6 +130,8 @@ automatically (roadmap 0.1 item 2).
   checkouts you trust (roadmap 0.1 item 10).
 - The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a custom
   header on every action request. Report and log text is inserted with `textContent`.
+  Replayed base values are allowlisted at the dashboard boundary and resolved by host Git with
+  `--end-of-options`; file-count probes use only the resulting commit ID.
   Profile creation and mapping use the onboarding settings lock and backup. Sign-in verification
   returns a boolean for the selected profile. Any login challenge or credential goes through the terminal.
   The dashboard has no per-user authentication: another OS user on the same machine can call it

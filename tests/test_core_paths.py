@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import subprocess
 import tempfile
@@ -733,7 +734,7 @@ class RunReviewBranchTests(unittest.TestCase):
         base_checks = []
 
         def git(path: Path, *args: str) -> str | None:
-            if args[:2] == ("cat-file", "-e"):
+            if args[:2] == ("rev-parse", "--verify") and "^{commit}" in args[-1]:
                 base_checks.append(path)
                 return "" if path == nested else None
             return "main"
@@ -746,7 +747,7 @@ class RunReviewBranchTests(unittest.TestCase):
         ):
             for args in (["--dir", "nested"], ["--dir=/repo/nested"]):
                 self.assertEqual(self.call(wait=True, review_args=[*args, "--base-commit", "1234567"]), 0)
-        self.assertEqual(base_checks, [nested] * 4)
+        self.assertEqual(base_checks, [nested] * 6)
 
     def test_directory_outside_the_mount_or_missing_is_refused(self) -> None:
         with mock.patch.object(docker, "build_image") as build_image:
@@ -1013,7 +1014,9 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(evidence["cli_version"], "0.9.7")
         self.assertEqual(evidence["head_commit"], head)
         self.assertEqual(evidence["requested_base_commit"], base)
-        self.assertEqual(evidence["requested_scope"], {"base_commit": base, "type": "committed"})
+        self.assertEqual(evidence["requested_scope"], {"base_commit": base, "type": "committed", "agent": True})
+        self.assertEqual(evidence["replay_args"], ["--base-commit", base, "-t", "committed", "--agent"])
+        self.assertNotIn("synthetic", json.dumps(evidence["replay_args"]))
         self.assertEqual(evidence["mode"], "agent")
         self.assertEqual(evidence["review_type"], "committed")
         self.assertEqual(evidence["reported_base_branch"], "main")
@@ -1022,6 +1025,11 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual((evidence["gate_status"], evidence["persistence_status"]), ("passed", "saved"))
         self.assertFalse(evidence["reused"])
         self.assertGreaterEqual(evidence["duration_seconds"], 0)
+
+    def test_oversized_replay_scope_is_omitted_from_evidence(self) -> None:
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+            self.assertEqual(self.call(request_id="large-scope", review_args=["--type", "committed"] * 17), 0)
+        self.assertNotIn("replay_args", self.ws.state.read_evidence("large-scope"))
 
     def test_reused_run_id_does_not_read_a_stale_account(self) -> None:
         account_path = self.ws.state.review_dir("team-a") / ".stale-account.account"
@@ -1057,9 +1065,45 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(scope, {"base": "main", "dir": ".", "uncommitted": True, "include_untracked": True})
         self.assertEqual(resolved, base)
         self.assertIn("origin/main^{commit}", git.call_args.args)
+        self.assertEqual(
+            review.safe_replay_args(["--base", "main", "--dir", "src", "--agent", "--api-key", "private", "--wait"]),
+            ["--base", "main", "--dir", "src", "--agent"],
+        )
+        self.assertEqual(review.safe_replay_args(["--base", "--output=/outside"]), [])
+        self.assertEqual(review.safe_replay_args(["--base=--output=/outside"]), [])
+        self.assertEqual(review.replay_evidence(["--agent"] * 32), ["--agent"] * 32)
+        self.assertIsNone(review.replay_evidence(["--agent"] * 33))
+        self.assertEqual(review.safe_replay_args(["--base=", "--dir", "--agent"]), ["--agent"])
+        self.assertEqual(review.safe_replay_args(["--dir", "--base"]), [])
+        self.assertEqual(review.safe_replay_args(["--dir", "\0"]), [])
+        self.assertEqual(review.safe_replay_args(["--base=main"]), ["--base", "main"])
+        self.assertEqual(review.safe_replay_args(["--dir", "-src"]), ["--dir=-src"])
+        self.assertEqual(review.safe_replay_args(["-t", "-committed"]), ["--type=-committed"])
         with mock.patch.object(review, "_git", return_value=base) as git:
             self.assertEqual(review._review_scope(repo, ["--base", "main"])[1], base)
-            git.assert_called_once()
+            git.assert_called_once_with(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", "main^{commit}")
+
+    def test_option_shaped_base_is_never_passed_to_git_diff(self) -> None:
+        with mock.patch.object(review, "_git", return_value=None) as git:
+            self.assertIsNone(review.changed_file_count(Path("."), ["--base", "--output=/outside"]))
+        self.assertEqual(git.call_count, 2)
+        self.assertTrue(all("diff" not in call.args for call in git.call_args_list))
+        self.assertTrue(all("--end-of-options" in call.args for call in git.call_args_list))
+
+    def test_option_shaped_base_cannot_write_outside_the_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            repo = parent / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "-C", str(repo), "init", "--quiet"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "alice-example"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "alice@example.com"], check=True)
+            (repo / "tracked.txt").write_text("tracked\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "--quiet", "-m", "baseline"], check=True)
+            outside = parent / "outside.txt"
+            self.assertIsNone(review.changed_file_count(repo, ["--base", f"--output={outside}"]))
+            self.assertFalse(outside.exists())
 
     def test_requested_base_commit_uses_the_selected_nested_directory(self) -> None:
         repo = (self.ws.root / "projects/app").resolve()
@@ -1069,7 +1113,7 @@ class RunReviewBranchTests(unittest.TestCase):
         nested_commit = "b" * 40
 
         def resolve(path: Path, *args: str) -> str | None:
-            if args == ("rev-parse", "--verify", "--quiet", "main^{commit}"):
+            if args == ("rev-parse", "--verify", "--quiet", "--end-of-options", "main^{commit}"):
                 return nested_commit if path == nested else outer_commit
             return None
 

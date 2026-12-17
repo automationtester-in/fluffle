@@ -344,7 +344,7 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 - Loopback only. Requests with any other `Host` header are refused, which blocks DNS-rebinding attacks.
 - No per-user authentication. Another user or program on the same machine can use it. Run it only on a machine where you are the only user (roadmap 2.8).
 - Refreshes review history every four seconds and streams logs for active reviews.
-- Starts, stops, and reruns reviews through the local server. **Run again** and the standalone **Start** form review the whole repository with default options; use `fluffle review` for a scoped review (roadmap 2.7).
+- Starts and stops reviews through the local server. **Run again with same scope** repeats the saved scope options on the current checkout and profile.
 - Creates and manages grouped review requests.
 - Shows per-profile quota bars and the next free slot.
 - Filters runs by profile, result, and text.

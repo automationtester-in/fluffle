@@ -199,7 +199,12 @@ def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
         elif arg.startswith("--base="):
             base = arg.split("=", 1)[1]
         if base:
-            out = _git(repo, "diff", "--name-only", base, "HEAD")
+            commit = _resolve_base_commit(repo, base)
+            if commit is None:
+                commit = _resolve_base_commit(repo, f"origin/{base}")
+            if commit is None:
+                return None
+            out = _git(repo, "diff", "--name-only", commit, "HEAD")
             return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
     return None
 
@@ -215,7 +220,12 @@ def _flag_value(args: list[str], flag: str) -> str | None:
 
 
 def _resolves(repo: Path, ref: str) -> bool:
-    return _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") is not None
+    return _resolve_base_commit(repo, ref) is not None
+
+
+def _resolve_base_commit(repo: Path, ref: str) -> str | None:
+    """Resolve a revision as an operand, never as a Git option."""
+    return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
 
 
 def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, str | None]:
@@ -275,7 +285,7 @@ def base_problem(repo: Path, review_args: list[str]) -> str | None:
 
     commit = _flag_value(review_args, "--base-commit")
     if commit is not None:
-        if _git(repo, "cat-file", "-e", f"{commit}^{{commit}}") is None:
+        if _resolve_base_commit(repo, commit) is None:
             return (
                 f"base commit '{commit}' is not in this repository. Fetch it first, or pass a commit that exists here."
             )
@@ -404,7 +414,7 @@ def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
         value = _flag_value(args, flag)
         if value is not None:
             requested["type" if flag == "-t" else flag[2:].replace("-", "_")] = value
-    for flag in ("--uncommitted", "--committed", "--include-untracked"):
+    for flag in ("--uncommitted", "--committed", "--include-untracked", "--agent"):
         if flag in args:
             requested[flag[2:].replace("-", "_")] = True
     selected_repo, problem = _review_directory(repo, args)
@@ -413,12 +423,57 @@ def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
     commit = requested.get("base_commit")
     branch = requested.get("base")
     if commit:
-        return requested, _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+        return requested, _resolve_base_commit(repo, commit)
     if branch:
-        return requested, _git(repo, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}") or _git(
-            repo, "rev-parse", "--verify", "--quiet", f"origin/{branch}^{{commit}}"
-        )
+        return requested, _resolve_base_commit(repo, branch) or _resolve_base_commit(repo, f"origin/{branch}")
     return requested, None
+
+
+def safe_replay_args(args: list[str]) -> list[str]:
+    """Keep only scope options that the dashboard may replay from run history."""
+    valued = {"--base", "--base-commit", "--dir", "--type", "-t"}
+    flags = {"--uncommitted", "--committed", "--include-untracked", "--agent"}
+    replay: list[str] = []
+    index = 0
+    while index < len(args):
+        option = args[index]
+        if option in flags:
+            replay.append(option)
+        elif (
+            option in valued
+            and index + 1 < len(args)
+            and args[index + 1]
+            and args[index + 1] not in flags
+            and args[index + 1] not in valued
+            and "\0" not in args[index + 1]
+        ):
+            value = args[index + 1]
+            if option in {"--base", "--base-commit"} and value.startswith("-"):
+                index += 1
+                continue
+            if value.startswith("-"):
+                replay.append(f"--type={value}" if option == "-t" else f"{option}={value}")
+            else:
+                replay.extend((option, value))
+            index += 1
+        elif any(option.startswith(f"{flag}=") for flag in valued):
+            flag, value = option.split("=", 1)
+            if flag in {"--base", "--base-commit"} and value.startswith("-"):
+                index += 1
+                continue
+            if value and "\0" not in value:
+                if value.startswith("-"):
+                    replay.append(f"--type={value}" if flag == "-t" else option)
+                else:
+                    replay.extend((flag, value))
+        index += 1
+    return replay
+
+
+def replay_evidence(args: list[str]) -> list[str] | None:
+    """Return dashboard-safe replay evidence, or omit it when it cannot fit API limits."""
+    replay = safe_replay_args(args)
+    return replay if len(replay) <= 32 else None
 
 
 def _provider_evidence(context: dict, completion: dict) -> dict:
@@ -878,6 +933,7 @@ def run_review(
     else:
         result = "failure" if rc else "success"
 
+    replay_args = replay_evidence(original_review_args)
     evidence = {
         "provider": "coderabbit",
         "fluffle_version": __version__,
@@ -887,6 +943,8 @@ def run_review(
         **metadata,
         **_provider_evidence(context, completion),
     }
+    if replay_args is not None:
+        evidence["replay_args"] = replay_args
     account = _review_account(account_path) if account_path is not None else None
     if account is not None:
         evidence["reviewer_identity"] = {"account": account, "source": "coderabbit auth status"}
