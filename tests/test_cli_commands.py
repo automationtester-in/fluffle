@@ -569,8 +569,14 @@ class SettingsLookupTests(unittest.TestCase):
             self.assertEqual(cli._config_path(argparse.Namespace(config=explicit)), explicit)
             with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(Path(tmp) / "env.conf")}):
                 self.assertEqual(cli._config_path(argparse.Namespace(config=None)).name, "env.conf")
-            with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(cli.Path, "is_file", return_value=True):
-                self.assertEqual(cli._config_path(argparse.Namespace(config=None)), Path("profiles.conf"))
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(cli.Path, "is_file", return_value=True),
+                mock.patch.object(cli.Path, "home", return_value=Path(tmp)),
+            ):
+                self.assertEqual(
+                    cli._config_path(argparse.Namespace(config=None)), Path(tmp) / ".fluffle" / "profiles.conf"
+                )
             with (
                 mock.patch.dict(os.environ, {}, clear=True),
                 mock.patch.object(cli.Path, "is_file", return_value=False),
@@ -736,6 +742,7 @@ class CheckConfigAndDoctorTests(unittest.TestCase):
             rc, cap = run(self.ws.argv("doctor"))
         self.assertIn("[PASS] Docker daemon", cap.text)
         self.assertIn("Dockerfile present", cap.text)
+        self.assertIn(f"settings file: {self.ws.conf.resolve()}", cap.text)
         self.assertIn(rc, (0, 1))
 
     def test_doctor_does_not_warn_about_a_release_install(self) -> None:
@@ -1570,6 +1577,28 @@ class SetupCommandTests(unittest.TestCase):
         self.assertIn("Fluffle is ready.", cap.text)
         self.assertTrue(self.run_setup.call_args.kwargs["check_only"])
         self.assertEqual(self.run_setup.call_args.kwargs["home"], self.home)
+        self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], self.ws.conf.resolve())
+
+    def test_missing_default_settings_file_is_normal_on_first_run(self) -> None:
+        rc, cap = run(["setup", "--check"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Fluffle is ready.", cap.text)
+        self.assertNotIn("selected settings file does not exist", cap.text)
+
+    def test_check_honors_environment_settings_path(self) -> None:
+        env_settings = self.ws.base / "environment.conf"
+        env_settings.write_text("root .\ncontext environment-context\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(env_settings)}):
+            run(["setup", "--check"])
+        self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], env_settings.resolve())
+        self.assertEqual(self.run_setup.call_args.kwargs["context"], "environment-context")
+
+    def test_local_settings_file_is_not_discovered(self) -> None:
+        import argparse
+
+        with mock.patch.object(cli.Path, "is_file", return_value=True):
+            found = cli._config_path(argparse.Namespace(config=None))
+        self.assertNotEqual(found, Path("profiles.conf"))
 
     def test_not_ready_exits_one_and_says_what_to_do(self) -> None:
         self.run_setup.return_value = False
@@ -1597,17 +1626,31 @@ class SetupCommandTests(unittest.TestCase):
         self.assertEqual(confirm.call_args.args[0], "Run `brew install git` now?")
         self.assertFalse(answered)
 
-    def test_broken_settings_warn_and_setup_continues(self) -> None:
+    def test_broken_settings_fail_setup_check_but_environment_check_continues(self) -> None:
         self.ws.conf.write_text("this is not a valid line\n", encoding="utf-8")
         rc, cap = run(self.ws.argv("setup", "--check"))
-        self.assertIn("[WARN]", cap.text)
+        self.assertIn("[FAIL]", cap.text)
         self.run_setup.assert_called_once()
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
+
+    def test_explicit_context_does_not_skip_settings_validation(self) -> None:
+        self.ws.conf.write_text("this is not a valid line\n", encoding="utf-8")
+        rc, cap = run(self.ws.argv("--docker-context", "from-flag", "setup", "--check"))
+        self.assertIn("[FAIL]", cap.text)
+        self.assertEqual(self.run_setup.call_args.kwargs["context"], "from-flag")
+        self.assertEqual(rc, 1)
 
     def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
         self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
         run(self.ws.argv("setup", "--check"))
         self.assertEqual(self.run_setup.call_args.kwargs["context"], "from-file")
+
+    def test_config_flag_settings_path_is_used(self) -> None:
+        selected = self.ws.base / "selected.conf"
+        selected.write_text("root .\ncontext explicit-context\n", encoding="utf-8")
+        run(["--config", str(selected), "setup", "--check"])
+        self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], selected.resolve())
+        self.assertEqual(self.run_setup.call_args.kwargs["context"], "explicit-context")
 
     def test_docker_context_flag_beats_the_settings_context(self) -> None:
         self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
@@ -1617,8 +1660,8 @@ class SetupCommandTests(unittest.TestCase):
     def test_no_settings_file_means_no_context(self) -> None:
         missing = self.ws.base / "absent.conf"
         rc, cap = run(["--config", str(missing), "setup", "--check"])
-        self.assertEqual(rc, 0)
-        self.assertNotIn("[WARN]", cap.text)
+        self.assertEqual(rc, 1)
+        self.assertIn("[FAIL] selected settings file does not exist", cap.text)
         self.assertIsNone(self.run_setup.call_args.kwargs["context"])
 
 

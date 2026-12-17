@@ -144,9 +144,11 @@ class RunSetupTests(unittest.TestCase):
         check_only: bool = False,
         context: str | None = None,
         home: Path | None = None,
+        settings_path: Path | None = None,
     ) -> bool:
         return setup.run_setup(
             home=home or self.home,
+            settings_path=settings_path,
             context=context,
             source_dir=self.source,
             image=self.IMAGE,
@@ -365,6 +367,11 @@ class RunSetupTests(unittest.TestCase):
         (self.home / "profiles.conf").write_text("root /tmp/example\n", encoding="utf-8")
         self.run_setup()
         self.assertLine(f"[PASS] settings file: {self.home / 'profiles.conf'}")
+
+    def test_selected_settings_file_is_reported(self) -> None:
+        selected = self.home.parent / "selected-profiles.conf"
+        self.run_setup(settings_path=selected)
+        self.assertLine(f"[INFO] settings file in use: {selected}")
 
     def test_absent_settings_file_is_information_not_a_failure(self) -> None:
         self.assertTrue(self.run_setup())

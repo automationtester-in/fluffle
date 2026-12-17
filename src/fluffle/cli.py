@@ -87,7 +87,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     parser.add_argument(
         "--config",
         type=Path,
-        help="settings file ($FLUFFLE_CONFIG, ./profiles.conf if present, then ~/.fluffle/profiles.conf)",
+        help="settings file ($FLUFFLE_CONFIG, then ~/.fluffle/profiles.conf)",
     )
     parser.add_argument(
         "--state-dir",
@@ -993,6 +993,8 @@ def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | N
     ok, detail = docker.check_daemon(context)
     report("PASS" if ok else "FAIL", f"Docker daemon: {detail}")
 
+    settings_path = _config_path(args).resolve()
+    report("PASS", f"settings file: {settings_path}")
     if config is None:
         report("FAIL", "profiles.conf could not be loaded (see check-config)")
     else:
@@ -1025,22 +1027,30 @@ def _install_origin() -> str | None:
 
 
 def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
-    settings = _config_path(args)
+    settings = _config_path(args).expanduser().resolve()
+    settings_valid = True
+    settings_explicit = args.config is not None or bool(os.environ.get("FLUFFLE_CONFIG"))
     if settings.is_file():
         try:
-            context = context or parse_config(settings).docker_context
+            settings_context = parse_config(settings).docker_context
+            context = context or settings_context
         except ConfigError as exc:
-            print(f"[WARN] {exc}")
+            print(f"[FAIL] {exc}")
+            settings_valid = False
+    elif settings_explicit:
+        print(f"[FAIL] selected settings file does not exist: {settings}")
+        settings_valid = False
     ready = setup.run_setup(
         home=user_config_dir(),
+        settings_path=settings,
         context=context,
         source_dir=_source_dir(),
         image=docker.IMAGE_TAG,
         check_only=args.check,
         ask=lambda question: args.yes or Confirm.ask(question, default=True, console=console),
     )
-    print("Fluffle is ready." if ready else "Fix the items above, then run `fluffle setup` again.")
-    return EXIT_OK if ready else EXIT_FAIL
+    print("Fluffle is ready." if ready and settings_valid else "Fix the items above, then run `fluffle setup` again.")
+    return EXIT_OK if ready and settings_valid else EXIT_FAIL
 
 
 def cmd_check_config(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
@@ -1316,14 +1326,11 @@ def user_config_dir(platform: str = os.name, env: Mapping[str, str] = os.environ
 
 
 def _config_path(args: argparse.Namespace) -> Path:
-    """--config, then $FLUFFLE_CONFIG, then ./profiles.conf if it exists, then the user config folder."""
+    """--config, then $FLUFFLE_CONFIG, then the user config folder."""
     if args.config:
         return Path(args.config).expanduser()
     if os.environ.get("FLUFFLE_CONFIG"):
         return Path(os.environ["FLUFFLE_CONFIG"]).expanduser()
-    local = Path("profiles.conf")
-    if local.is_file():
-        return local
     return user_config_dir() / "profiles.conf"
 
 

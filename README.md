@@ -86,11 +86,9 @@ Use `fluffle --docker-context <context> doctor` to check a particular context.
 ### Where settings live
 
 The default settings file is `~/.fluffle/profiles.conf` on macOS, Linux, and Windows.
-Fluffle checks `--config`, `FLUFFLE_CONFIG`, and an existing `./profiles.conf` before using it.
-Because a `profiles.conf` in the current directory is used automatically, do not run Fluffle from
-inside a checkout you did not write (roadmap 2.10). `fluffle setup --check` uses the
-Docker context from the selected settings file, but its "settings file exists" check looks only at
-the default `~/.fluffle/profiles.conf` (roadmap 2.10).
+Fluffle checks `--config`, then `FLUFFLE_CONFIG`, then this default. It does not discover a
+`profiles.conf` in the current directory. `fluffle setup --check` and `fluffle doctor` print the
+effective settings path; setup checks that selected file and uses its Docker context.
 Fluffle stores reports, credentials and quota data in `~/.fluffle/state` by default.
 Set `--state-dir`, `FLUFFLE_STATE_DIR` or the `state` record to override it, in that order.
 
