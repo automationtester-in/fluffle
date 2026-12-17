@@ -131,6 +131,7 @@ class ServerTests(unittest.TestCase):
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
         self.server = dashboard.serve(self.fx.config, self.fx.state, UTC, self.port)
+        self.token = self.server.dashboard_token
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop)
@@ -141,7 +142,11 @@ class ServerTests(unittest.TestCase):
         self.server.server_close()
 
     def get(self, path: str, host: str | None = None) -> tuple[int, dict[str, str], bytes]:
+        if path.split("?", 1)[0] in ("/", "/index.html") and "token=" not in path:
+            path += ("&" if "?" in path else "?") + "token=" + self.token
         req = urllib.request.Request(self.base + path)
+        if path.split("?", 1)[0] not in ("/", "/index.html"):
+            req.add_header("X-Fluffle-Token", self.token)
         if host is not None:
             req.add_header("Host", host)
         try:
@@ -241,6 +246,7 @@ class ActionTests(unittest.TestCase):
 
     def start_server(self, command_prefix: list[str] | None = None) -> None:
         self.server = dashboard.serve(self.fx.config, self.fx.state, UTC, self.port, command_prefix=command_prefix)
+        self.token = self.server.dashboard_token
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
 
@@ -253,6 +259,9 @@ class ActionTests(unittest.TestCase):
     def post(self, path: str, body: dict | None = None, header: bool = True) -> tuple[int, dict]:
         req = urllib.request.Request(self.base + path, data=json.dumps(body or {}).encode(), method="POST")
         req.add_header("Content-Type", "application/json")
+        req.add_header("X-Fluffle-Token", self.token)
+        req.add_header("Origin", self.base)
+        req.add_header("Sec-Fetch-Site", "same-origin")
         if header:
             req.add_header("X-Fluffle", "1")
         try:
@@ -362,7 +371,8 @@ class DefaultStateSymlinkTests(unittest.TestCase):
             os.symlink(state_b, link)  # the default is repointed to B before the handler is built
             server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
             port = server.server_address[1]
-            server.RequestHandlerClass = dashboard.make_handler(config, state, UTC, port)
+            token = "test-dashboard-token"
+            server.RequestHandlerClass = dashboard.make_handler(config, state, UTC, port, dashboard_token=token)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
 
@@ -372,7 +382,8 @@ class DefaultStateSymlinkTests(unittest.TestCase):
 
             self.addCleanup(stop)
             # The guard compares the refreshed default (B) with the opened state (A), so the refresh is refused.
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/data") as response:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/data", headers={"X-Fluffle-Token": token})
+            with urllib.request.urlopen(req) as response:
                 body = response.read().decode("utf-8")
         self.assertIn("state directory changed", body)
         self.assertEqual(state.root, fx.state.root)
@@ -387,7 +398,10 @@ class FirstRunSetupTests(unittest.TestCase):
         fx.conf.unlink()  # the file disappears after the CLI parsed it
         server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
         port = server.server_address[1]
-        server.RequestHandlerClass = dashboard.make_handler(fx.config, fx.state, UTC, port, **kwargs)
+        token = "test-dashboard-token"
+        server.RequestHandlerClass = dashboard.make_handler(
+            fx.config, fx.state, UTC, port, dashboard_token=token, **kwargs
+        )
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
@@ -396,6 +410,7 @@ class FirstRunSetupTests(unittest.TestCase):
             server.server_close()
 
         self.addCleanup(stop)
+        self.token = token
         return f"http://127.0.0.1:{port}"
 
     def setup_root(self, base: str) -> tuple[int, str]:
@@ -404,6 +419,9 @@ class FirstRunSetupTests(unittest.TestCase):
         )
         req.add_header("Content-Type", "application/json")
         req.add_header("X-Fluffle", "1")
+        req.add_header("X-Fluffle-Token", self.token)
+        req.add_header("Origin", base)
+        req.add_header("Sec-Fetch-Site", "same-origin")
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, resp.read().decode()

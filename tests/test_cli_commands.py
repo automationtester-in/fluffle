@@ -1066,6 +1066,7 @@ class DashboardCommandTests(unittest.TestCase):
 
     def test_serve_runs_until_interrupted(self) -> None:
         fake = mock.Mock()
+        fake.dashboard_token = "test-dashboard-token"
         fake.serve_forever.side_effect = KeyboardInterrupt
         with (
             mock.patch.object(dashboard, "serve", return_value=fake) as serve,
@@ -1073,9 +1074,10 @@ class DashboardCommandTests(unittest.TestCase):
         ):
             rc, cap = run(self.ws.argv("dashboard", "--serve", "--port", "9999", "--open"))
         self.assertEqual(rc, 0)
-        self.assertIn("127.0.0.1:9999", cap.text)
+        expected_url = "http://127.0.0.1:9999/?token=test-dashboard-token"
+        self.assertIn(expected_url, cap.text)
         self.assertEqual(serve.call_args.args[3], 9999)
-        opened.assert_called_once()
+        opened.assert_called_once_with(expected_url)
         fake.server_close.assert_called_once()
 
     def test_serve_passes_the_launch_command_and_context(self) -> None:

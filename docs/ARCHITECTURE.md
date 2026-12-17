@@ -57,7 +57,7 @@ Only `--write-repo` makes the selected repository writable.
 | `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
 | `onboard.py` | GitHub identity, remote parsing, `profiles.conf` writes | `gh` is the only source of identity. Writes keep a `.bak` and roll back if the result does not parse. |
-| `dashboard.py` | HTTP server on 127.0.0.1 and the page template | Host check, action header, and a strict CSP. The page has no external resources. |
+| `dashboard.py` | HTTP server on 127.0.0.1 and the page template | Per-launch token, Host and POST origin checks, action header, and a strict CSP. The page has no external resources. |
 | `image/entrypoint.sh` | in-container sign-in, HEAD and quota checks, then `coderabbit review` | Runs as the host user's UID on POSIX (the image default user elsewhere). Exits: 64 bad input, 75 slot taken with `--wait`, 76 CodeRabbit plan limit, 77 HEAD moved after pinning, 78 not signed in, 143 on TERM. |
 
 ## Files on disk
@@ -128,14 +128,16 @@ automatically (roadmap 0.1 item 2).
   which is its job.
 - Git runs inside the container on your checkout, so repo-local Git settings apply. Review only
   checkouts you trust (roadmap 0.1 item 10).
-- The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a custom
-  header on every action request. Report and log text is inserted with `textContent`.
+- The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a random
+  per-launch token on every endpoint. The initial URL carries the token; the page sends it in a
+  request header to APIs, reports, and logs. POST requests also require an exact same-origin
+  `Origin` and `Sec-Fetch-Site: same-origin`, plus the action header. The URL is a bearer secret:
+  anyone who obtains it can use the dashboard until it stops, and restart rotates the token.
+  Report and log text is inserted with `textContent`.
   Replayed base values are allowlisted at the dashboard boundary and resolved by host Git with
   `--end-of-options`; file-count probes use only the resulting commit ID.
   Profile creation and mapping use the onboarding settings lock and backup. Sign-in verification
   returns a boolean for the selected profile. Any login challenge or credential goes through the terminal.
-  The dashboard has no per-user authentication: another OS user on the same machine can call it
-  (roadmap 2.8).
 - The browser login runs in a container with only that profile's credential folder mounted.
 - `--api-key` is passed through and redacted in dry-run output. It is not written to evidence, but it
   is in the `docker` command line and `docker inspect` output while the review runs (roadmap 0.1

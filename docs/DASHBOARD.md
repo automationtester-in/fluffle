@@ -1,13 +1,16 @@
 # Fluffle dashboard
 
-Use `fluffle dashboard --serve` for the live dashboard at `http://127.0.0.1:8765/`.
+Use `fluffle dashboard --serve` for the live dashboard on loopback (port 8765 by default).
+The terminal prints a per-launch access URL; `--open` opens the same URL in your browser.
+Treat this URL as a password. Anyone who has it can use the live dashboard until the server stops.
 Use `fluffle dashboard` to write a read-only HTML snapshot to the state folder.
 The live dashboard can start and stop reviews, stream logs, and open reports.
 [User journeys](USER-JOURNEYS.md#shipped) · [Features](FEATURES.md#dashboard)
 
-The live dashboard does not authenticate local users. Any program or user on the same
-machine that can reach the port can read reports and start reviews on your profiles. Use it
-only on a machine where you are the only user ([roadmap 2.8](../ROADMAP.md#2-release-blocking-fixes)).
+The live dashboard requires its random per-launch token on every page, API, report, and log
+request. POST requests also require an exact same-origin `Origin` and `Sec-Fetch-Site: same-origin`.
+Keep the access URL private. A user or program that obtains it can read reports and start reviews
+until the server stops; restarting creates a new token.
 
 ## Layout
 
@@ -138,8 +141,9 @@ These are verified by tests; the live run is roadmap step 4.3.
 - The live view supports keyboard navigation, visible focus, announced status
   changes, and long reports on narrow screens. Refresh keeps the selected run
   and log position. Snapshots remain read-only.
-- The live dashboard stays on loopback. Write actions keep the Host check and
-  `X-Fluffle` header. Render provider output as text and keep credentials and
+- The live dashboard stays on loopback. Every endpoint requires the per-launch token; POST
+  actions also pass the Host check, `X-Fluffle` header, exact Origin, and same-origin Fetch Metadata.
+  Render provider output as text and keep credentials and
   private source out of browser state beyond what the user needs to view.
 
 [Request model](ARCHITECTURE.md#multi-review-requests) ·

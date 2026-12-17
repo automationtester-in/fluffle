@@ -339,10 +339,12 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 
 `fluffle dashboard` writes a read-only `dashboard.html` into the state directory. It has no network dependencies and links to report files by relative path, so move them together.
 
-`fluffle dashboard --serve` serves a live page on `http://127.0.0.1:8765/`.
+`fluffle dashboard --serve` serves a live page on loopback (port 8765 by default). It prints a
+per-launch access URL and opens that URL with `--open`. Treat the URL as a password and do not
+share it: anyone who has it can use the live dashboard until the server stops.
 
 - Loopback only. Requests with any other `Host` header are refused, which blocks DNS-rebinding attacks.
-- No per-user authentication. Another user or program on the same machine can use it. Run it only on a machine where you are the only user (roadmap 2.8).
+- A random token for this launch is required on every page, API, report, and log request. POST requests also require a same-origin `Origin` and `Sec-Fetch-Site` value.
 - Refreshes review history every four seconds and streams logs for active reviews.
 - Starts and stops reviews through the local server. **Run again with same scope** repeats the saved scope options on the current checkout and profile.
 - Creates and manages grouped review requests.

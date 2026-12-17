@@ -895,7 +895,7 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
         settings_loaded=getattr(args, "settings_loaded", False),
         docker_context_override=bool(_docker_context(args)),
     )
-    url = f"http://127.0.0.1:{args.port}/"
+    url = f"http://127.0.0.1:{args.port}/?token={server.dashboard_token}"
     print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
     if args.open:
         webbrowser.open(url)
