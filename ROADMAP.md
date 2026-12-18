@@ -232,11 +232,16 @@ In order.
 
 ## Milestone 0.2: a second provider
 
+Scrubbed reviewer pilots may run in parallel with 0.0.1 hardening. They do not change
+the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which-reviewers-can-run-for-free).
+
 1. **PR-Agent pilot** ([plan](docs/PR-AGENT.md)). With an approved model endpoint and a
    scrubbed patch, verify a completed result, malformed or missing output, model and
    credential failures, clipped coverage, outbound destinations, and reported usage.
    Compare known-defect and clean cases against CodeRabbit on the same saved change.
    AC: a written pilot report with pass or fail per criterion.
+   [Offline results](docs/PR-AGENT.md#pilot-status) cover simulated responses. Live
+   model verification and the same-change comparison remain open.
 2. **Provider in requests.** Add an explicit provider and profile to attempts. One request
    can hold a CodeRabbit and a PR-Agent attempt; evidence shows the context each received,
    whether it completed, coverage, and reuse. CodeRabbit-only requests keep working.
