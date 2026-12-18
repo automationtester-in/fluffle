@@ -733,6 +733,12 @@ class CheckConfigAndDoctorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.ws = Workspace(self)
 
+    def test_check_config_includes_review_limits(self) -> None:
+        (self.ws.state.root / "reviewers.toml").write_text("max_parallel = 3")
+        rc, cap = run(self.ws.argv("check-config"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Up to 3 reviewers", cap.text)
+
     def test_check_config_lists_mappings(self) -> None:
         rc, cap = run(self.ws.argv("check-config"))
         self.assertEqual(rc, 0)

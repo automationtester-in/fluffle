@@ -230,6 +230,40 @@ In order.
     it resumes when the threshold is met; an unrecognized lock is never removed automatically.
     Tests cover wait, resume, and stale-lock diagnosis without invoking CodeRabbit or Docker.
 
+## Review automation and resource controls
+
+Owner priority, in parallel with release hardening. Apply the same saved policy to every
+local repository and incoming PR reviewed through Fluffle. Keep remote access opt-in.
+See [configuration and limitations](docs/SCANNERS.md) and the
+[research checklist](docs/REVIEWER-RESEARCH.md#review-every-15-days).
+Clean and defective synthetic controls exercised all nine static adapters in Docker.
+PR-Agent has a local adapter. Live model and prompt-injection checks remain open.
+
+- [x] **Review policy.** Configure once outside reviewed checkouts. Select checks by
+  repository contents, run applicable checks automatically across CLI, batch, grouped
+  and dashboard reviews, and report skipped, failed, partial and completed checks separately.
+  Avoid duplicate work for identical saved inputs and show a compact summary.
+- [x] **Isolated security and quality checks.** Integrate OpenGrep, Trivy, OSV-Scanner,
+  zizmor, Semgrep CE, Bandit, Gitleaks, Ruff and ShellCheck. Evaluate reviewdog for
+  changed-line filtering. Use pinned tools and trusted rules, read-only inputs, no
+  repository scripts, no network or credentials for offline scans, bounded resources,
+  and explicit database freshness. Verify each tool with clean and defective fixtures.
+- [ ] **Additional reviewers.** Integrate PR-Agent and assess RoboRev, Kodus, Vercel
+  OpenReview and Aider under the same policy. Gate hosted access, model costs and
+  fallback choices on explicit configuration. Keep credentials outside evidence and
+  isolate each runner. Test failure, prompt injection, scope and permission boundaries.
+- [x] **Adaptive scheduling.** Recheck CPU pressure and available RAM before starting
+  another reviewer, even with high configured parallelism. Bound simultaneous work
+  across processes, explain waits and resume when capacity returns. Test load changes.
+- [x] **Measured usage.** At onboarding show resource settings and available measurements.
+  After each review report elapsed time, CPU, memory, tokens and actual cost when known.
+  Distinguish unknown measurements from zero. Preserve per-tool evidence without flooding users.
+- [x] **Reviewer research every 15 days.** Recheck security advisories, license, data
+  handling, maintenance, resource use and quality on scrubbed fixtures. Recommend additions
+  and upgrades with evidence before enabling them.
+- [ ] **Later, pre-run estimates.** Once enough comparable measurements exist, show likely
+  duration, resource use and cost before dispatch, with sample size and uncertainty.
+
 ## Milestone 0.2: a second provider
 
 Scrubbed reviewer pilots may run in parallel with 0.0.1 hardening. They do not change

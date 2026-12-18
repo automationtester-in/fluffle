@@ -1,0 +1,221 @@
+"""Isolated tests for supplemental scanner Docker execution."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fluffle import docker
+
+
+class FakeProcess:
+    def __init__(self, output: bytes = b'{"ok":true}\n', *, running_once: bool = False) -> None:
+        self.stdout = io.BytesIO(output)
+        self.returncode = None if running_once else 0
+        self.running_once = running_once
+        self.terminated = False
+        self.killed = False
+        self.poll_count = 0
+
+    def poll(self):
+        if self.running_once and self.poll_count == 0:
+            self.poll_count += 1
+            return None
+        if self.running_once and not self.terminated:
+            return self.returncode
+        return self.returncode if self.returncode is not None else 0
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = -15
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        return self.returncode or 0
+
+
+class DockerCheckTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.temp.name)
+
+    def tearDown(self) -> None:
+        self.temp.cleanup()
+
+    def test_run_check_uses_pinned_local_hardened_invocation_and_returns_stats(self) -> None:
+        process = FakeProcess()
+        stats_row = {"CPUPerc": "15.25%", "MemUsage": "4.0MiB / 10MiB"}
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process) as popen,
+            patch.object(
+                docker.subprocess,
+                "run",
+                return_value=type("R", (), {"returncode": 0, "stdout": json.dumps(stats_row)})(),
+            ),
+        ):
+            code, output, stats = docker.run_check(
+                "a" * 64, self.repo, ["scan", "--json"], cpus=1.5, memory_mb=512, timeout=5, cancellation=None
+            )
+        command = popen.call_args.args[0]
+        self.assertEqual(code, 0)
+        self.assertEqual(output, '{"ok":true}\n')
+        self.assertEqual(stats["cpu_percent"], 15.25)
+        self.assertEqual(stats["peak_memory_mb"], 4)
+        for expected in (
+            "unix:///var/run/docker.sock",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=128",
+            "--cpus=1.5",
+            "--memory=512m",
+            "target=/scan,readonly",
+            "--workdir=/scan",
+        ):
+            self.assertTrue(any(expected in arg for arg in command), expected)
+        self.assertNotIn("DOCKER_HOST", popen.call_args.kwargs["env"])
+
+    def test_digest_and_missing_snapshot_validation(self) -> None:
+        with self.assertRaises(docker.DockerError):
+            docker.run_check("latest", self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None)
+        with self.assertRaises(ValueError):
+            docker.run_check("sha256:" + "a" * 64, self.repo, [], cpus=0, memory_mb=1, timeout=1, cancellation=None)
+        with patch.object(Path, "is_dir", return_value=False), self.assertRaises(docker.DockerError):
+            docker.run_check("sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None)
+
+    def test_missing_docker_is_reported(self) -> None:
+        with (
+            patch.object(docker.subprocess, "Popen", side_effect=FileNotFoundError),
+            self.assertRaises(docker.DockerError),
+        ):
+            docker.run_check("sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None)
+
+    def test_run_check_handles_process_that_exits_after_one_poll(self) -> None:
+        process = FakeProcess(running_once=True)
+        process.returncode = 0
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process),
+            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": ""})()),
+            patch.object(docker.time, "sleep"),
+        ):
+            code, output, _ = docker.run_check(
+                "sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None
+            )
+        self.assertEqual((code, output), (0, '{"ok":true}\n'))
+
+    def test_short_scan_metrics(self):
+        process = FakeProcess(b"[]\nFLUFFLE-STATS 0.025000 2048 0.050000\n")
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process) as popen,
+            patch.object(docker.subprocess, "run"),
+        ):
+            rc, output, stats = docker.run_check(
+                "a" * 64, self.repo, ["ruff", "check"], cpus=1, memory_mb=256, timeout=5, cancellation=None
+            )
+        self.assertIn("-I", popen.call_args.args[0])
+        self.assertEqual(
+            (rc, output, stats["cpu_seconds"], stats["cpu_percent"], stats["peak_memory_mb"]), (0, "[]", 0.025, 50, 2)
+        )
+
+    def test_cancellation_stops_container_and_returns_interrupted(self) -> None:
+        process = FakeProcess(running_once=True)
+        event = threading.Event()
+        event.set()
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process),
+            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": ""})()),
+        ):
+            code, _, _ = docker.run_check(
+                "sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=event
+            )
+        self.assertEqual(code, 130)
+        self.assertTrue(process.terminated)
+
+    def test_timeout_forces_kill_when_wait_does_not_finish(self) -> None:
+        process = FakeProcess(running_once=True)
+
+        def wait(*, timeout=None):
+            if timeout is not None:
+                raise docker.subprocess.TimeoutExpired("docker", timeout)
+            process.returncode = -9
+            return -9
+
+        process.wait = wait
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process),
+            patch.object(docker.time, "monotonic", side_effect=[0, 2]),
+            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": ""})()),
+        ):
+            code, _, _ = docker.run_check(
+                "sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None
+            )
+        self.assertEqual(code, 124)
+        self.assertTrue(process.killed)
+
+    def test_output_is_capped_and_stats_errors_are_ignored(self) -> None:
+        process = FakeProcess(b"x" * (docker._CHECK_OUTPUT_LIMIT + 4))
+        invalid = type("R", (), {"returncode": 0, "stdout": "not json"})()
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process),
+            patch.object(docker.subprocess, "run", return_value=invalid),
+        ):
+            _, output, stats = docker.run_check(
+                "sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None
+            )
+        self.assertEqual(len(output), docker._CHECK_OUTPUT_LIMIT)
+        self.assertTrue(stats["output_truncated"])
+
+    def test_output_overflow_stops_a_still_running_container(self) -> None:
+        process = FakeProcess(b"x" * (docker._CHECK_OUTPUT_LIMIT + 16384), running_once=True)
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=process),
+            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": ""})()),
+        ):
+            code, _, stats = docker.run_check(
+                "sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=5, cancellation=None
+            )
+        self.assertEqual(code, 124)
+        self.assertTrue(process.terminated)
+        self.assertTrue(stats["output_truncated"])
+
+    def test_measure_container_parses_memory_units_and_swallows_failures(self) -> None:
+        good = type("R", (), {"returncode": 0, "stdout": json.dumps({"CPUPerc": "1%", "MemUsage": "2GiB / 4GiB"})})()
+        with (
+            patch.object(docker.subprocess, "run", return_value=good),
+            patch.object(docker, "_CHECK_STATS_INTERVAL", 0.01),
+        ):
+            with docker.measure_container(None, "scan") as measured:
+                threading.Event().wait(0.04)
+        self.assertEqual(measured["cpu_percent"], 1)
+        self.assertEqual(measured["peak_memory_mb"], 2048)
+
+    def test_measure_container_tolerates_command_error(self) -> None:
+        with patch.object(docker.subprocess, "run", side_effect=OSError("offline")):
+            with docker.measure_container("ctx", "scan") as measured:
+                pass
+        self.assertIsNone(measured["cpu_percent"])
+
+    def test_measure_container_ignores_unknown_memory_units(self) -> None:
+        bad = type(
+            "R",
+            (),
+            {"returncode": 0, "stdout": json.dumps({"CPUPerc": "1%", "MemUsage": "unknown / 4MiB"})},
+        )()
+        with patch.object(docker.subprocess, "run", return_value=bad):
+            with docker.measure_container(None, "scan") as measured:
+                pass
+        self.assertIsNone(measured["peak_memory_mb"])
+
+
+if __name__ == "__main__":
+    unittest.main()

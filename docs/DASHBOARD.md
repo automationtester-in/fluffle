@@ -155,3 +155,10 @@ These are verified by tests; the live run is roadmap step 4.3.
 
 [Request model](ARCHITECTURE.md#multi-review-requests) ·
 [Roadmap](../ROADMAP.md)
+
+## Review measurements
+
+Setup shows the [review policy](SCANNERS.md) and latest available summary.
+Expand the summary in a run's Report cell to inspect individual check outcomes,
+durations, resource samples and validated findings. Missing samples are unknown.
+Private evidence can contain file names. Keep exported dashboards private.

@@ -5,8 +5,7 @@ The dedicated CLI guides cover the default reviewer and the selected pilot.
 
 ## Which reviewers can run for free?
 
-Plan terms checked on 18 December 2026. These are vendor terms. Fluffle currently runs
-CodeRabbit only. A free software license can still leave model and hosting costs.
+Plan terms checked on 18 December 2026. These are vendor terms. CodeRabbit is the primary reviewer. A free software license can still leave model and hosting costs.
 
 | Reviewer | What the free option covers | Fit for a second review |
 | --- | --- | --- |
@@ -36,3 +35,22 @@ Do not install an app or send a private patch to a service without authorization
 
 The research describes fit and documented capabilities. Compare review quality on a shared
 set of scrubbed changes before making claims about which tool finds more defects.
+
+## Review every 15 days
+
+Compare new releases and advisories against the [installed tools](SCANNERS.md).
+Record provenance, license changes, maintenance, telemetry, privileges, model charges,
+coverage, false positives and measured resources. Test clean, defective and malformed
+synthetic inputs offline before recommending a pin change. Keep upgrade decisions
+separate from database refreshes. Fluffle does not silently update local images.
+
+- [reviewdog](https://github.com/reviewdog/reviewdog) can filter results to changed
+  lines. It supplies no additional detector. Keep complete findings until diff
+  filtering preserves evidence for omitted lines. Avoid write-capable reporters.
+- [RoboRev](https://www.roborev.io/) coordinates coding agents. Require a bounded
+  read-only adapter without daemon credentials or repository tool execution first.
+- [Aider](https://aider.chat/) supports editing and commands. Evaluate query-only
+  mode on a frozen patch with a verified local endpoint and no workspace writes.
+- Kodus requires deployment and model decisions. Vercel OpenReview requires app
+  installation and a webhook service. Neither has repository access through Fluffle.
+  Assess permissions, revocation, retention and costs before any hosted pilot.

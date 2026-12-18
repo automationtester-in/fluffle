@@ -332,14 +332,16 @@ assert.equal(stop.dataset.stop, "run-1");
         code = dashboard._TEMPLATE.split("function renderSetup() {", 1)[1].split("function showSignIn()", 1)[0]
         harness = r"""
 const assert = require("node:assert/strict");
-const elements = Object.fromEntries(["setup-root-form", "setup-configured", "setup-sign-in", "setup-root-display",
+const elements = Object.fromEntries(["review-policy",
+  "setup-root-form", "setup-configured", "setup-sign-in", "setup-root-display",
   "setup-panel", "overview", "setup-auth-profile", "setup-profile-status", "setup-map-profile",
   "setup-map-form", "setup-auth-status", "setup-login-command", "setup-login-copy", "setup-auth-check"]
   .map((id) => [id, {hidden: false, disabled: false, value: "", textContent: "", dataset: {},
     nextElementSibling: null, before() {}}]));
 elements["setup-panel"].nextElementSibling = elements.overview;
 const $ = (id) => elements[id];
-const DATA = {settings_error: "invalid config", setup: {ready: false, root: "/repos", profiles: {}}, profiles: []};
+const DATA = {review_policy:"2 slots", settings_error: "invalid config",
+  setup: {ready: false, root: "/repos", profiles: {}}, profiles: []};
 let repoCheck = null, pendingProfileSelection = "";
 const checkingSignIn = new Set(), signInResults = new Map();
 function fillSetupProfiles() {}
@@ -349,6 +351,7 @@ function updateMappingControls() {}
         result = subprocess.run(
             ["node", "-"],
             input=harness + "function renderSetup() {" + code + "renderSetup();\n"
+            'assert.equal($("review-policy").textContent, "2 slots");\n'
             'assert.equal($("setup-root-form").hidden, true);\n'
             'assert.equal($("setup-configured").hidden, true);\n',
             text=True,

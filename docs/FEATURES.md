@@ -145,3 +145,12 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - Review containers have no CPU, memory, or process limits.
 - Nothing prunes old reports, launch logs, saved inputs, or create-fence containers. Retained
   review logs are deleted after seven days.
+
+## Optional review checks
+
+[Private review policy](SCANNERS.md) applies to CLI, batch and dashboard reviews.
+Choose Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep, Semgrep CE, Trivy or
+OSV-Scanner, with an experimental local PR-Agent adapter. Scanners require a local
+Linux Docker socket and compatible file access. Review evidence distinguishes skipped,
+partial and failed checks and reports measured time, CPU, RAM, tokens and cost where
+available. Static checks are advisory. Hosted reviewer integrations remain planned.

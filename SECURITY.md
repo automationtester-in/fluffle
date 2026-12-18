@@ -45,3 +45,11 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 
 If a credential leaks, revoke it with the provider, sign in again, and remove the exposed
 material from any shared Git history or copies.
+
+## Optional scanners
+
+Treat [scanner images and databases](docs/SCANNERS.md) as trusted software. Review
+their recipes, upstream releases, signatures where available, transitive packages,
+model provenance and database age before enabling them. Do not point private state
+inside a reviewed checkout. Check findings before acting. Neither a clean result nor
+a local image ID proves safety. No offline scanner receives the Docker socket.

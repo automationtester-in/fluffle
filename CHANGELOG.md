@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
+  experimental local PR-Agent checks, host CPU and RAM admission, and per-run usage
+  in the CLI and dashboard. Reuse completed checks within a grouped dispatch.
+
 - Protect the live dashboard with a random per-launch token on every endpoint. POST requests
   require same-origin `Origin` and `Sec-Fetch-Site` headers; the printed and opened URL carries
   the token and must be kept private. A private redirect page keeps the token out of browser

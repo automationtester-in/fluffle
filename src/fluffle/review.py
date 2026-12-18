@@ -10,13 +10,13 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import NamedTuple
 
-from fluffle import __version__, docker
+from fluffle import __version__, docker, policy
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
@@ -664,6 +664,7 @@ def run_review(
     on_create_settled: Callable[[], None] | None = None,
     start_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     worker_runtime: bool = False,
+    check_set: policy.CheckSet | None = None,
 ) -> int:
     if request_id is not None and not REQUEST_ID_RE.fullmatch(request_id):
         raise ConfigError("Invalid dashboard request ID. Start the review again from the dashboard.")
@@ -736,6 +737,8 @@ def run_review(
     if problem is not None:
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
+    plan = policy.load(state)
+    suite = check_set or policy.CheckSet()
     state.ensure_profile(sel.profile)
     if not worker_runtime:
         docker.build_image(docker_context, image, source_dir)
@@ -833,6 +836,8 @@ def run_review(
         rc = 1
         interrupted = False
         aborts.clear()
+        checks = {}
+        stats = {}
 
         try:
             options = {"cancellation": cancellation} if cancellation is not None else {}
@@ -846,7 +851,37 @@ def run_review(
                     options["on_create_settled"] = on_create_settled
                 if start_guard is not None:
                     options["start_guard"] = start_guard
-            rc = docker.run_container(cmd, log_path=state.running_log(request_id), on_abort=abort_container, **options)
+            if plan:
+                stop = policy.StopSignal(state, request_id, cancellation)
+                options["cancellation"] = stop
+                checks = suite.run(
+                    plan,
+                    state,
+                    sel.repo,
+                    stop,
+                    selection is not None or "--include-untracked" in review_args,
+                    base_commit,
+                )
+            with plan.slot(state, stop) if plan else nullcontext(True) as ready:
+                if ready:
+                    # Scanner and host-capacity waits can outlast the original Git checks.
+                    if plan and (admit_metadata(sel.repo) != admission or base_problem(sel.repo, review_args)):
+                        return _refuse_before_launch(
+                            state,
+                            request_id,
+                            cancellation,
+                            "Git metadata or the base changed during offline checks. Retry. No quota was used.",
+                        )
+                    with (
+                        docker.measure_container(docker_context, f"fluffle-{request_id}")
+                        if plan
+                        else nullcontext({}) as stats
+                    ):
+                        rc = docker.run_container(
+                            cmd, log_path=state.running_log(request_id), on_abort=abort_container, **options
+                        )
+                else:
+                    rc = docker.CANCELLED_BEFORE_START
             if rc == docker.CANCELLED_BEFORE_START or (
                 rc != 0 and cancellation is not None and cancellation.is_set() and aborts
             ):
@@ -950,6 +985,8 @@ def run_review(
         evidence["runner_image_id"] = image
     if base_commit is not None:
         evidence["requested_base_commit"] = base_commit
+    evidence.update(policy.metrics(stats, completion, duration, checks))
+    print(evidence["usage_summary"], file=sys.stderr)
     state.write_evidence(request_id, evidence)
 
     state.append_run(

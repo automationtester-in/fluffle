@@ -76,3 +76,12 @@ and profile. A native `fluffle pr-agent` command can expose provider-specific op
 In the shared flow, attach each result to the request for the frozen change
 and record which patch and context the provider received.
 [Dashboard request view](DASHBOARD.md#review-requests)
+
+## Local policy adapter
+
+The [local adapter](../tools/local-pr-agent/README.md) accepts a plain diff and
+uses a separately supplied GGUF model on container loopback. It is an experimental
+supplement to CodeRabbit. It does not implement a separate grouped provider.
+Mocked adapter tests cover report handling. Model quality, prompt injection
+resistance and real token reporting need live verification with a trusted model.
+No hosted fallback runs through this policy.

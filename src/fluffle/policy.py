@@ -1,0 +1,401 @@
+"""Trusted machine policy and one bounded set of offline checks per review."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import time
+import tomllib
+from contextlib import ExitStack
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from threading import Event, Lock
+
+from fluffle import admission, docker, scanners
+from fluffle.config import ConfigError
+from fluffle.gitenv import git_checkout_environment
+from fluffle.state import State
+
+_LIMITS = {
+    "max_parallel": (1, 16),
+    "max_cpu": (1, 100),
+    "min_free_mb": (0, 1048576),
+    "cpus": (1, 32),
+    "memory_mb": (128, 65536),
+    "timeout": (1, 3600),
+}
+_MAX_BYTES = 128 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Policy:
+    images: dict[str, str] = field(default_factory=dict)
+    max_parallel: int = 2
+    max_cpu: int = 90
+    min_free_mb: int = 768
+    cpus: int = 1
+    memory_mb: int = 1024
+    timeout: int = 180
+    database_dates: dict[str, date] = field(default_factory=dict)
+
+    def slot(self, state: State, cancel: Event | None):
+        return admission.admit(state.root / "admission", self.max_parallel, self.max_cpu, self.min_free_mb, cancel)
+
+    def describe(self) -> str:
+        checks = ", ".join(self.images) or "none"
+        return (
+            f"Offline checks: {checks}. Up to {self.max_parallel} reviewer{'s' if self.max_parallel != 1 else ''}. "
+            f"Wait at {self.max_cpu}% host CPU or below {self.min_free_mb} MiB available RAM. "
+            f"Each check: {self.cpus} CPU, {self.memory_mb} MiB, {self.timeout}s limit."
+        )
+
+
+def load(state: State) -> Policy | None:
+    path = state.root / "reviewers.toml"
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+        images = raw.pop("images", {})
+        if not isinstance(images, dict) or any(
+            name not in (*scanners.NAMES, "pr-agent")
+            or not isinstance(image, str)
+            or not re.fullmatch("sha256:[0-9a-f]{64}", image)
+            for name, image in images.items()
+        ):
+            raise ValueError
+        dates = raw.pop("database_dates", {})
+        if not isinstance(dates, dict) or any(
+            name not in {"trivy", "osv-scanner"} or type(day) is not date for name, day in dates.items()
+        ):
+            raise ValueError
+        for key, value in raw.items():
+            if key not in _LIMITS or type(value) is not int or not _LIMITS[key][0] <= value <= _LIMITS[key][1]:
+                raise ValueError
+        return Policy(images=images, database_dates=dates, **raw)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise ConfigError(f"Cannot load {path}. Check limits and pinned scanner image IDs in reviewers.toml.") from None
+
+
+def overview(state: State) -> str:
+    try:
+        policy = load(state)
+    except ConfigError as error:
+        return str(error)
+    return (
+        policy.describe()
+        if policy
+        else "CodeRabbit only. Configure offline checks and resource limits in reviewers.toml."
+    )
+
+
+def onboarding(state: State) -> str:
+    info = overview(state)
+    runs = state.read_runs()
+    evidence = state.read_evidence(runs[-1].get("request_id", "")) if runs else None
+    last = (evidence or {}).get(
+        "usage_summary"
+    ) or "No measurements yet. Time, CPU, RAM, tokens and cost appear after review."
+    return f"{info} Last run: {last}"
+
+
+def snapshot(repo: Path, dest: Path, include_untracked: bool) -> list[str]:
+    """Copy regular working files only. Never follow symlinks in any component."""
+    names = (
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "core.fsmonitor=false",
+                "ls-files",
+                "-z",
+                "--cached",
+                *(["--others", "--exclude-standard"] if include_untracked else []),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+            env=git_checkout_environment(),
+        )
+        .stdout.decode()
+        .split("\0")
+    )
+    if len(names) > 10001 or not hasattr(os, "O_NOFOLLOW"):
+        raise ValueError("Unsupported snapshot")
+    # The outer TemporaryDirectory stays private. Allow the container UID to
+    # traverse the bind mount even with a restrictive host umask.
+    dest.chmod(0o755)
+    files = []
+    remaining = _MAX_BYTES
+    for name in sorted(set(names) - {""}):
+        parts = name.split("/")
+        if any(p in {".git", "", "..", "."} for p in parts) or "\\" in name or not name.isprintable():
+            raise ValueError("Unsafe file name")
+        with ExitStack() as stack:
+            parent = os.open(repo, os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, parent)
+            try:
+                for part in parts[:-1]:
+                    parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    stack.callback(os.close, parent)
+                if not stat.S_ISREG(os.stat(parts[-1], dir_fd=parent, follow_symlinks=False).st_mode):
+                    continue
+                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            except FileNotFoundError:
+                continue
+            with os.fdopen(fd, "rb") as stream:
+                content = stream.read(remaining + 1)
+            remaining -= len(content)
+            if remaining < 0:
+                raise ValueError("Snapshot too large")
+            target = dest / name
+            directory = dest
+            for part in parts[:-1]:
+                directory /= part
+                directory.mkdir(exist_ok=True)
+                directory.chmod(0o755)
+            target.write_bytes(content)
+            target.chmod(0o444)
+            files.append(name)
+    return files
+
+
+def frozen_diff(repo: Path, dest: Path, base: str | None) -> bytes:
+    """Use an isolated Git index, without the source repository's hooks or filter commands."""
+    if not base or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
+        raise ValueError("A resolved base commit is required")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
+
+    def git(cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, check=True, timeout=30).stdout
+
+    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    with tempfile.TemporaryDirectory() as directory:
+        git(directory, "init", "--bare", "--template=", "--object-format=" + ("sha1" if len(base) == 40 else "sha256"))
+        env.update(GIT_DIR=directory, GIT_WORK_TREE=str(dest), GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+        git(dest, "read-tree", base)
+        git(dest, "-c", "core.fileMode=false", "add", "--all", "--force", "--", ".")
+        patch = git(dest, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--")
+    if len(patch) > 2 * 1024 * 1024 or b"Binary files " in patch:
+        raise ValueError("Unsupported patch")
+    return patch
+
+
+def agent_result(rc: int, output: str) -> dict:
+    result = json.loads(output)
+    coverage = result["coverage"]
+    issues = result["review"]["key_issues_to_review"]
+    if (
+        rc
+        or not isinstance(result.get("usage"), dict)
+        or not isinstance(issues, list)
+        or type(coverage["total_chunks"]) is not int
+        or coverage["total_chunks"] < 1
+        or type(coverage["failed_chunks"]) is not int
+        or not isinstance(coverage["files_not_reviewed"], list)
+        or not isinstance(coverage["files_partially_reviewed"], list)
+    ):
+        raise ValueError("No valid review")
+    partial = bool(coverage["failed_chunks"] or coverage["files_not_reviewed"] or coverage["files_partially_reviewed"])
+    findings = []
+    for issue in issues[:100]:
+        row = scanners.finding(issue["relevant_file"].strip(), issue["start_line"], "pr-agent")
+        if not row:
+            raise ValueError("Invalid finding")
+        findings.append(row)
+    return {
+        "status": "partial" if partial else "findings" if issues else "clean",
+        "count": len(issues),
+        "findings": findings,
+        "tokens": metrics({}, result, 0, {})["usage"]["tokens"],
+        "omitted_files": len(coverage["files_not_reviewed"]),
+        "partial_files": len(coverage["files_partially_reviewed"]),
+    }
+
+
+class StopSignal:
+    """Combine grouped cancellation with a stop marker written by another process."""
+
+    def __init__(self, state: State, request_id: str, event: Event | None):
+        self.state = state
+        self.request_id = request_id
+        self.event = event or Event()
+
+    def is_set(self):
+        return self.event.is_set() or self.state.cancel_requested(self.request_id)
+
+    def wait(self, seconds):
+        return self.event.wait(seconds)
+
+
+_CONTROLS = {
+    ".gitleaks.toml",
+    ".gitleaksignore",
+    ".semgrepignore",
+    ".opengrepignore",
+    "trivy.yaml",
+    "trivy-secret.yaml",
+    "osv-scanner.toml",
+    ".bandit",
+    ".ignore",
+}
+
+
+class CheckSet:
+    """Share completed results across profiles dispatched together for a frozen request."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.results: dict[str, dict] = {}
+        self.plan = None
+
+    def run(
+        self,
+        policy: Policy,
+        state: State,
+        repo: Path,
+        cancel: Event | None,
+        include_untracked: bool,
+        base: str | None = None,
+    ) -> dict:
+        if not policy.images:
+            return {}
+        with self.lock:
+            if self.results and self.plan == policy:
+                return {name: {**row, "reused": True} for name, row in self.results.items()}
+            results = {}
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "source"
+                dest.mkdir()
+                try:
+                    files = snapshot(repo, dest, include_untracked)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return {name: {"status": "failed", "reason": "snapshot unavailable"} for name in policy.images}
+                # Capture the model input before excluding local scanner configuration.
+                patch = None
+                if "pr-agent" in policy.images:
+                    try:
+                        patch = frozen_diff(repo, dest, base)
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        pass
+                for file in files:
+                    if Path(file).name.lower() in _CONTROLS:
+                        (dest / file).unlink()
+                files = [file for file in files if Path(file).name.lower() not in _CONTROLS]
+                for name, image in policy.images.items():
+                    mount = dest
+                    extra = {}
+                    if name == "pr-agent":
+                        try:
+                            if patch is None:
+                                raise ValueError
+                            mount = dest.parent / "patch"
+                            mount.mkdir()
+                            mount.chmod(0o755)
+                            (mount / "change.diff").write_bytes(patch)
+                            (mount / "change.diff").chmod(0o444)
+                        except (OSError, ValueError, subprocess.SubprocessError):
+                            results[name] = {
+                                "status": "failed",
+                                "reason": "cannot capture review diff, check base and size",
+                            }
+                            continue
+                        extra["patch_sha256"] = hashlib.sha256(patch).hexdigest()
+                        args = ["/opt/fluffle/review"] if patch else None
+                    else:
+                        args = scanners.arguments(name, files)
+                    if not args:
+                        results[name] = {"status": "skipped", "reason": "no matching files"}
+                        continue
+                    with policy.slot(state, cancel) as ready:
+                        if not ready:
+                            results[name] = {"status": "cancelled"}
+                            continue
+                        start = time.monotonic()
+                        try:
+                            rc, output, stats = docker.run_check(
+                                image,
+                                mount,
+                                args,
+                                cpus=policy.cpus,
+                                memory_mb=policy.memory_mb,
+                                timeout=policy.timeout,
+                                cancellation=cancel,
+                            )
+                            row = agent_result(rc, output) if name == "pr-agent" else scanners.parse(name, rc, output)
+                            if stats.get("output_truncated"):
+                                row["status"] = "partial"
+                            row.update(stats, exit_code=rc)
+                        except (
+                            docker.DockerError,
+                            OSError,
+                            ValueError,
+                            RecursionError,
+                            KeyError,
+                            TypeError,
+                            AttributeError,
+                        ):
+                            row = {"status": "failed", "reason": "check unavailable"}
+                        if name in {"trivy", "osv-scanner"}:
+                            day = policy.database_dates.get(name)
+                            row["database_date"] = str(day) if day else None
+                            if not day or not 0 <= (datetime.now(UTC).date() - day).days <= 7:
+                                row["reason"] = "database date unknown, stale or invalid"
+                                if row["status"] in {"clean", "findings"}:
+                                    row["status"] = "partial"
+                        results[name] = {
+                            **row,
+                            **extra,
+                            "image": image,
+                            "duration_seconds": round(time.monotonic() - start, 3),
+                        }
+            if all(row["status"] in {"clean", "findings", "skipped"} for row in results.values()):
+                self.results = results
+                self.plan = policy
+            return results
+
+
+def metrics(stats: dict, completion: dict, seconds: float, checks: dict) -> dict:
+    usage = completion.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    tokens = usage.get("totalTokens", usage.get("total_tokens"))
+    cost = usage.get("costUsd")
+    if type(tokens) is not int or tokens < 0:
+        tokens = None
+    if type(cost) not in (float, int) or not 0 <= cost < math.inf:
+        cost = None
+    values = {"cpu_percent": None, "peak_memory_mb": None, **stats, "tokens": tokens, "cost_usd": cost}
+
+    def show(key, unit):
+        return "unknown" if values[key] is None else f"{values[key]:g}{unit}"
+
+    summary = (
+        f"Review {seconds:g}s · CodeRabbit CPU {show('cpu_percent', '%')} · peak RAM {show('peak_memory_mb', ' MiB')} "
+        f"· tokens {show('tokens', '')} · cost {show('cost_usd', ' USD')}"
+    )
+    for name, row in checks.items():
+        if row["status"] != "skipped":
+            summary += f" · {name} {row['status']}"
+            if row.get("count"):
+                summary += f" ({row['count']})"
+            if row.get("reused"):
+                summary += " (reused)"
+            elif "duration_seconds" in row:
+                summary += f" {row['duration_seconds']:g}s"
+                if row.get("cpu_percent") is not None:
+                    summary += f" CPU {row['cpu_percent']:g}%"
+                if row.get("peak_memory_mb") is not None:
+                    summary += f" RAM {row['peak_memory_mb']:g} MiB"
+            if row.get("tokens") is not None:
+                summary += f" {row['tokens']} tokens"
+    return {"usage": values, "checks": checks, "usage_summary": summary}
