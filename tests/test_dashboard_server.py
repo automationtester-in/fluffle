@@ -26,8 +26,10 @@ from fluffle import dashboard, docker, onboard
 from fluffle import grouped as grouped_review
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
+from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, utc_iso
 from tests.support import Workspace
+from tests.test_request_store import git
 
 
 class Server:
@@ -380,6 +382,92 @@ function updateMappingControls() {}
             status, body = self.srv.request("GET", "/api/requests")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"requests": []})
+
+    def test_request_warning_stays_outside_the_saved_request_hidden_overview(self) -> None:
+        html = dashboard._TEMPLATE
+        warning = html.index('<p class="small" id="request-warning"')
+        overview = html.index('<div class="overview" id="overview">')
+        self.assertLess(warning, overview)
+        hidden_request_view = html.split("body.request-page :is(", 1)[1].split("){display:none}", 1)[0]
+        self.assertNotIn("#request-warning", hidden_request_view)
+        self.assertIn(
+            "body.request-page #request-warning:not([hidden]){position:sticky;top:0;z-index:6;"
+            "max-height:min(30vh,12rem);overflow-y:auto}",
+            html,
+        )
+        self.assertIn('<p class="small" id="request-warning" role="status" tabindex="0" hidden></p>', html)
+        self.assertIn("body.request-page #request-warning:not([hidden]){top:56px}", html)
+        self.assertIn("body.request-page:has(.rail.open) #request-warning:not([hidden]){position:static}", html)
+        self.assertEqual(html.count("html:has(body.request-page #request-warning:not([hidden]))"), 2)
+        self.assertNotIn("body.request-page:has(#request-warning:not([hidden])) :is(", html)
+
+    def test_dashboard_skips_a_bad_request_and_keeps_valid_attempt_stop_data(self) -> None:
+        repo = self.ws.root / "projects/app"
+        shutil.rmtree(repo / ".git")
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        store = RequestStore(self.ws.state)
+        valid = store.create(repo, "projects/app", base="HEAD", profiles=["team-a"])
+        run = store.runs(valid["id"])[0]
+        store.update_run(valid["id"], run["id"], status="running")
+        self.ws.state.mark_running(
+            run["id"],
+            {
+                "pid": os.getpid(),
+                "request_id": run["id"],
+                "profile": "team-a",
+                "repository": "projects/app",
+                "status": "running",
+                "started_at_utc": utc_iso(),
+            },
+        )
+        damaged = store.create(repo, "projects/damaged", base="HEAD")
+        wrong_shape = store.create(repo, "projects/wrong-shape", base="HEAD")
+        (store.records / damaged["id"] / "request.json").write_text('{"id":', encoding="utf-8")
+        (store.records / wrong_shape["id"] / "request.json").write_text(
+            json.dumps(["not", "an", "object"]), encoding="utf-8"
+        )
+
+        status, body = self.srv.request("GET", "/api/data")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual([request["id"] for request in data["requests"]], [valid["id"]])
+        self.assertEqual(data["live"][0]["grouped_request_id"], valid["id"])
+        self.assertEqual(len(data["request_warnings"]), 2)
+        self.assertIn(damaged["id"], " ".join(data["request_warnings"]))
+        self.assertIn(wrong_shape["id"], " ".join(data["request_warnings"]))
+
+        status, body = self.srv.request("GET", "/api/requests")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual([request["id"] for request in payload["requests"]], [valid["id"]])
+        self.assertEqual(len(payload["warnings"]), 2)
+        self.assertIn(damaged["id"], " ".join(payload["warnings"]))
+        self.assertIn(wrong_shape["id"], " ".join(payload["warnings"]))
+
+        status, body = self.srv.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(damaged["id"].encode(), body)
+        self.assertIn(wrong_shape["id"].encode(), body)
+        self.assertIn(b"request-warning", body)
+
+        grouped = mock.Mock()
+        grouped.stop.return_value = {run["id"]: {"stop_requested": True}}
+        action_server = Server(self, self.ws, command_prefix=["python3"], grouped=grouped)
+        status, body = action_server.post(f"/api/requests/{valid['id']}/stop/{run['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)[run["id"]]["stop_requested"], True)
+        grouped.stop.assert_called_once_with(valid["id"], run["id"])
+
+        (store.records / damaged["id"] / "request.json").write_text(json.dumps(damaged), encoding="utf-8")
+        (store.records / wrong_shape["id"] / "request.json").write_text(json.dumps(wrong_shape), encoding="utf-8")
+        status, body = self.srv.request("GET", "/api/data")
+        self.assertEqual(status, 200)
+        self.assertNotIn("request_warnings", json.loads(body))
 
 
 class GroupedEndpointTests(unittest.TestCase):

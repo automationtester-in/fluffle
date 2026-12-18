@@ -124,6 +124,8 @@ fluffle request stop REQUEST_ID RUN_ID     # one attempt
 `request start` requires at least one `--profile` and waits until every attempt finishes.
 All `request` commands print JSON. `request stop` returns an object keyed by run ID.
 Each result reports `stop_requested`, `docker_confirmed`, and the saved `status`.
+`request list` skips damaged saved-request records and prints a warning to stderr; valid
+requests remain in the JSON output.
 Queued attempts are marked stopped without Docker. For a running attempt, Fluffle
 records stop intent before contacting the Docker daemon saved for that attempt. If
 Docker cannot confirm a stop, Fluffle still returns the recorded intent. An explicit

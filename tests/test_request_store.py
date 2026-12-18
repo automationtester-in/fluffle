@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -199,6 +201,91 @@ class RequestStoreTests(unittest.TestCase):
         self.assertNotIn("pack", stored)
         self.assertNotIn("patch", stored)
         self.assertNotIn("source_path", stored)
+
+    def test_list_skips_invalid_json_and_wrong_shaped_records_with_named_warnings(self) -> None:
+        older = self.store.create(self.repo, "example/older", base="HEAD")
+        invalid_json = self.store.create(self.repo, "example/invalid-json", base="HEAD")
+        wrong_shape = self.store.create(self.repo, "example/wrong-shape", base="HEAD")
+        missing_field = self.store.create(self.repo, "example/missing", base="HEAD")
+        mismatched_id = self.store.create(self.repo, "example/mismatched", base="HEAD")
+        wrong_type = self.store.create(self.repo, "example/wrong-type", base="HEAD")
+        wrong_text_field = self.store.create(self.repo, "example/wrong-text-field", base="HEAD")
+        wrong_scope_flag = self.store.create(self.repo, "example/wrong-scope-flag", base="HEAD")
+        wrong_checksum = self.store.create(self.repo, "example/wrong-checksum", base="HEAD")
+        unreadable = self.store.create(self.repo, "example/unreadable", base="HEAD")
+        invalid_encoding = self.store.create(self.repo, "example/invalid-encoding", base="HEAD")
+        oversized_integer = self.store.create(self.repo, "example/oversized-integer", base="HEAD")
+        newer = self.store.create(self.repo, "example/newer", base="HEAD")
+
+        for request, created in ((older, "2026-01-01T00:00:00Z"), (newer, "2026-02-01T00:00:00Z")):
+            path = self.store.records / request["id"] / "request.json"
+            path.write_text(
+                json.dumps({**self.store._read(request["id"]), "created_at_utc": created}), encoding="utf-8"
+            )
+        (self.store.records / invalid_json["id"] / "request.json").write_text("{truncated", encoding="utf-8")
+        (self.store.records / wrong_shape["id"] / "request.json").write_text("[]", encoding="utf-8")
+        missing_path = self.store.records / missing_field["id"] / "request.json"
+        missing_path.write_text(json.dumps({"id": missing_field["id"]}), encoding="utf-8")
+        mismatched_path = self.store.records / mismatched_id["id"] / "request.json"
+        mismatched_path.write_text(json.dumps({**self.store._read(mismatched_id["id"]), "id": "req-other"}))
+        wrong_type_path = self.store.records / wrong_type["id"] / "request.json"
+        wrong_type_path.write_text(json.dumps({**self.store._read(wrong_type["id"]), "local": 1}), encoding="utf-8")
+        wrong_text_path = self.store.records / wrong_text_field["id"] / "request.json"
+        wrong_text_path.write_text(
+            json.dumps({**self.store._read(wrong_text_field["id"]), "repository": []}), encoding="utf-8"
+        )
+        wrong_flag_path = self.store.records / wrong_scope_flag["id"] / "request.json"
+        wrong_flag_path.write_text(
+            json.dumps({**self.store._read(wrong_scope_flag["id"]), "include_untracked": 1}), encoding="utf-8"
+        )
+        wrong_checksum_path = self.store.records / wrong_checksum["id"] / "request.json"
+        wrong_checksum_path.write_text(
+            json.dumps({**self.store._read(wrong_checksum["id"]), "patch_sha256": []}), encoding="utf-8"
+        )
+        (self.store.records / invalid_encoding["id"] / "request.json").write_bytes(b"\xff")
+        huge_integer_path = self.store.records / oversized_integer["id"] / "request.json"
+        huge_integer_path.write_text('{"value":' + ("9" * 5000) + "}", encoding="utf-8")
+        unreadable_path = self.store.records / unreadable["id"] / "request.json"
+        original_read_text = Path.read_text
+
+        def read_text(path: Path, *args, **kwargs):
+            if path == unreadable_path:
+                raise PermissionError("private path detail")
+            return original_read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read_text):
+            warnings = []
+            rows = self.store.list(on_invalid=warnings.append)
+
+        self.assertEqual([row["id"] for row in rows], [newer["id"], older["id"]])
+        self.assertEqual(
+            sorted(warnings),
+            sorted(
+                [
+                    f"Skipping invalid saved request {request['id']}/request.json."
+                    for request in (
+                        invalid_json,
+                        wrong_shape,
+                        missing_field,
+                        mismatched_id,
+                        wrong_type,
+                        wrong_text_field,
+                        wrong_scope_flag,
+                        wrong_checksum,
+                        unreadable,
+                        invalid_encoding,
+                        oversized_integer,
+                    )
+                ]
+            ),
+        )
+        self.assertNotIn("private path detail", " ".join(warnings))
+
+        (self.store.records / invalid_json["id"] / "request.json").write_text("{truncated", encoding="utf-8")
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.store.list()
+        self.assertIn(invalid_json["id"], stderr.getvalue())
 
     def test_identical_revisions_reuse_pack_with_independent_patches(self) -> None:
         first = self.store.create(self.repo, "example/repo", base="HEAD")

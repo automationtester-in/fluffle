@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -524,15 +525,43 @@ class RequestStore:
     def _read(self, request_id: str) -> dict:
         self._validate_id(request_id)
         try:
-            return json.loads((self.records / request_id / "request.json").read_text(encoding="utf-8"))
+            row = json.loads((self.records / request_id / "request.json").read_text(encoding="utf-8"))
         except FileNotFoundError:
             raise ConfigError(f"unknown request: {request_id}") from None
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise ConfigError(f"saved request '{request_id}' is unreadable: {exc}") from None
+        if not isinstance(row, dict):
+            raise ConfigError(f"saved request '{request_id}' must be a JSON object")
+        missing = [key for key in _PUBLIC_KEYS if key not in row]
+        if missing:
+            raise ConfigError(f"saved request '{request_id}' is missing required fields")
+        if row["id"] != request_id:
+            raise ConfigError(f"saved request '{request_id}' has a mismatched ID")
+        for key in ("id", "repository", "provider_origin", "base", "head", "created_at_utc"):
+            if not isinstance(row[key], str):
+                raise ConfigError(f"saved request '{request_id}' has an invalid {key}")
+        if type(row["local"]) is not bool or type(row["include_untracked"]) is not bool:
+            raise ConfigError(f"saved request '{request_id}' has invalid scope flags")
+        if row["patch_sha256"] is not None and not isinstance(row["patch_sha256"], str):
+            raise ConfigError(f"saved request '{request_id}' has an invalid patch checksum")
+        return row
 
     def read(self, request_id: str) -> dict:
         return _public(self._read(request_id))
 
-    def list(self) -> list[dict]:
-        rows = [self.read(path.parent.name) for path in self.records.glob("req-*/request.json")]
+    def list(self, on_invalid: Callable[[str], None] | None = None) -> list[dict]:
+        """Return valid saved requests, warning and continuing past damaged records."""
+        rows = []
+        for path in self.records.glob("req-*/request.json"):
+            request_id = path.parent.name
+            try:
+                rows.append(self.read(request_id))
+            except ConfigError:
+                warning = f"Skipping invalid saved request {request_id}/request.json."
+                if on_invalid is None:
+                    print(f"warning: {warning}", file=sys.stderr)
+                else:
+                    on_invalid(warning)
         return sorted(rows, key=lambda row: row["created_at_utc"], reverse=True)
 
     @contextmanager

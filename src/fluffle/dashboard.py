@@ -180,6 +180,7 @@ def collect(
 
     # Read run history before request metadata so a just-finished grouped request is visible
     # when its run appears in the history index during the same dashboard poll.
+    request_warnings = []
     requests = display_requests(
         request_metadata(
             state,
@@ -187,6 +188,7 @@ def collect(
             background=recover_requests,
             recovery_pool=recovery_pool,
             recover=recover_requests,
+            on_invalid=request_warnings.append,
         )
     )
     grouped_run_requests = {
@@ -214,7 +216,7 @@ def collect(
         live.append(entry)
 
     counts = Counter(run["result"] for run in runs)
-    return {
+    data = {
         "generated": fmt_dt(datetime.fromtimestamp(now, UTC), tz),
         "generated_epoch": now,
         "profiles": profiles,
@@ -230,6 +232,9 @@ def collect(
             "running": len(live),
         },
     }
+    if request_warnings:
+        data["request_warnings"] = request_warnings
+    return data
 
 
 def _json_for_script(data: dict) -> str:
@@ -470,19 +475,18 @@ def make_handler(
             elif path == "/api/owner-suggest":
                 self._owner_suggestion(parse_qs(urlsplit(self.path).query).get("repo", [""])[0])
             elif path == "/api/requests":
-                self._json(
-                    200,
-                    {
-                        "requests": display_requests(
-                            request_metadata(
-                                state,
-                                docker_context or config.docker_context,
-                                background=True,
-                                recovery_pool=recovery_pool,
-                            )
-                        )
-                    },
+                warnings = []
+                requests = request_metadata(
+                    state,
+                    docker_context or config.docker_context,
+                    background=True,
+                    recovery_pool=recovery_pool,
+                    on_invalid=warnings.append,
                 )
+                payload = {"requests": display_requests(requests)}
+                if warnings:
+                    payload["warnings"] = warnings
+                self._json(200, payload)
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")
 
@@ -1416,6 +1420,7 @@ def request_metadata(
     background: bool = False,
     recovery_pool: ThreadPoolExecutor | None = None,
     recover: bool = True,
+    on_invalid: Callable[[str], None] | None = None,
 ) -> list[dict]:
     """Return grouped requests and settle attempts with a dead launch or worker.
 
@@ -1424,7 +1429,7 @@ def request_metadata(
     """
     store = RequestStore(state, migrate=recover)
     requests = []
-    for request in store.list():
+    for request in store.list(on_invalid=on_invalid if on_invalid is not None else (lambda _warning: None)):
         runs = []
         for run in store.runs(request["id"]):
             if recover:
@@ -1683,6 +1688,8 @@ body.logs-open{overflow:hidden}
 .overview{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr);align-items:start;gap:14px}
 #settings-error{grid-column:1/-1}
 #settings-error:not([hidden]),#request-settings-error:not([hidden]){color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:8px 12px;margin:0}
+#request-warning:not([hidden]){color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:8px 12px;margin:0 0 14px}
+body.request-page #request-warning:not([hidden]){position:sticky;top:0;z-index:6;max-height:min(30vh,12rem);overflow-y:auto}
 .overview-stack,.overview-side{display:grid;gap:14px;min-width:0}
 .overview section{margin:0}
 .overview h3{font-size:14px;margin:0;overflow-wrap:anywhere}
@@ -1781,6 +1788,7 @@ ul.repos{margin:6px 0 0;padding-left:18px;color:var(--muted);font-size:12px;word
 body.request-page :is(#overview,#setup-panel,#start-panel,#standalone-panel,#request-list-heading,#group-search,#group-form,.page-head){display:none}
 body.request-page #group-panel{margin-top:0;border:none;box-shadow:none;background:none;padding:0}
 .request-header{min-width:0;scroll-margin-top:80px}
+html:has(body.request-page #request-warning:not([hidden])){scroll-padding-top:calc(min(30vh,12rem) + 16px)}
 .request-header h2{overflow-wrap:anywhere;margin-top:10px;font-size:22px;letter-spacing:-.01em}
 .request-input{color:var(--muted);overflow-wrap:anywhere;font-family:var(--mono)}
 .report-reader{margin-top:10px;min-width:0}
@@ -1862,6 +1870,9 @@ th[data-dir="-1"]::after{content:" \\25BC"}
   .rail.open .rail-note{display:block;margin-top:4px}
   .nav-links a{min-height:44px}
   #setup-panel,#group-panel,#group-form,#groups>details,.attempt-row,.request-header{scroll-margin-top:72px}
+  html:has(body.request-page #request-warning:not([hidden])){scroll-padding-top:calc(min(30vh,12rem) + 72px)}
+  body.request-page #request-warning:not([hidden]){top:56px}
+  body.request-page:has(.rail.open) #request-warning:not([hidden]){position:static}
 }
 @media (max-width:760px){
   .start-fields{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.start-fields #start-repo{grid-column:1/-1;width:100%}.start-fields #start-btn,.start-fields #start-check{grid-column:1/-1;justify-self:start}
@@ -1899,6 +1910,7 @@ __PCT_CSS__
     <h1>Reviews</h1>
     <a href="#group-form" class="btn primary" id="new-request" hidden>New review request</a>
   </div>
+  <p class="small" id="request-warning" role="status" tabindex="0" hidden></p>
   <div class="overview" id="overview">
     <p class="small" id="settings-error" role="status" hidden></p>
     <div class="overview-stack">
@@ -2399,6 +2411,9 @@ function restoreRenderedFocus(identity) {
 function renderAll() {
   const focus = focusIdentity(document.activeElement);
   $("generated").textContent = "Updated " + DATA.generated;
+  const requestWarnings = DATA.request_warnings || [];
+  $("request-warning").textContent = requestWarnings.join(" ");
+  $("request-warning").hidden = !requestWarnings.length;
   syncSettingsErrors();
   const requests = dashboardRequests(DATA);
   renderOverview(requests); renderProfiles(); fillFilters(); fillRepos(); renderRuns(); renderGroups(requests);

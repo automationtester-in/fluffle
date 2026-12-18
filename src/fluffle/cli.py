@@ -680,7 +680,8 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
             raise ConfigError("One or more attempts do not belong to this request.")
         return manager.execute(args.request_id, runs, wait=args.wait)
     if args.request_action == "list":
-        print(json.dumps(manager.store.list(), sort_keys=True))
+        requests = manager.store.list(on_invalid=lambda warning: print(f"warning: {warning}", file=sys.stderr))
+        print(json.dumps(requests, sort_keys=True))
         return EXIT_OK
     if args.request_action == "show":
         request = manager.store.read(args.request_id)

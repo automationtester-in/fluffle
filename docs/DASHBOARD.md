@@ -45,6 +45,10 @@ request. Open an entry to jump to the saved request, with the
 relevant attempt selected when the entry names a reviewer. Earlier
 attempts remain in the request.
 
+If a saved request record cannot be read or has the wrong shape, the dashboard
+skips it, shows a warning naming its request ID, and continues to show other
+requests and their available controls.
+
 ## Provider and repository setup
 
 Open **Profiles** (Provider setup) to add a named CodeRabbit profile and set its local
