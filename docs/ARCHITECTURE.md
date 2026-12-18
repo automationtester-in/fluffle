@@ -216,8 +216,6 @@ enabling Retry and keeps the original run ID, report and log.
 
 - macOS and Linux use the POSIX file modes and user IDs. Windows has no POSIX modes; the
   state folder is protected by the user's profile permissions; disk encryption is recommended.
-  Some POSIX permission lines carry `pragma: no cover` and are not measured by coverage on any
-  platform (roadmap 2.11).
 - Docker Desktop, Colima and Docker Engine all work with `--docker-context` (or `context` in
   `profiles.conf`).
 

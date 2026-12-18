@@ -166,7 +166,7 @@ def pid_alive(pid: int, proc: Path = Path("/proc")) -> bool:
 
 def restrict(path: Path, mode: int) -> None:
     """Apply owner-only permissions. Windows has no POSIX mode bits, so this is a no-op there."""
-    if os.name == "posix" and path.exists():  # pragma: no cover - Windows branch, exercised by the Windows CI job
+    if os.name == "posix" and path.exists():
         os.chmod(path, mode)
 
 

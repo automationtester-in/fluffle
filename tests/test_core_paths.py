@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fluffle import docker, onboard, review, state
@@ -277,6 +278,21 @@ class StateEdgeTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.state = State(Path(self._tmp.name) / "state")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX file permissions")
+    def test_restrict_sets_private_mode_and_ignores_missing_files(self) -> None:
+        existing = Path(self._tmp.name) / "existing"
+        existing.touch()
+        existing.chmod(0o644)
+        state.restrict(existing, 0o600)
+        self.assertEqual(existing.stat().st_mode & 0o777, 0o600)
+        state.restrict(Path(self._tmp.name) / "missing", 0o600)
+
+    def test_restrict_skips_chmod_on_windows(self) -> None:
+        windows_os = SimpleNamespace(name="nt", chmod=mock.Mock())
+        with mock.patch.object(state, "os", windows_os):
+            state.restrict(Path(self._tmp.name), 0o400)
+        windows_os.chmod.assert_not_called()
 
     def test_parse_utc_handles_empty_and_bad_input(self) -> None:
         self.assertIsNone(parse_utc_iso(None))

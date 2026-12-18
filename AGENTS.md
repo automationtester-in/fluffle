@@ -83,8 +83,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [the release guide](docs/RE
    stored. `gitleaks` is the check. Do not add gitleaks allowlist entries without a written reason.
 5. **Coverage stays at 100 %** (branch coverage). New code needs tests in the same change. A line
    marked `# pragma: no cover` must be Windows-only, with the reason in the comment. Any other
-   exclusion needs an explicit owner decision. Some existing POSIX exclusions break this rule;
-   roadmap item 2.11 removes them.
+   exclusion needs an explicit owner decision.
 6. **Keep the gate green.** Run `check.py --mode full` before you say a change is done. Do not skip a
    check and call it passing. Report any check that did not run.
 7. **Commit freely; push only when asked.** Commit finished, gate-green work on a branch without

@@ -119,9 +119,9 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   AC: a test shows the new rule; `setup --check` and `doctor` print the effective settings
   path, and `setup --check` honors `--config` and `FLUFFLE_CONFIG`.
   Docs: README (where settings live), `profiles.conf.example`.
-- [ ] **2.11 Coverage rule holds.** `# pragma: no cover` currently excludes POSIX
-  permission code (`state.py`, `onboard.py`) and two non-Windows lines. Either measure them
-  or change AGENTS rule 5 with a written reason.
+- [x] **2.11 Coverage rule holds.** Coverage includes POSIX permissions, command formatting,
+  platform reporting, the CLI entry point and settings cleanup. Only Windows-specific paths
+  retain coverage exclusions.
   AC: `grep -rn "pragma: no cover" src/` shows only lines that rule 5 allows.
 - [ ] **2.12 Runner tests cover the default path.** `tests/test-runner-auth.sh` never runs
   the default advisory limit (`FLUFFLE_ADVISORY_LIMIT=1`) or the pinned-HEAD check

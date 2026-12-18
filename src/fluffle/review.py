@@ -328,9 +328,7 @@ def redact_command(cmd: list[str]) -> list[str]:
 
 def format_command(cmd: list[str]) -> str:
     safe = redact_command(cmd)
-    return (
-        shlex.join(safe) if os.name == "posix" else subprocess.list2cmdline(safe)
-    )  # pragma: no cover - Windows branch, exercised by the Windows CI job
+    return shlex.join(safe) if os.name == "posix" else subprocess.list2cmdline(safe)
 
 
 def _stop_command_text(cmd: list[str]) -> str:
@@ -342,7 +340,7 @@ def _stop_command_text(cmd: list[str]) -> str:
         format_command(cmd)
         if os.name == "posix"
         else "& " + " ".join("'" + _escape_powershell_quotes(part) + "'" for part in redact_command(cmd))
-    )  # pragma: no cover - Windows branch, exercised by the Windows CI job
+    )
 
 
 _POWERSHELL_SINGLE_QUOTES = "'‘’‚‛"

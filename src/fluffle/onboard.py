@@ -255,11 +255,10 @@ def _write_atomic(
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     published = False
-    operation_error: BaseException | None = None
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
-        if os.name == "posix":  # pragma: no cover - Windows branch, exercised by the Windows CI job
+        if os.name == "posix":
             os.chmod(tmp, 0o600)
         if before_publish is not None:
             before_publish()
@@ -288,17 +287,12 @@ def _write_atomic(
             published = True
             if publication is not None:
                 publication[0] = "published"
-    except BaseException as exc:
-        operation_error = exc
-        raise
     finally:
         try:
             tmp.unlink()
         except FileNotFoundError:
             pass
         except OSError as exc:
-            if not published and operation_error is None:  # pragma: no cover - normal writes publish or raise
-                raise
             try:
                 state = "were published" if published else "were not published"
                 print(f"warning: settings {state}, but temporary-file cleanup failed: {exc}", file=sys.stderr)

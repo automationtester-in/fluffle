@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fluffle import onboard
@@ -139,6 +140,20 @@ class ConfigWriteTests(unittest.TestCase):
         (self.root / "other" / ".git").mkdir(parents=True)
         self.conf = self.base / "profiles.conf"
         self.conf.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8", newline="\n")
+
+    def test_atomic_write_applies_private_mode_on_posix(self) -> None:
+        target = self.base / "posix-mode.conf"
+        fake_os = SimpleNamespace(**{**vars(os), "name": "posix", "chmod": mock.Mock()})
+        with mock.patch.object(onboard, "os", fake_os):
+            onboard._write_atomic(target, "private settings\n")
+        fake_os.chmod.assert_called_once_with(mock.ANY, 0o600)
+
+    def test_atomic_write_skips_posix_mode_on_windows(self) -> None:
+        target = self.base / "windows-mode.conf"
+        fake_os = SimpleNamespace(**{**vars(os), "name": "nt", "chmod": mock.Mock()})
+        with mock.patch.object(onboard, "os", fake_os):
+            onboard._write_atomic(target, "settings\n")
+        fake_os.chmod.assert_not_called()
 
     def test_non_utf8_settings_are_a_config_error_not_a_traceback(self) -> None:
         self.conf.write_bytes(f"root {self.root}\n".encode() + b"profile \xff 2\n")
