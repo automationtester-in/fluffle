@@ -144,6 +144,7 @@ class RequestChecksTests(unittest.TestCase):
     def test_post_rejects_an_invalid_token_and_cross_origin_metadata(self) -> None:
         for headers in (
             {"X-Fluffle-Token": "wrong-token"},
+            {"X-Fluffle-Token": "é"},
             {"Origin": "http://elsewhere.example"},
             {"Sec-Fetch-Site": "cross-site"},
             {"Sec-Fetch-Site": ""},
@@ -157,11 +158,21 @@ class RequestChecksTests(unittest.TestCase):
                 )
                 self.assertEqual(status, 403)
 
+    def test_non_ascii_page_token_is_forbidden(self) -> None:
+        status, _ = self.srv.request("GET", "/?token=%C3%A9")
+        self.assertEqual(status, 403)
+
     def test_dashboard_page_embeds_the_launch_token_and_tokenized_url_opens(self) -> None:
         status, body = self.srv.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertIn(self.srv.token.encode(), body)
         self.assertTrue(self.srv.token)
+
+    def test_launch_token_does_not_replace_literal_text_in_dashboard_data(self) -> None:
+        html = dashboard.render_html({"label": "__TOKEN__"}, served=True, dashboard_token=self.srv.token)
+        data = html.split("let DATA = ", 1)[1].split(";", 1)[0]
+        self.assertIn("__TOKEN__", data)
+        self.assertNotIn(self.srv.token, data)
 
     def test_bad_content_length_is_a_bad_request(self) -> None:
         status, _ = self.srv.request("POST", "/api/start", headers={"X-Fluffle": "1", "Content-Length": "abc"})

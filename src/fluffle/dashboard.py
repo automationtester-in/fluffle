@@ -258,8 +258,8 @@ def render_html(
         .replace("__NONCE__", nonce)
         .replace("__SERVED__", "true" if served else "false")
         .replace("__GROUPED_ACTIONS__", "true" if grouped_actions else "false")
-        .replace("__DATA__", f"JSON.parse({_json_for_script(json.dumps(data))})")
         .replace("__TOKEN__", dashboard_token)
+        .replace("__DATA__", f"JSON.parse({_json_for_script(json.dumps(data))})")
     )
 
 
@@ -415,6 +415,9 @@ def make_handler(
             # caller parsed its initial snapshot. The first refresh reports the refusal as settings_error.
             pass
 
+    def valid_token(value: str) -> bool:
+        return value.isascii() and hmac.compare_digest(value, dashboard_token)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "fluffle"
         sys_version = ""
@@ -440,7 +443,7 @@ def make_handler(
             path = urlsplit(self.path).path
             query_token = parse_qs(urlsplit(self.path).query).get("token", [""])[0]
             supplied_token = query_token if path in ("/", "/index.html") else self.headers.get("X-Fluffle-Token", "")
-            if not hmac.compare_digest(supplied_token, dashboard_token):
+            if not valid_token(supplied_token):
                 self._send(403, b"forbidden", "text/plain; charset=utf-8")
                 return
             if path in ("/", "/index.html"):
@@ -527,7 +530,7 @@ def make_handler(
             if self.headers.get(ACTION_HEADER) != "1":
                 self._json(403, {"error": "missing action header"})
                 return
-            if not hmac.compare_digest(self.headers.get("X-Fluffle-Token", ""), dashboard_token):
+            if not valid_token(self.headers.get("X-Fluffle-Token", "")):
                 self._json(403, {"error": "forbidden"})
                 return
             origin = self.headers.get("Origin", "")
