@@ -12,6 +12,7 @@ The page has no external scripts, styles, fonts, or images, and no inline style 
 from __future__ import annotations
 
 import contextlib
+import hmac
 import json
 import logging
 import os
@@ -249,12 +250,15 @@ def _degraded_data(
 _PCT_CSS = "".join(f".p{step}{{width:{step}%}}" for step in range(0, 101, 5))
 
 
-def render_html(data: dict, *, served: bool, nonce: str = "", grouped_actions: bool = False) -> str:
+def render_html(
+    data: dict, *, served: bool, nonce: str = "", grouped_actions: bool = False, dashboard_token: str = ""
+) -> str:
     return (
         _TEMPLATE.replace("__PCT_CSS__", _PCT_CSS)
         .replace("__NONCE__", nonce)
         .replace("__SERVED__", "true" if served else "false")
         .replace("__GROUPED_ACTIONS__", "true" if grouped_actions else "false")
+        .replace("__TOKEN__", dashboard_token)
         .replace("__DATA__", f"JSON.parse({_json_for_script(json.dumps(data))})")
     )
 
@@ -370,7 +374,9 @@ def make_handler(
     state_dir_override: Path | None = None,
     settings_loaded: bool = False,
     docker_context_override: bool = False,
+    dashboard_token: str | None = None,
 ):
+    dashboard_token = dashboard_token or secrets.token_urlsafe(32)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     settings_lock = threading.Lock()
     settings_path = config.source_path or config.config_file
@@ -409,6 +415,9 @@ def make_handler(
             # caller parsed its initial snapshot. The first refresh reports the refusal as settings_error.
             pass
 
+    def valid_token(value: str) -> bool:
+        return value.isascii() and hmac.compare_digest(value, dashboard_token)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "fluffle"
         sys_version = ""
@@ -432,6 +441,11 @@ def make_handler(
                 self._send(403, b"forbidden", "text/plain; charset=utf-8")
                 return
             path = urlsplit(self.path).path
+            query_token = parse_qs(urlsplit(self.path).query).get("token", [""])[0]
+            supplied_token = query_token if path in ("/", "/index.html") else self.headers.get("X-Fluffle-Token", "")
+            if not valid_token(supplied_token):
+                self._send(403, b"forbidden", "text/plain; charset=utf-8")
+                return
             if path in ("/", "/index.html"):
                 data = self._data()
                 nonce = secrets.token_urlsafe(16)
@@ -440,6 +454,7 @@ def make_handler(
                     served=True,
                     nonce=nonce,
                     grouped_actions=grouped is not None and bool(command_prefix),
+                    dashboard_token=dashboard_token,
                 )
                 self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", nonce)
             elif path == "/api/data":
@@ -514,6 +529,14 @@ def make_handler(
                 return
             if self.headers.get(ACTION_HEADER) != "1":
                 self._json(403, {"error": "missing action header"})
+                return
+            if not valid_token(self.headers.get("X-Fluffle-Token", "")):
+                self._json(403, {"error": "forbidden"})
+                return
+            origin = self.headers.get("Origin", "")
+            expected_origin = f"http://{self.headers.get('Host', '')}"
+            if origin != expected_origin or self.headers.get("Sec-Fetch-Site", "") != "same-origin":
+                self._json(403, {"error": "forbidden"})
                 return
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -1284,13 +1307,14 @@ def serve(
     recovery_pool = (
         ThreadPoolExecutor(max_workers=4, thread_name_prefix="fluffle-recovery") if grouped is not None else None
     )
+    dashboard_token = secrets.token_urlsafe(32)
     try:
         if grouped is not None:
             # Recover in the background so the port binds at once, even when Docker is slow.
             request_metadata(
                 state, docker_context or config.docker_context, background=True, recovery_pool=recovery_pool
             )
-        return DashboardHTTPServer(
+        server = DashboardHTTPServer(
             ("127.0.0.1", port),
             make_handler(
                 config,
@@ -1304,9 +1328,12 @@ def serve(
                 state_dir_override=state_dir_override,
                 settings_loaded=settings_loaded,
                 docker_context_override=docker_context_override,
+                dashboard_token=dashboard_token,
             ),
             recovery_pool=recovery_pool,
         )
+        server.dashboard_token = dashboard_token
+        return server
     except BaseException:
         if recovery_pool is not None:
             recovery_pool.shutdown(wait=False, cancel_futures=True)
@@ -2055,6 +2082,7 @@ let DATA = __DATA__;
 const $ = (id) => document.getElementById(id);
 const filters = { profile: "", result: "", q: "" };
 
+
 function node(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -2614,7 +2642,7 @@ function originalReport(run) {
     try {
       const responseBody = (async () => {
         const response = await fetch("/report/" + encodeURIComponent(run.id), {
-          cache: "no-store", signal: controller.signal,
+          headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store", signal: controller.signal,
         });
         if (!response.ok) throw new Error();
         return response.text();
@@ -2845,7 +2873,7 @@ async function pollLog() {
 }
 async function readLogChunk(current) {
   try {
-    const res = await fetch("/api/log/" + encodeURIComponent(current.id) + "?offset=" + current.offset, { cache: "no-store" });
+    const res = await fetch("/api/log/" + encodeURIComponent(current.id) + "?offset=" + current.offset, { headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store" });
     if (LOG !== current) return; // another review was opened meanwhile
     if (res.status === 409) {
       const data = await res.json().catch(() => ({}));
@@ -2966,7 +2994,7 @@ function actCheckout(text) { $("checkout-msg").textContent = text; }
 async function api(path, body, signal) {
   const res = await fetch(path, {
     method: "POST",
-    headers: { "X-Fluffle": "1", "Content-Type": "application/json" },
+    headers: { "X-Fluffle": "1", "X-Fluffle-Token": "__TOKEN__", "Content-Type": "application/json" },
     body: JSON.stringify(body || {}),
     cache: "no-store",
     signal,
@@ -3026,7 +3054,7 @@ function stopResultsMessage(results) {
 }
 async function launchOutcome(id) {
   try {
-    const res = await fetch("/api/launch/" + encodeURIComponent(id), { cache: "no-store" });
+    const res = await fetch("/api/launch/" + encodeURIComponent(id), { headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store" });
     if (res.status === 404) return { status: "unknown" };
     if (res.ok) return await res.json();
   } catch {
@@ -3215,7 +3243,7 @@ async function inspectRepository(repo) {
     });
     const response = (async () => {
       const res = await fetch("/api/suggest?repo=" + encodeURIComponent(repo), {
-        cache: "no-store", signal: controller.signal,
+        headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store", signal: controller.signal,
       });
       if (!res.ok) throw new Error("Could not check the repository.");
       return res.json();
@@ -3375,7 +3403,7 @@ async function inspectOwnerSuggestion(repo) {
     });
     const response = (async () => {
       const res = await fetch("/api/owner-suggest?repo=" + encodeURIComponent(repo), {
-        cache: "no-store", signal: controller.signal,
+        headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store", signal: controller.signal,
       });
       if (!res.ok) throw new Error("Owner suggestion is unavailable.");
       return res.json();
@@ -3779,7 +3807,7 @@ async function loadReport(panel) {
     // The live files disappear just before the history row is written. Retry a missing
     // report briefly so that gap is not shown as "no report".
     for (let attempt = 0; attempt < 5; attempt++) {
-      const res = await fetch("/report/" + encodeURIComponent(panel.id), { cache: "no-store" });
+      const res = await fetch("/report/" + encodeURIComponent(panel.id), { headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store" });
       if (LOG !== panel) return; // the panel was closed or replaced meanwhile
       if (res.ok) {
         const text = await res.text();
@@ -3871,7 +3899,7 @@ async function rerunReview(repo, profile, reviewArgs = [], hasSavedScope = true)
   act("Checking " + repo + "...");
   let check;
   try {
-    const res = await fetch("/api/suggest?repo=" + encodeURIComponent(repo), {cache: "no-store"});
+    const res = await fetch("/api/suggest?repo=" + encodeURIComponent(repo), {headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store"});
     if (!res.ok) throw new Error("Could not check the repository.");
     check = await res.json();
   } catch (err) {
@@ -4089,7 +4117,7 @@ function performRefresh() {
       let deadline;
       try {
         const response = (async () => {
-          const res = await fetch("/api/data", { cache: "no-store", signal: controller.signal });
+          const res = await fetch("/api/data", { headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store", signal: controller.signal });
           if (!res.ok) throw new Error("status " + res.status);
           return res.json();
         })();

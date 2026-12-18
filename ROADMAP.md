@@ -100,14 +100,14 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   `--base X --dir Y --agent` review and asserts the same arguments; the button text says
   what it does.
   Docs: DASHBOARD, USER-JOURNEYS.
-- [ ] **2.8 Dashboard access on a shared machine.** The live dashboard checks `Host` and a
-  fixed `X-Fluffle` header. Another OS user on the same machine can read reports and start
-  reviews on your profiles. Add a per-launch secret token required on every endpoint, and
-  check `Origin` and `Sec-Fetch-Site` on POST.
+- [x] **2.8 Dashboard access on a shared machine.** The live dashboard checks `Host` and
+  requires a per-launch token on every endpoint. POST requests also require the fixed
+  `X-Fluffle` header, matching `Origin` and same-origin `Sec-Fetch-Site`.
   AC: requests without the token get 403 on `/api/*`, `/report/*`, and every POST; `--open`
-  and the printed URL carry the token; tests cover each route.
-  Docs: SECURITY, DASHBOARD, ARCHITECTURE. Owner may instead decide "single-user machines
-  only" and record that in SECURITY; write the decision here.
+  opens the printed tokenized URL through a private redirect file, keeping the token out of
+  launcher arguments. Tests cover the launcher, every route, missing token, foreign Origin
+  and cross-site Fetch Metadata.
+  Docs: SECURITY, DASHBOARD, ARCHITECTURE, USER-JOURNEYS.
 - [ ] **2.9 One bad saved request does not break the list.** A truncated or wrong-shaped
   `request.json` currently makes `request list` and the dashboard data endpoint fail.
   AC: the bad record is skipped and named in a warning; other requests and their Stop

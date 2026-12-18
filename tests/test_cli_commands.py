@@ -15,6 +15,8 @@ from concurrent.futures import Future
 from pathlib import Path
 from threading import Event
 from unittest import mock
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from fluffle import cli, dashboard, docker, onboard, review
 from fluffle.config import ConfigError
@@ -1066,16 +1068,37 @@ class DashboardCommandTests(unittest.TestCase):
 
     def test_serve_runs_until_interrupted(self) -> None:
         fake = mock.Mock()
-        fake.serve_forever.side_effect = KeyboardInterrupt
+        fake.dashboard_token = "test-dashboard-token"
+        expected_url = "http://127.0.0.1:9999/?token=test-dashboard-token"
+        browser = cli.webbrowser.GenericBrowser("example-browser")
+        pages = []
+
+        def check_launch() -> None:
+            argv = popen.call_args.args[0]
+            self.assertEqual(argv[0], "example-browser")
+            self.assertNotIn(fake.dashboard_token, repr(popen.call_args))
+            uri = urlsplit(argv[1])
+            self.assertEqual(uri.scheme, "file")
+            page = Path(url2pathname(uri.path))
+            pages.append(page)
+            self.assertIn(f'content="0;url={expected_url}"', page.read_text(encoding="utf-8"))
+            if os.name == "posix":
+                self.assertEqual(page.stat().st_mode & 0o077, 0)
+                self.assertEqual(page.parent.stat().st_mode & 0o077, 0)
+            raise KeyboardInterrupt
+
+        fake.serve_forever.side_effect = check_launch
         with (
             mock.patch.object(dashboard, "serve", return_value=fake) as serve,
-            mock.patch.object(cli.webbrowser, "open") as opened,
+            mock.patch.object(cli.webbrowser, "open", browser.open),
+            mock.patch.object(cli.subprocess, "Popen") as popen,
         ):
+            popen.return_value.wait.return_value = 0
             rc, cap = run(self.ws.argv("dashboard", "--serve", "--port", "9999", "--open"))
         self.assertEqual(rc, 0)
-        self.assertIn("127.0.0.1:9999", cap.text)
+        self.assertIn(expected_url, cap.text)
         self.assertEqual(serve.call_args.args[3], 9999)
-        opened.assert_called_once()
+        self.assertFalse(pages[0].parent.exists())
         fake.server_close.assert_called_once()
 
     def test_serve_passes_the_launch_command_and_context(self) -> None:

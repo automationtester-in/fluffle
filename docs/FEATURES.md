@@ -106,9 +106,12 @@ page on `127.0.0.1` (port 8765 by default).
 - Start, stop, and rerun single reviews; create, add to, retry, and stop grouped requests.
 - Live logs, inline reports (up to 5 MiB; larger reports link to the file), evidence,
   approximate queue position for waiting reviews, per-profile quota bars.
-- Search and filter history; stable request and attempt links.
-- Security: loopback only, `Host` check, `X-Fluffle` header on actions, CSP with per-page
-  nonce, report text inserted as text. No per-user authentication (see Known issues).
+- Search and filter history. Request and attempt IDs persist across launches. Their private
+  links expire when the server stops.
+- `--serve --open` launches a temporary redirect page to keep the token out of process arguments.
+- Security: loopback only, random per-launch token on every endpoint, `Host` check, and
+  same-origin `Origin` plus `Sec-Fetch-Site` checks on POST. CSP uses a per-page nonce; report
+  text is inserted as text. Keep the printed access URL private.
 
 Details: [dashboard guide](DASHBOARD.md).
 
@@ -135,8 +138,6 @@ and runner evidence keep the underlying result for each attempt.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- The live dashboard does not authenticate local users. Use it only on a machine where you
-  are the only user.
 - A damaged `request.json` makes `request list` and the dashboard fail.
 - A `profiles.conf` in the current directory is used automatically.
 - In `batch`, a job for a free profile can wait behind a job for a full profile.

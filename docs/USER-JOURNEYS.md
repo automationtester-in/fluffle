@@ -18,7 +18,8 @@ On Linux after an apt or dnf install, start the Docker daemon and add yourself t
 
 ### 2. First run in the dashboard
 
-1. `fluffle dash --serve --open`.
+1. Run `fluffle dash --serve --open`. Keep the printed URL private. Anyone with the URL can
+   use the dashboard until you stop it. Each launch creates a new URL.
 2. In **Provider setup**, choose the repository root, create a CodeRabbit profile, run the
    displayed sign-in command in a terminal, and select **Check CodeRabbit sign-in**.
 3. Map a local checkout to its default profile.
@@ -135,7 +136,6 @@ These have no command today. Each is a roadmap item.
 | Delete old reports, logs, and saved inputs | Delete files by hand | 0.1 item 2 |
 | Readable `request show` / `list` output, detached `request start` | JSON only, blocking | 0.1 item 7 |
 | Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
-| Use the dashboard on a shared machine | Not safe | 2.8 |
 
 ## Planned: more than one provider
 

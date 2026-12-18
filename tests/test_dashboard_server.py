@@ -59,6 +59,7 @@ class Server:
             state_dir_override=state_dir_override,
             docker_context_override=docker_context_override,
         )
+        self.token = self.server.dashboard_token
         thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         thread.start()
 
@@ -69,8 +70,14 @@ class Server:
         test.addCleanup(stop)
 
     def request(self, method: str, path: str, *, body: bytes | None = None, headers: dict | None = None):
+        is_page = method == "GET" and path.split("?", 1)[0] in ("/", "/index.html")
+        if is_page and "token=" not in path:
+            path += ("&" if "?" in path else "?") + "token=" + self.token
         req = urllib.request.Request(self.base + path, data=body, method=method)
-        for key, value in (headers or {}).items():
+        defaults = {"X-Fluffle-Token": self.token}
+        if method == "POST":
+            defaults.update({"Origin": self.base, "Sec-Fetch-Site": "same-origin"})
+        for key, value in {**defaults, **(headers or {})}.items():
             req.add_header(key, value)
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
@@ -102,6 +109,71 @@ class RequestChecksTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(json.loads(body)["error"], "missing action header")
 
+    def test_missing_dashboard_token_blocks_pages_apis_and_reports(self) -> None:
+        get_paths = (
+            "/?token=",
+            "/index.html?token=",
+            "/api/data",
+            "/api/requests",
+            "/api/suggest",
+            "/api/owner-suggest",
+            "/api/log/unimportant",
+            "/api/launch/unimportant",
+            "/report/unimportant",
+        )
+        post_paths = (
+            "/api/start",
+            "/api/setup/status",
+            "/api/requests",
+            "/api/requests/unimportant/retry/unimportant",
+            "/api/stop/unimportant",
+        )
+        for method, path in [("GET", path) for path in get_paths] + [("POST", path) for path in post_paths]:
+            with self.subTest(method=method, path=path):
+                headers = {"X-Fluffle-Token": ""}
+                if method == "POST":
+                    headers["X-Fluffle"] = "1"
+                status, _ = self.srv.request(
+                    method,
+                    path,
+                    body=b"{}" if method == "POST" else None,
+                    headers=headers,
+                )
+                self.assertEqual(status, 403)
+
+    def test_post_rejects_an_invalid_token_and_cross_origin_metadata(self) -> None:
+        for headers in (
+            {"X-Fluffle-Token": "wrong-token"},
+            {"X-Fluffle-Token": "é"},
+            {"Origin": "http://elsewhere.example"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Sec-Fetch-Site": ""},
+        ):
+            with self.subTest(headers=headers):
+                status, _ = self.srv.request(
+                    "POST",
+                    "/api/start",
+                    body=b"{}",
+                    headers={"X-Fluffle": "1", **headers},
+                )
+                self.assertEqual(status, 403)
+
+    def test_non_ascii_page_token_is_forbidden(self) -> None:
+        status, _ = self.srv.request("GET", "/?token=%C3%A9")
+        self.assertEqual(status, 403)
+
+    def test_dashboard_page_embeds_the_launch_token_and_tokenized_url_opens(self) -> None:
+        status, body = self.srv.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(self.srv.token.encode(), body)
+        self.assertTrue(self.srv.token)
+
+    def test_launch_token_does_not_replace_literal_text_in_dashboard_data(self) -> None:
+        html = dashboard.render_html({"label": "__TOKEN__"}, served=True, dashboard_token=self.srv.token)
+        data = html.split("let DATA = ", 1)[1].split(";", 1)[0]
+        self.assertIn("__TOKEN__", data)
+        self.assertNotIn(self.srv.token, data)
+
     def test_bad_content_length_is_a_bad_request(self) -> None:
         status, _ = self.srv.request("POST", "/api/start", headers={"X-Fluffle": "1", "Content-Length": "abc"})
         self.assertEqual(status, 400)
@@ -117,6 +189,9 @@ class RequestChecksTests(unittest.TestCase):
                     "POST /api/start HTTP/1.1\r\n"
                     f"Host: 127.0.0.1:{self.srv.port}\r\n"
                     "X-Fluffle: 1\r\n"
+                    f"X-Fluffle-Token: {self.srv.token}\r\n"
+                    f"Origin: {self.srv.base}\r\n"
+                    "Sec-Fetch-Site: same-origin\r\n"
                     f"Content-Length: {dashboard.MAX_BODY_BYTES + 1}\r\n"
                     "Connection: close\r\n\r\n"
                 ).encode("ascii")
@@ -4203,7 +4278,10 @@ globalThis.fetch = async (url) => {
 
     def test_setup_save_has_a_bounded_request_with_the_action_header(self) -> None:
         html = dashboard._TEMPLATE
-        self.assertIn('headers: { "X-Fluffle": "1", "Content-Type": "application/json" },', html)
+        self.assertIn(
+            'headers: { "X-Fluffle": "1", "X-Fluffle-Token": "__TOKEN__", "Content-Type": "application/json" },',
+            html,
+        )
         self.assertIn("    signal,\n", html)
         self.assertIn('response = await api("/api/setup/" + action, body, controller.signal);', html)
 

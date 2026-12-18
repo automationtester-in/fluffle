@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Protect the live dashboard with a random per-launch token on every endpoint. POST requests
+  require same-origin `Origin` and `Sec-Fetch-Site` headers; the printed and opened URL carries
+  the token and must be kept private. A private redirect page keeps the token out of browser
+  launch arguments.
 - Use the same review exit codes in `review`, `batch`, and grouped requests. Grouped requests
   return 76 for CodeRabbit plan limits and keep other runner failure codes. An interrupted
   attempt takes precedence when `batch` or `request` reports a combined result.
