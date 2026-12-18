@@ -1,7 +1,8 @@
 # Fluffle dashboard
 
 Use `fluffle dashboard --serve` for the live dashboard on loopback (port 8765 by default).
-The terminal prints a per-launch access URL; `--open` opens the same URL in your browser.
+The terminal prints a per-launch access URL. With `--open`, the browser opens a private temporary
+page that redirects to this URL. If your browser blocks the redirect, use the printed URL.
 Treat this URL as a password. Anyone who has it can use the live dashboard until the server stops.
 Use `fluffle dashboard` to write a read-only HTML snapshot to the state folder.
 The live dashboard can start and stop reviews, stream logs, and open reports.
@@ -96,7 +97,9 @@ the request still asks CodeRabbit to review and records the provider’s result.
 the profiles you choose.
 
 Search review requests by repository, request ID, revision, run ID, provider,
-profile, or result. Open a request to see its stable URL, saved revisions, patch
+profile, or result. Request and attempt links contain the private launch token and expire
+when the server stops. After a restart, open the new URL and search for the saved request
+or run ID. Open a request to see its saved revisions, patch
 checksum when applicable, and every attempt, newest first. Local-edit requests show
 saved HEAD as the revision used for the review. Each attempt shows
 its provider, profile, result, and run ID. Expand **Read original report** to

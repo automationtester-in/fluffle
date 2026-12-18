@@ -11,9 +11,11 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import webbrowser
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from datetime import datetime, tzinfo
 from pathlib import Path
 from threading import Event, Thread
@@ -897,10 +899,18 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
     )
     url = f"http://127.0.0.1:{args.port}/?token={server.dashboard_token}"
     print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
-    if args.open:
-        webbrowser.open(url)
     try:
-        server.serve_forever()
+        with ExitStack() as stack:
+            if args.open:
+                # Browser launchers expose their arguments. Keep the URL in a private file
+                # until shutdown because the browser may read it after open() returns.
+                folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="fluffle-"))
+                with tempfile.NamedTemporaryFile(
+                    "w", dir=folder, suffix=".html", encoding="utf-8", delete=False
+                ) as page:
+                    page.write(f'<!doctype html><meta http-equiv="refresh" content="0;url={url}">')
+                webbrowser.open(Path(page.name).as_uri())
+            server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:

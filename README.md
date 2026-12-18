@@ -340,8 +340,9 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 `fluffle dashboard` writes a read-only `dashboard.html` into the state directory. It has no network dependencies and links to report files by relative path, so move them together.
 
 `fluffle dashboard --serve` serves a live page on loopback (port 8765 by default). It prints a
-per-launch access URL and opens that URL with `--open`. Treat the URL as a password and do not
-share it: anyone who has it can use the live dashboard until the server stops.
+private access URL for this launch. With `--open`, a temporary local page redirects your browser
+to that URL so the token stays out of the browser launch command. Anyone with the URL can use
+the dashboard until the server stops. After a restart, use the newly printed URL.
 
 - Loopback only. Requests with any other `Host` header are refused, which blocks DNS-rebinding attacks.
 - A random token for this launch is required on every page, API, report, and log request. POST requests also require a same-origin `Origin` and `Sec-Fetch-Site` value.

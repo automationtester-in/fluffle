@@ -106,7 +106,9 @@ page on `127.0.0.1` (port 8765 by default).
 - Start, stop, and rerun single reviews; create, add to, retry, and stop grouped requests.
 - Live logs, inline reports (up to 5 MiB; larger reports link to the file), evidence,
   approximate queue position for waiting reviews, per-profile quota bars.
-- Search and filter history; stable request and attempt links.
+- Search and filter history. Request and attempt IDs persist across launches. Their private
+  links expire when the server stops.
+- `--serve --open` launches a temporary redirect page to keep the token out of process arguments.
 - Security: loopback only, random per-launch token on every endpoint, `Host` check, and
   same-origin `Origin` plus `Sec-Fetch-Site` checks on POST. CSP uses a per-page nonce; report
   text is inserted as text. Keep the printed access URL private.

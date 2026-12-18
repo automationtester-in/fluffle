@@ -104,7 +104,8 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   requires a per-launch token on every endpoint. POST requests also require the fixed
   `X-Fluffle` header, matching `Origin` and same-origin `Sec-Fetch-Site`.
   AC: requests without the token get 403 on `/api/*`, `/report/*`, and every POST; `--open`
-  and the printed URL carry the token; tests cover every route, missing token, foreign Origin,
+  opens the printed tokenized URL through a private redirect file, keeping the token out of
+  launcher arguments. Tests cover the launcher, every route, missing token, foreign Origin
   and cross-site Fetch Metadata.
   Docs: SECURITY, DASHBOARD, ARCHITECTURE, USER-JOURNEYS.
 - [ ] **2.9 One bad saved request does not break the list.** A truncated or wrong-shaped

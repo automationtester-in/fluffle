@@ -133,6 +133,9 @@ automatically (roadmap 0.1 item 2).
   request header to APIs, reports, and logs. POST requests also require an exact same-origin
   `Origin` and `Sec-Fetch-Site: same-origin`, plus the action header. The URL is a bearer secret:
   anyone who obtains it can use the dashboard until it stops, and restart rotates the token.
+  For `--serve --open`, the browser launcher receives a file URL. A redirect page in a private
+  temporary directory carries the dashboard URL. The server keeps the file available for
+  asynchronous browser startup and removes it on normal shutdown or Ctrl+C.
   Report and log text is inserted with `textContent`.
   Replayed base values are allowlisted at the dashboard boundary and resolved by host Git with
   `--end-of-options`; file-count probes use only the resulting commit ID.

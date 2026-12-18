@@ -26,6 +26,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   `Sec-Fetch-Site: same-origin`. The terminal's printed URL and the URL opened by `--open` carry
   this bearer token. Keep that URL private: anyone who obtains it can read reports and start
   reviews until the server stops. Restarting the server creates a new token.
+  `--serve --open` passes only a temporary redirect file URL to the browser launcher. Keep your
+  temporary folder private. The browser can retain the dashboard URL in its history.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
   sends to CodeRabbit, and they have network access. Git runs inside the container on the
   reviewed checkout, so repo-local Git settings apply; review only checkouts you trust.
