@@ -126,6 +126,14 @@ to freeze the inputs. Submit the request to a profile permitted by the worker's 
 Query the same run ID with `fluffle worker status` and fetch the result after it finishes.
 The worker pilot still needs live two-profile acceptance on a separate host.
 
+### 16. Set up review checks once
+
+Build the desired [scanner images](SCANNERS.md), save their IDs in the private
+state directory and run `fluffle check-config`. Check the policy and latest measurements
+when adding a repository. Start reviews normally. If capacity is low, Fluffle explains
+the wait. Stop cancels it. Read the short summary and expand dashboard evidence to
+see findings or missing coverage. Remove an image entry to disable that check.
+
 ## Not yet possible
 
 These have no command today. Each is a roadmap item.
@@ -159,11 +167,3 @@ it unverified when the provider does not say which revision it reviewed.
 Plan and acceptance criteria: [roadmap milestone 0.2](../ROADMAP.md#milestone-02-a-second-provider).
 
 [Features](FEATURES.md) · [Dashboard guide](DASHBOARD.md) · [CodeRabbit guide](CODERABBIT.md)
-
-## Set up review checks once
-
-Build the desired [scanner images](SCANNERS.md), save their IDs in the private
-state directory and run `fluffle check-config`. Check the policy and latest measurements
-when adding a repository. Start reviews normally. If capacity is low, Fluffle explains
-the wait. Stop cancels it. Read the short summary and expand dashboard evidence to
-see findings or missing coverage. Remove an image entry to disable that check.

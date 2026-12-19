@@ -142,7 +142,8 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - `fluffle logs` does not show a retained log when no report exists; the dashboard does.
 - Root-relative paths work for `request start` and `add` but not for `review` and `batch`
   run from outside the root. Use absolute paths.
-- Review containers have no CPU, memory, or process limits.
+- CodeRabbit containers have no CPU, memory, or process limits. The limits in the
+  [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
 - Nothing prunes old reports, launch logs, saved inputs, or create-fence containers. Retained
   review logs are deleted after seven days.
 

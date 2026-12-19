@@ -2,8 +2,9 @@
 
 PR-Agent is the first candidate for a second Fluffle reviewer. The pilot targets the
 MIT-licensed PyPI release `pr-agent==0.51.0`, which requires Python 3.12 or newer.
-The pilot runs the upstream CLI in a separate image. The CodeRabbit release does
-not integrate it. Use the upstream contract below to check the pilot results.
+The pilot runs the upstream CLI in a separate image. Fluffle can run it as an
+[experimental local check](#local-policy-adapter) alongside CodeRabbit. Selecting
+PR-Agent as an independent provider for a saved request remains planned.
 [Release notes](https://github.com/The-PR-Agent/pr-agent/releases/tag/v0.51.0) · [PyPI package](https://pypi.org/project/pr-agent/0.51.0/)
 
 ## Review input and execution
@@ -47,9 +48,13 @@ server on container loopback. Docker networking was disabled. Only synthetic dif
 | Extra 5,000-line file with an 8,000-token cap | Exit 0, `big.py` in `coverage.files_not_reviewed` | Mark the review partial even when findings are empty. |
 
 The server supplied 100 prompt and 20 completion tokens. The CLI reported 120 total.
-These numbers test accounting only. The stub supplied the finding itself. Live defect
-detection, actual usage, outbound destinations with networking enabled, and a comparison
-against CodeRabbit remain unverified.
+These numbers test accounting only. The stub supplied the finding itself.
+
+In separate live tests with synthetic patches, one model missed the standalone
+boundary error twice and found it when the oversized file was included. Both
+free models in a subsequent trial returned HTTP 429 before producing a report.
+Those attempts provide no findings, coverage or usage data. Reliable detection,
+prompt injection resistance, billing and comparison with CodeRabbit remain open.
 
 To repeat the boundary case, change `return used < limit` to `return used <= limit`
 in a function that must reject equality. Use `return limit > used` as the clean control.

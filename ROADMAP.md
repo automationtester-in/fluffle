@@ -237,7 +237,9 @@ local repository and incoming PR reviewed through Fluffle. Keep remote access op
 See [configuration and limitations](docs/SCANNERS.md) and the
 [research checklist](docs/REVIEWER-RESEARCH.md#review-every-15-days).
 Clean and defective synthetic controls exercised all nine static adapters in Docker.
-PR-Agent has a local adapter. Live model and prompt-injection checks remain open.
+The [PR-Agent pilot](docs/PR-AGENT.md#pilot-status) verified parsing with simulated
+replies. Live detection was inconsistent and rate limits blocked the follow-up.
+Model validation and prompt injection testing remain open.
 
 - [x] **Review policy.** Configure once outside reviewed checkouts. Select checks by
   repository contents, run applicable checks automatically across CLI, batch, grouped
@@ -258,7 +260,7 @@ PR-Agent has a local adapter. Live model and prompt-injection checks remain open
 - [x] **Measured usage.** At onboarding show resource settings and available measurements.
   After each review report elapsed time, CPU, memory, tokens and actual cost when known.
   Distinguish unknown measurements from zero. Preserve per-tool evidence without flooding users.
-- [x] **Reviewer research every 15 days.** Recheck security advisories, license, data
+- [x] **Schedule reviewer research every 15 days.** Each review checks advisories, license, data
   handling, maintenance, resource use and quality on scrubbed fixtures. Recommend additions
   and upgrades with evidence before enabling them.
 - [ ] **Later, pre-run estimates.** Once enough comparable measurements exist, show likely
