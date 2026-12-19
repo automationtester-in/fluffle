@@ -123,7 +123,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   platform reporting, the CLI entry point and settings cleanup. Only Windows-specific paths
   retain coverage exclusions.
   AC: `grep -rn "pragma: no cover" src/` shows only lines that rule 5 allows.
-- [ ] **2.12 Runner tests cover the default path.** `tests/test-runner-auth.sh` never runs
+- [x] **2.12 Runner tests cover the default path.** `tests/test-runner-auth.sh` never runs
   the default advisory limit (`FLUFFLE_ADVISORY_LIMIT=1`) or the pinned-HEAD check
   (exit 77).
   AC: the CI image job exercises both and fails if either behavior changes.

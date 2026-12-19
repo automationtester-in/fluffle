@@ -25,6 +25,9 @@ case "$1" in
     echo "upstream error stream" >&2
     exit 23 ;;
   review)
+    if [[ -n "${TEST_REVIEW_LOG:-}" ]]; then
+      printf 'review\n' >> "$TEST_REVIEW_LOG"
+    fi
     shift
     case "$*" in
       "--api-key synthetic-value"|"--api-key=synthetic-value") echo "inline key received" ;;
@@ -123,3 +126,40 @@ output=$(FLUFFLE_ADVISORY_LIMIT=1 TEST_SIGNED_IN=1 REQUEST_ID=unwritable-sidecar
 grep -Fx 'stored login used' <<<"$output"
 grep -Fx 'Could not save reviewer identity evidence.' <<<"$output"
 test -f /reviews/unwritable-sidecar.txt
+
+# Exercise the default advisory path at the exact limit.
+REVIEWS_PER_HOUR="$(wc -l < /reviews/.ledger | tr -d '[:space:]')"
+export REVIEWS_PER_HOUR
+output=$(FLUFFLE_ADVISORY_LIMIT=1 TEST_SIGNED_IN=1 REQUEST_ID=advisory-limit "$runner" review 2>&1)
+grep -Fx "Fluffle's hourly target is reached ($REVIEWS_PER_HOUR/$REVIEWS_PER_HOUR). Asking CodeRabbit to review anyway." <<<"$output"
+grep -Fx 'stored login used' <<<"$output"
+test "$(wc -l < /reviews/.ledger)" -eq "$((REVIEWS_PER_HOUR + 1))"
+
+# A real synthetic checkout lets the runner validate a pinned HEAD before starting a review.
+git -C /repo init --quiet
+git -c safe.directory=/repo -C /repo config user.name synthetic
+git -c safe.directory=/repo -C /repo config user.email synthetic@example.com
+printf 'synthetic checkout\n' > /repo/fixture.txt
+git -c safe.directory=/repo -C /repo add fixture.txt
+git -c safe.directory=/repo -C /repo commit --quiet -m 'synthetic checkout'
+pinned_head=$(git -c safe.directory=/repo -C /repo rev-parse HEAD)
+export REVIEWS_PER_HOUR=100
+export TEST_REVIEW_LOG="$stub_dir/reviews.log"
+export TEST_SIGNED_IN=1
+ledger_before_pinned=$(wc -l < /reviews/.ledger)
+output=$(FLUFFLE_PINNED_HEAD="$pinned_head" REQUEST_ID=pinned-head-ok "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+review_count=$(wc -l < "$TEST_REVIEW_LOG")
+test "$review_count" -eq 1
+ledger_count=$(wc -l < /reviews/.ledger)
+test "$ledger_count" -eq "$((ledger_before_pinned + 1))"
+
+printf 'checkout moved\n' >> /repo/fixture.txt
+git -c safe.directory=/repo -C /repo add fixture.txt
+git -c safe.directory=/repo -C /repo commit --quiet -m 'move synthetic checkout'
+rc=0
+output=$(FLUFFLE_ADVISORY_LIMIT=1 FLUFFLE_PINNED_HEAD="$pinned_head" REQUEST_ID=pinned-head-mismatch "$runner" review 2>&1) || rc=$?
+test "$rc" -eq 77
+grep -Fx 'The checkout moved after Fluffle pinned the local review base. No review was started; retry the review.' <<<"$output"
+test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
+test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"

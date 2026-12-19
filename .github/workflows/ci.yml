@@ -155,5 +155,5 @@ jobs:
       - name: Entrypoint forwards upstream I/O, enforces quota, and detects report write failures
         run: >-
           docker run --rm -i --platform ${{ matrix.platform }} --entrypoint bash
-          --tmpfs /reviews:mode=1777 --tmpfs /auth-home:mode=1777
+          --tmpfs /reviews:mode=1777 --tmpfs /auth-home:mode=1777 --tmpfs /repo:mode=1777
           fluffle:ci < tests/test-runner-auth.sh
