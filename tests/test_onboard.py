@@ -148,6 +148,17 @@ class ConfigWriteTests(unittest.TestCase):
             onboard._write_atomic(target, "private settings\n")
         fake_os.chmod.assert_called_once_with(mock.ANY, 0o600)
 
+    def test_closed_stderr_does_not_mask_atomic_write_failure(self) -> None:
+        stderr = io.StringIO()
+        stderr.close()
+        with (
+            contextlib.redirect_stderr(stderr),
+            mock.patch.object(onboard.os, "replace", side_effect=OSError("publication failed")),
+            mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")),
+            self.assertRaisesRegex(OSError, "publication failed"),
+        ):
+            onboard._write_atomic(self.conf, "new settings\n")
+
     def test_atomic_write_skips_posix_mode_on_windows(self) -> None:
         target = self.base / "windows-mode.conf"
         fake_os = SimpleNamespace(**{**vars(os), "name": "nt", "chmod": mock.Mock()})

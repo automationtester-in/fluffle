@@ -296,7 +296,7 @@ def _write_atomic(
             try:
                 state = "were published" if published else "were not published"
                 print(f"warning: settings {state}, but temporary-file cleanup failed: {exc}", file=sys.stderr)
-            except OSError:
+            except (OSError, ValueError):
                 pass
 
 
