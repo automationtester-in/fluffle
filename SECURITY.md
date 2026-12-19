@@ -31,8 +31,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
   sends to CodeRabbit, and they have network access. Git runs inside the container on the
   reviewed checkout, so repo-local Git settings apply; review only checkouts you trust.
-- A `profiles.conf` in the current directory is used automatically. Do not run Fluffle from
-  inside a checkout you did not write.
+- Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/profiles.conf`. Fluffle does not
+  discover a `profiles.conf` in the current directory.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state
   directories and files with owner-only modes on first use, and rewrites `dashboard.html` atomically
   as a private file. `dashboard.html` contains repository names and results.

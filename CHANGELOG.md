@@ -6,6 +6,8 @@
   require same-origin `Origin` and `Sec-Fetch-Site` headers; the printed and opened URL carries
   the token and must be kept private. A private redirect page keeps the token out of browser
   launch arguments.
+- Ignore `./profiles.conf` during settings lookup. `setup --check` and `doctor` report the
+  selected settings path, and setup checks the selected file and its Docker context.
 - Skip unreadable or malformed saved request records while listing requests. The CLI warns on
   stderr, and the dashboard keeps other requests and their controls available with a warning.
 - Use the same review exit codes in `review`, `batch`, and grouped requests. Grouped requests

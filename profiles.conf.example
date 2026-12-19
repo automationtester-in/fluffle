@@ -1,6 +1,7 @@
 # Copy this file to ~/.fluffle/profiles.conf and set root to your repositories folder.
-# Keep the edited file private. A profiles.conf in the current directory is also used, so do
-# not run Fluffle inside a checkout you did not write. Comments must be on their own line.
+# Keep the edited file private. Select it with --config or FLUFFLE_CONFIG, or install it at
+# ~/.fluffle/profiles.conf. Fluffle does not discover settings in the current directory.
+# Comments must be on their own line.
 #
 # root     Directory that holds your repositories. Relative paths below are resolved from it.
 #          A relative root is resolved from this file's directory.

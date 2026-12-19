@@ -144,9 +144,11 @@ class RunSetupTests(unittest.TestCase):
         check_only: bool = False,
         context: str | None = None,
         home: Path | None = None,
+        settings_path: Path | None = None,
     ) -> bool:
         return setup.run_setup(
             home=home or self.home,
+            settings_path=settings_path,
             context=context,
             source_dir=self.source,
             image=self.IMAGE,
@@ -240,6 +242,12 @@ class RunSetupTests(unittest.TestCase):
 
     # Docker CLI
 
+    def test_check_reports_selected_settings_even_without_docker(self) -> None:
+        selected = self.home / "custom.conf"
+        self.assertFalse(self.run_setup(which=tools("git"), check_only=True, settings_path=selected))
+        self.assertLine(f"[INFO] settings file in use: {selected}")
+        self.check_daemon.assert_not_called()
+
     def test_present_docker_command_passes(self) -> None:
         self.run_setup()
         self.assertLine("[PASS] docker command")
@@ -249,6 +257,7 @@ class RunSetupTests(unittest.TestCase):
         self.assertEqual(self.asked, ["No docker command was found. Run `brew install colima docker` now?"])
         self.subprocess_run.assert_called_once_with(["brew", "install", "colima", "docker"], check=False)
         self.assertLine("[PASS] container runtime installed")
+        self.assertLine(f"[INFO] settings file in use: {self.home / 'profiles.conf'}")
         self.assertLine("[FAIL] docker is still not on PATH. Open a new terminal, then run: fluffle setup")
         self.check_daemon.assert_not_called()
         self.build_image.assert_not_called()
@@ -365,6 +374,11 @@ class RunSetupTests(unittest.TestCase):
         (self.home / "profiles.conf").write_text("root /tmp/example\n", encoding="utf-8")
         self.run_setup()
         self.assertLine(f"[PASS] settings file: {self.home / 'profiles.conf'}")
+
+    def test_selected_settings_file_is_reported(self) -> None:
+        selected = self.home.parent / "selected-profiles.conf"
+        self.run_setup(settings_path=selected)
+        self.assertLine(f"[INFO] settings file in use: {selected}")
 
     def test_absent_settings_file_is_information_not_a_failure(self) -> None:
         self.assertTrue(self.run_setup())

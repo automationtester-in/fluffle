@@ -54,6 +54,7 @@ def runtime_start_command(which: Which = shutil.which) -> list[str] | None:
 def run_setup(
     *,
     home: Path,
+    settings_path: Path | None = None,
     context: str | None,
     source_dir: Path,
     image: str,
@@ -90,6 +91,9 @@ def run_setup(
             ready = False
             return False
         return True
+
+    settings = settings_path or home / "profiles.conf"
+    out(f"[INFO] settings file in use: {settings}")
 
     if home.is_dir():
         out(f"[PASS] settings folder: {home}")
@@ -139,7 +143,6 @@ def run_setup(
     if running:
         out(f"[PASS] Docker daemon {detail}")
 
-    settings = home / "profiles.conf"
     if settings.is_file():
         out(f"[PASS] settings file: {settings}")
     else:

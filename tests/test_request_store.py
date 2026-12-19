@@ -215,6 +215,7 @@ class RequestStoreTests(unittest.TestCase):
         unreadable = self.store.create(self.repo, "example/unreadable", base="HEAD")
         invalid_encoding = self.store.create(self.repo, "example/invalid-encoding", base="HEAD")
         oversized_integer = self.store.create(self.repo, "example/oversized-integer", base="HEAD")
+        deeply_nested = self.store.create(self.repo, "example/deeply-nested", base="HEAD")
         newer = self.store.create(self.repo, "example/newer", base="HEAD")
 
         for request, created in ((older, "2026-01-01T00:00:00Z"), (newer, "2026-02-01T00:00:00Z")):
@@ -245,6 +246,7 @@ class RequestStoreTests(unittest.TestCase):
         (self.store.records / invalid_encoding["id"] / "request.json").write_bytes(b"\xff")
         huge_integer_path = self.store.records / oversized_integer["id"] / "request.json"
         huge_integer_path.write_text('{"value":' + ("9" * 5000) + "}", encoding="utf-8")
+        (self.store.records / deeply_nested["id"] / "request.json").write_text("[" * 1500 + "0" + "]" * 1500)
         unreadable_path = self.store.records / unreadable["id"] / "request.json"
         original_read_text = Path.read_text
 
@@ -275,6 +277,7 @@ class RequestStoreTests(unittest.TestCase):
                         unreadable,
                         invalid_encoding,
                         oversized_integer,
+                        deeply_nested,
                     )
                 ]
             ),

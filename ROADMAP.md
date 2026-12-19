@@ -112,7 +112,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   `request.json` currently makes `request list` and the dashboard data endpoint fail.
   AC: the bad record is skipped and named in a warning; other requests and their Stop
   controls stay available; tests cover invalid JSON and valid JSON with the wrong shape.
-- [ ] **2.10 Settings found in the current directory.** Fluffle loads `./profiles.conf`
+- [x] **2.10 Settings found in the current directory.** Fluffle loads `./profiles.conf`
   when present. A checkout you did not write can ship one and change `root`, `state`, and
   the Docker `context`. Decide: remove current-directory discovery, or require an opt-in and
   always print the settings path in use.

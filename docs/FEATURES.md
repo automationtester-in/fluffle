@@ -138,7 +138,6 @@ and runner evidence keep the underlying result for each attempt.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- A `profiles.conf` in the current directory is used automatically.
 - In `batch`, a job for a free profile can wait behind a job for a full profile.
 - `fluffle logs` does not show a retained log when no report exists; the dashboard does.
 - Root-relative paths work for `request start` and `add` but not for `review` and `batch`
