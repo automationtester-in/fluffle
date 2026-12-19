@@ -92,6 +92,9 @@ def run_setup(
             return False
         return True
 
+    settings = settings_path or home / "profiles.conf"
+    out(f"[INFO] settings file in use: {settings}")
+
     if home.is_dir():
         out(f"[PASS] settings folder: {home}")
     elif check_only:
@@ -140,8 +143,6 @@ def run_setup(
     if running:
         out(f"[PASS] Docker daemon {detail}")
 
-    settings = settings_path or home / "profiles.conf"
-    out(f"[INFO] settings file in use: {settings}")
     if settings.is_file():
         out(f"[PASS] settings file: {settings}")
     else:
