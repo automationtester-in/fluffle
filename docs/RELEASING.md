@@ -69,8 +69,9 @@ expected.
 
 ## Publish an approved release
 
-1. Confirm the PyPI project name. Add `[project.urls]` to `pyproject.toml` (it is missing today)
-   and update the lock if needed.
+1. Confirm the PyPI project name. Check that the source, issue tracker, changelog and
+   documentation links in `[project.urls]` still work. Verify the same links appear in
+   the wheel’s `METADATA` and the source distribution’s `PKG-INFO`.
 2. Enable GitHub private vulnerability reporting. Configure the protected `pypi` environment
    and register the repository, `publish.yml` workflow, and environment with PyPI Trusted Publishing.
 3. Confirm the quality, platform, image, package, and security jobs pass on the commit to release.
