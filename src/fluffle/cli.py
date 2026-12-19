@@ -978,9 +978,7 @@ def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | N
 
     # requires-python is >=3.11, so pip refuses to install on older interpreters; report the version.
     report("PASS", f"Python {sys.version_info.major}.{sys.version_info.minor}")
-    report(
-        "PASS" if os.name in ("posix", "nt") else "WARN", f"platform: {sys.platform}"
-    )  # pragma: no cover - Windows branch, exercised by the Windows CI job
+    report("PASS" if os.name in ("posix", "nt") else "WARN", f"platform: {sys.platform}")
 
     for module in ("argcomplete", "rich"):
         try:
@@ -1005,7 +1003,7 @@ def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | N
                 report("WARN", f"state directory is readable by others ({oct(perms)}); run: chmod 700 {state.root}")
             else:
                 report("PASS", f"state directory permissions: {oct(perms)}")
-    if os.name != "posix":  # pragma: no cover - Windows branch, exercised by the Windows CI job
+    if os.name != "posix":
         report("WARN", "this OS has no POSIX permission bits; keep the state directory on an encrypted, private disk")
     if not (Path(_source_dir()) / "Dockerfile").is_file():
         report("FAIL", f"Dockerfile not found in {_source_dir()}; set FLUFFLE_SOURCE")
@@ -1420,5 +1418,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_INTERRUPTED
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     sys.exit(main())

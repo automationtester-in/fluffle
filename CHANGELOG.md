@@ -6,6 +6,8 @@
   require same-origin `Origin` and `Sec-Fetch-Site` headers; the printed and opened URL carries
   the token and must be kept private. A private redirect page keeps the token out of browser
   launch arguments.
+- Measure POSIX permissions, command formatting, platform reporting, the CLI entry point
+  and settings cleanup in coverage. Only Windows-specific paths remain excluded.
 - Ignore `./profiles.conf` during settings lookup. `setup --check` and `doctor` report the
   selected settings path, and setup checks the selected file and its Docker context.
 - Skip unreadable or malformed saved request records while listing requests. The CLI warns on

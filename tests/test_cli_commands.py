@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import runpy
 import shlex
 import shutil
 import sys
@@ -1674,6 +1675,16 @@ class SetupCommandTests(unittest.TestCase):
 
 
 class DispatchTests(unittest.TestCase):
+    def test_cli_module_entry_point_exits_with_main_result(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(sys, "argv", ["fluffle", "--config", str(Path(tmp) / "missing.conf"), "check-config"]),
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            runpy.run_path(cli.__file__, run_name="__main__")
+        self.assertEqual(raised.exception.code, 2)
+
     def test_main_without_arguments_prints_the_guide(self) -> None:
         rc, cap = run([])
         self.assertEqual(rc, 0)
