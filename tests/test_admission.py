@@ -42,6 +42,39 @@ class AdmissionTests(unittest.TestCase):
                 self.assertTrue(entered)
         self.assertEqual(stderr.getvalue().count("Waiting for host CPU"), 1)
 
+    def test_cleanup_failure_reserves_only_the_affected_slot(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(admission.docker, "remove_scanner", side_effect=[False, True]),
+            mock.patch.object(admission, "host_resources", return_value={"cpu_percent": 1, "available_mb": 500}),
+        ):
+            root = Path(directory)
+            marker = root / "admission-0.scanner"
+            marker.write_text("fluffle-check-" + "a" * 32)
+            with admission.admit(root, 2, 80, 100) as slot:
+                self.assertEqual(slot, root / "admission-1.scanner")
+                self.assertTrue(marker.exists())
+            with admission.admit(root, 2, 80, 100) as slot:
+                self.assertEqual(slot, marker)
+                self.assertFalse(marker.exists())
+
+    def test_unconfirmed_cleanup_explains_wait_and_allows_stop(self):
+        event = Event()
+        stderr = io.StringIO()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(admission.docker, "remove_scanner", return_value=False),
+            mock.patch.object(event, "wait", side_effect=lambda _: event.set()),
+            contextlib.redirect_stderr(stderr),
+        ):
+            root = Path(directory)
+            marker = root / "admission-0.scanner"
+            marker.write_text("fluffle-check-" + "b" * 32)
+            with admission.admit(root, 1, 80, 100, event) as slot:
+                self.assertIsNone(slot)
+            self.assertIn("scanner cleanup", stderr.getvalue())
+            self.assertTrue(marker.exists())
+
     def test_waits_for_memory(self) -> None:
         samples = iter(
             [
@@ -64,6 +97,22 @@ class AdmissionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with admission.admit(Path(directory), 1, 80, 100, event) as entered:
                 self.assertFalse(entered)
+
+    def test_stop_during_resource_probe_releases_slot_without_launching(self):
+        event = Event()
+
+        def probe():
+            event.set()
+            return {"cpu_percent": 1, "available_mb": 500}
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(admission, "host_resources", side_effect=probe),
+        ):
+            with admission.admit(Path(directory), 1, 80, 100, event) as entered:
+                self.assertFalse(entered)
+            with admission.admit(Path(directory), 1, 80, 100) as entered:
+                self.assertTrue(entered)
 
     def test_cpu_and_memory_are_named_together(self) -> None:
         with (

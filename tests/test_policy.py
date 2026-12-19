@@ -98,6 +98,60 @@ class PolicyTests(unittest.TestCase):
             self.assertTrue(suite.run(self.plan, self.state, self.repo, None, False)["ruff"]["reused"])
             run.assert_called_once()
 
+    def test_stopped_profile_can_leave_a_busy_group(self):
+        suite = policy.CheckSet()
+        event = Event()
+        with patch.object(suite, "lock") as lock, patch.object(policy, "snapshot") as snapshot:
+
+            def busy(*, timeout):
+                self.assertEqual(timeout, admission.POLL_SECONDS)
+                event.set()
+                return False
+
+            lock.acquire.side_effect = busy
+            row = suite.run(self.plan, self.state, self.repo, event, False)["ruff"]
+            self.assertEqual(row["status"], "cancelled")
+            snapshot.assert_not_called()
+            lock.release.assert_not_called()
+
+    def test_scanner_stop_is_distinct_from_a_tool_failure(self):
+        suite = policy.CheckSet()
+        event = Event()
+
+        def stop(*args, **kwargs):
+            event.set()
+            return 130, "", {}
+
+        with (
+            patch.object(policy, "snapshot", return_value=["app.py"]),
+            patch.object(docker, "run_check", side_effect=stop),
+        ):
+            row = suite.run(self.plan, self.state, self.repo, event, False)["ruff"]
+            self.assertEqual(row["status"], "cancelled")
+            self.assertEqual(row["exit_code"], 130)
+            self.assertEqual(suite.run(self.plan, self.state, self.repo, None, False)["ruff"]["status"], "failed")
+
+    def test_group_retries_only_incomplete_checks(self):
+        suite = policy.CheckSet()
+        plan = policy.Policy({"ruff": IMAGE, "bandit": IMAGE})
+        with (
+            patch.object(policy, "snapshot", side_effect=[["app.py"], OSError(), ["app.py"]]),
+            patch.object(
+                docker,
+                "run_check",
+                side_effect=[(0, "[]", {}), docker.CleanupPendingError("busy"), (0, '{"results":[]}', {})],
+            ) as run,
+        ):
+            first = suite.run(plan, self.state, self.repo, None, False)
+            self.assertEqual(first["bandit"]["reason"], "scanner cleanup pending")
+            second = suite.run(plan, self.state, self.repo, None, False)
+            self.assertTrue(second["ruff"]["reused"])
+            self.assertEqual(second["bandit"]["status"], "failed")
+            third = suite.run(plan, self.state, self.repo, None, False)
+            self.assertTrue(third["ruff"]["reused"])
+            self.assertEqual(third["bandit"]["status"], "clean")
+            self.assertEqual([call.args[2][0] for call in run.call_args_list], ["ruff", "bandit", "bandit"])
+
     def test_skip_fail_cancel(self):
         def check(event=None):
             return policy.CheckSet().run(self.plan, self.state, self.repo, event, False)["ruff"]["status"]

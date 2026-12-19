@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -259,6 +259,19 @@ class CheckSet:
         self.results: dict[str, dict] = {}
         self.plan = None
 
+    @contextmanager
+    def _wait_for_checks(self, cancel: Event | None):
+        # One profile may be waiting for host capacity indefinitely. Other
+        # profiles must still be able to stop without cancelling that profile.
+        while cancel is None or not cancel.is_set():
+            if self.lock.acquire(timeout=admission.POLL_SECONDS):
+                try:
+                    yield cancel is None or not cancel.is_set()
+                finally:
+                    self.lock.release()
+                return
+        yield False
+
     def run(
         self,
         policy: Policy,
@@ -270,20 +283,28 @@ class CheckSet:
     ) -> dict:
         if not policy.images:
             return {}
-        with self.lock:
-            if self.results and self.plan == policy:
-                return {name: {**row, "reused": True} for name, row in self.results.items()}
-            results = {}
+        with self._wait_for_checks(cancel) as acquired:
+            if not acquired:
+                return {name: {"status": "cancelled"} for name in policy.images}
+            if self.plan != policy:
+                self.results = {}
+                self.plan = policy
+            results = {name: {**row, "reused": True} for name, row in self.results.items()}
+            if len(results) == len(policy.images):
+                return results
             with tempfile.TemporaryDirectory() as tmp:
                 dest = Path(tmp) / "source"
                 dest.mkdir()
                 try:
                     files = snapshot(repo, dest, include_untracked)
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    return {name: {"status": "failed", "reason": "snapshot unavailable"} for name in policy.images}
+                    return {
+                        name: results.get(name, {"status": "failed", "reason": "snapshot unavailable"})
+                        for name in policy.images
+                    }
                 # Capture the model input before excluding local scanner configuration.
                 patch = None
-                if "pr-agent" in policy.images:
+                if "pr-agent" in policy.images and "pr-agent" not in results:
                     try:
                         patch = frozen_diff(repo, dest, base)
                     except (OSError, ValueError, subprocess.SubprocessError):
@@ -293,6 +314,8 @@ class CheckSet:
                         (dest / file).unlink()
                 files = [file for file in files if Path(file).name.lower() not in _CONTROLS]
                 for name, image in policy.images.items():
+                    if name in results:
+                        continue
                     mount = dest
                     extra = {}
                     if name == "pr-agent":
@@ -331,11 +354,19 @@ class CheckSet:
                                 memory_mb=policy.memory_mb,
                                 timeout=policy.timeout,
                                 cancellation=cancel,
+                                marker=ready,
                             )
-                            row = agent_result(rc, output) if name == "pr-agent" else scanners.parse(name, rc, output)
-                            if stats.get("output_truncated"):
-                                row["status"] = "partial"
+                            if rc == 130 and cancel is not None and cancel.is_set():
+                                row = {"status": "cancelled"}
+                            else:
+                                row = (
+                                    agent_result(rc, output) if name == "pr-agent" else scanners.parse(name, rc, output)
+                                )
+                                if stats.get("output_truncated"):
+                                    row["status"] = "partial"
                             row.update(stats, exit_code=rc)
+                        except docker.CleanupPendingError:
+                            row = {"status": "failed", "reason": "scanner cleanup pending"}
                         except (
                             docker.DockerError,
                             OSError,
@@ -359,10 +390,10 @@ class CheckSet:
                             "image": image,
                             "duration_seconds": round(time.monotonic() - start, 3),
                         }
-            if all(row["status"] in {"clean", "findings", "skipped"} for row in results.values()):
-                self.results = results
-                self.plan = policy
-            return results
+            self.results = {
+                name: row for name, row in results.items() if row["status"] in {"clean", "findings", "skipped"}
+            }
+            return {name: results[name] for name in policy.images}
 
 
 def metrics(stats: dict, completion: dict, seconds: float, checks: dict) -> dict:

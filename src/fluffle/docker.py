@@ -757,6 +757,54 @@ def _check_docker_base() -> list[str]:
     return ["docker", "--host", "unix:///var/run/docker.sock"]
 
 
+def _scanner_env() -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
+
+
+def remove_scanner(name: str) -> bool:
+    """Only a successful removal or an exact absence check frees the slot."""
+    if not re.fullmatch(r"fluffle-check-[0-9a-f]{32}", name):
+        return False
+
+    def run(*args):
+        return subprocess.run(
+            [*_check_docker_base(), *args], capture_output=True, env=_scanner_env(), timeout=5, check=False
+        )
+
+    try:
+        if run("rm", "-f", name).returncode == 0:
+            return True
+        listed = run("ps", "-aq", "--filter", f"name=^/{name}$")
+        return listed.returncode == 0 and not listed.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+@contextmanager
+def _created_scanner(command: list[str], name: str, marker: Path | None, timeout: int):
+    # A late create cannot execute the scanner. Persist ownership before start
+    # so the next holder of this slot can recover even after a process crash.
+    try:
+        created = subprocess.run(
+            command, capture_output=True, env=_scanner_env(), timeout=min(10, timeout), check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DockerError("Cannot create scanner. Check the local Docker daemon.") from exc
+    if created.returncode:
+        raise DockerError("Cannot create scanner. Check the pinned local image.")
+    try:
+        if marker is not None:
+            pending = marker.with_suffix(".tmp")
+            pending.write_text(name, encoding="ascii")
+            pending.replace(marker)
+        yield
+    finally:
+        if not remove_scanner(name):
+            raise CleanupPendingError("Scanner cleanup is pending. Check the local Docker daemon.")
+        if marker is not None:
+            marker.unlink(missing_ok=True)
+
+
 def run_check(
     image: str,
     repo: Path,
@@ -766,6 +814,7 @@ def run_check(
     memory_mb: int,
     timeout: int,
     cancellation: threading.Event | None,
+    marker: Path | None = None,
 ) -> tuple[int, str, dict]:
     """Run a no-network, resource-limited scanner over a read-only sanitized snapshot."""
     if not (
@@ -782,8 +831,7 @@ def run_check(
     metered = bool(args and args[0] in {"ruff", "bandit", "shellcheck", "zizmor", "gitleaks", "opengrep", "semgrep"})
     command = [
         *_check_docker_base(),
-        "run",
-        "--rm",
+        "create",
         "--name",
         name,
         "--pull=never",
@@ -809,12 +857,21 @@ def run_check(
         *args,
     ]
     stats: dict = {"cpu_percent": None, "peak_memory_mb": None}
-    env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
+    env = _scanner_env()
     captured = bytearray()
     overflow = threading.Event()
-    with measure_container(_SCANNER_SOCKET, name) as measured:
+    if cancellation is not None and cancellation.is_set():
+        return 130, "", stats
+    with _created_scanner(command, name, marker, timeout), measure_container(_SCANNER_SOCKET, name) as measured:
+        if cancellation is not None and cancellation.is_set():
+            return 130, "", stats
         try:
-            proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+            proc = subprocess.Popen(
+                [*_check_docker_base(), "start", "--attach", name],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
         except FileNotFoundError:
             raise DockerError("The docker command was not found. Install Docker and start it.") from None
 
@@ -847,10 +904,6 @@ def run_check(
                 time.sleep(0.05)
         finally:
             if forced or sys.exc_info()[0] is not None:
-                with suppress(OSError, subprocess.SubprocessError):
-                    subprocess.run(
-                        [*_check_docker_base(), "rm", "-f", name], capture_output=True, env=env, timeout=5, check=False
-                    )
                 with suppress(OSError):
                     proc.terminate()
             try:

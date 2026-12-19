@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 
+from . import docker
 from .state import ensure_private_dir, file_lock
 
 POLL_SECONDS = 0.25
@@ -84,16 +85,17 @@ def admit(
     max_cpu: int,
     min_free_mb: int,
     cancellation: Event | None = None,
-) -> Iterator[bool]:
-    """Wait for an available resource slot, yielding False if cancellation wins."""
+) -> Iterator[Path | None]:
+    """Yield a locked slot's scanner marker path, or None on cancellation."""
     ensure_private_dir(root)
     announced = False
-    entered = False
+    entered = None
     held = None
     try:
         while True:
             if cancellation is not None and cancellation.is_set():
                 break
+            reason = "parallel review limit"
             for index in range(max_parallel):
                 candidate = file_lock(root / f"admission-{index}.lock", timeout=0)
                 try:
@@ -101,21 +103,29 @@ def admit(
                 except TimeoutError:
                     continue
                 held = candidate
+                marker = root / f"admission-{index}.scanner"
+                if marker.exists():
+                    if not docker.remove_scanner(marker.read_text(encoding="ascii")):
+                        reason = "scanner cleanup on the local Docker daemon"
+                        held.__exit__(None, None, None)
+                        held = None
+                        continue
+                    marker.unlink()
                 break
             if held is not None:
                 resources = host_resources()
+                if cancellation is not None and cancellation.is_set():
+                    break
                 cpu = resources["cpu_percent"]
                 memory = resources["available_mb"]
                 cpu_ok = cpu is None or cpu < max_cpu
                 memory_ok = memory is None or memory >= min_free_mb
                 if cpu_ok and memory_ok:
-                    entered = True
+                    entered = marker
                     break
                 held.__exit__(None, None, None)
                 held = None
                 reason = _wait_reason(cpu, memory, max_cpu, min_free_mb)
-            else:
-                reason = "parallel review limit"
             if not announced:
                 print(f"Waiting for {reason} before starting review...", file=sys.stderr, flush=True)
                 announced = True

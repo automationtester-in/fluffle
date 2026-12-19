@@ -5,6 +5,7 @@
 - Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
   experimental local PR-Agent checks, host CPU and RAM admission, and per-run usage
   in the CLI and dashboard. Reuse completed checks within a grouped dispatch.
+  A waiting profile can stop independently. Include findings from every zizmor SARIF run.
 
 - Protect the live dashboard with a random per-launch token on every endpoint. POST requests
   require same-origin `Origin` and `Sec-Fetch-Site` headers; the printed and opened URL carries

@@ -88,13 +88,21 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
 
 ## Limits and evidence
 
-Checks run in policy order before CodeRabbit. Successful sets are shared within one
-grouped dispatch. The default limits above apply across processes sharing state.
+Checks run in policy order before CodeRabbit. Within one grouped dispatch, profiles
+reuse each completed or skipped check. Failed, cancelled and partial checks can
+run again without repeating successful checks. The default limits above apply across processes sharing state.
 Before each launch Fluffle waits for a slot (1–16), CPU below the threshold (1–100%)
 and available memory at least the configured minimum (0–1048576 MiB). Linux and macOS
 probes are best effort. Missing probes leave the other limits in effect. Stop cancels a
-wait. Existing work continues during pressure. Per-check Docker limits are 1–32 CPUs,
+wait, including a wait for another profile to finish shared checks. Stopping a
+waiting profile leaves the other profile running. Existing work continues during pressure. Per-check Docker limits are 1–32 CPUs,
 128–65536 MiB and 1–3600 seconds. CodeRabbit retains its own container settings.
+
+Fluffle creates each scanner before starting it and records its name in the
+private admission directory. If Docker cannot confirm removal, that slot stays
+reserved. The next attempt retries cleanup on the local socket before reusing
+the slot. Restore Docker access if reviews are waiting for cleanup. Stop still
+cancels the wait.
 
 Review evidence includes elapsed time, check status, image ID for executed checks,
 and up to 100 validated path, line and rule records per scanner. A dependency line of

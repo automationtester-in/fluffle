@@ -81,6 +81,22 @@ class ScannerTests(unittest.TestCase):
                 self.assertNotIn("private", json.dumps(result))
                 self.assertNotIn("never-return", json.dumps(result))
 
+    def test_zizmor_reads_all_sarif_runs(self):
+        def parse(runs):
+            return scanners.parse("zizmor", 0, json.dumps({"runs": runs}))
+
+        location = {"artifactLocation": {"uri": "ci.yml"}, "region": {"startLine": 4}}
+        result = {"ruleId": "untrusted-checkout", "locations": [{"physicalLocation": location}]}
+        found = {"results": [result]}
+        empty = {"results": []}
+        self.assertEqual(parse([empty, empty])["status"], "clean")
+        later = parse([empty, found, found])
+        self.assertEqual(later["status"], "findings")
+        self.assertEqual(later["count"], 2)
+        self.assertEqual(parse([found, {}])["status"], "partial")
+        for invalid in ([], {}, [empty, {"results": {}}]):
+            self.assertEqual(parse(invalid)["status"], "failed")
+
     def test_results_must_be_valid(self):
         for output in ("", "broken", "null", "{}", "[{}]"):
             self.assertEqual(scanners.parse("ruff", 0, output)["status"], "failed")

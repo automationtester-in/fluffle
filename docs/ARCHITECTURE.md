@@ -236,9 +236,12 @@ folder relative to the installed module. See [the release guide](RELEASING.md) f
 
 `review.run_review` loads [reviewers.toml](SCANNERS.md) from the selected state.
 `policy.CheckSet` serializes snapshot checks and reuses successful results for profiles
-dispatched together by the grouped coordinator. Each new dispatch gets a fresh set.
+dispatched together by the grouped coordinator. It caches each completed or
+skipped check independently. Each new dispatch gets a fresh set.
 `scanners` builds fixed commands and validates output. Only `docker` launches
 containers and samples their resource use. `admission` locks one slot per running
 tool across processes and probes host load after acquiring the slot. Checks share
-these slots with CodeRabbit. Neither scanner findings nor failures consume extra
+these slots with CodeRabbit. Before starting a scanner, Fluffle records its
+container name under the slot lock. A later holder must confirm removal on the
+local Docker socket before admitting work to that slot. Neither scanner findings nor failures consume extra
 CodeRabbit quota or change its exit code. Review evidence stores bounded metadata.

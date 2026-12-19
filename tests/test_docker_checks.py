@@ -59,12 +59,16 @@ class DockerCheckTests(unittest.TestCase):
                 docker.subprocess,
                 "run",
                 return_value=type("R", (), {"returncode": 0, "stdout": json.dumps(stats_row)})(),
-            ),
+            ) as run,
         ):
             code, output, stats = docker.run_check(
                 "a" * 64, self.repo, ["scan", "--json"], cpus=1.5, memory_mb=512, timeout=5, cancellation=None
             )
-        command = popen.call_args.args[0]
+        command = run.call_args_list[0].args[0]
+        self.assertIn("create", command)
+        name = command[command.index("--name") + 1]
+        self.assertEqual(popen.call_args.args[0][-3:], ["start", "--attach", name])
+        self.assertEqual(run.call_args_list[-1].args[0][-3:], ["rm", "-f", name])
         self.assertEqual(code, 0)
         self.assertEqual(output, '{"ok":true}\n')
         self.assertEqual(stats["cpu_percent"], 15.25)
@@ -96,6 +100,7 @@ class DockerCheckTests(unittest.TestCase):
     def test_missing_docker_is_reported(self) -> None:
         with (
             patch.object(docker.subprocess, "Popen", side_effect=FileNotFoundError),
+            patch.object(docker.subprocess, "run", return_value=docker.subprocess.CompletedProcess([], 0, "")),
             self.assertRaises(docker.DockerError),
         ):
             docker.run_check("sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=None)
@@ -105,7 +110,7 @@ class DockerCheckTests(unittest.TestCase):
         process.returncode = 0
         with (
             patch.object(docker.subprocess, "Popen", return_value=process),
-            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": ""})()),
+            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": ""})()),
             patch.object(docker.time, "sleep"),
         ):
             code, output, _ = docker.run_check(
@@ -116,13 +121,13 @@ class DockerCheckTests(unittest.TestCase):
     def test_short_scan_metrics(self):
         process = FakeProcess(b"[]\nFLUFFLE-STATS 0.025000 2048 0.050000\n")
         with (
-            patch.object(docker.subprocess, "Popen", return_value=process) as popen,
-            patch.object(docker.subprocess, "run"),
+            patch.object(docker.subprocess, "Popen", return_value=process),
+            patch.object(docker.subprocess, "run", return_value=docker.subprocess.CompletedProcess([], 0, "")) as run,
         ):
             rc, output, stats = docker.run_check(
                 "a" * 64, self.repo, ["ruff", "check"], cpus=1, memory_mb=256, timeout=5, cancellation=None
             )
-        self.assertIn("-I", popen.call_args.args[0])
+        self.assertIn("-I", run.call_args_list[0].args[0])
         self.assertEqual(
             (rc, output, stats["cpu_seconds"], stats["cpu_percent"], stats["peak_memory_mb"]), (0, "[]", 0.025, 50, 2)
         )
@@ -130,16 +135,76 @@ class DockerCheckTests(unittest.TestCase):
     def test_cancellation_stops_container_and_returns_interrupted(self) -> None:
         process = FakeProcess(running_once=True)
         event = threading.Event()
-        event.set()
+
+        def start(*args, **kwargs):
+            event.set()
+            return process
+
         with (
-            patch.object(docker.subprocess, "Popen", return_value=process),
-            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": ""})()),
+            patch.object(docker.subprocess, "Popen", side_effect=start),
+            patch.object(docker.subprocess, "run", return_value=type("R", (), {"returncode": 0, "stdout": ""})()),
         ):
             code, _, _ = docker.run_check(
                 "sha256:" + "a" * 64, self.repo, [], cpus=1, memory_mb=1, timeout=1, cancellation=event
             )
         self.assertEqual(code, 130)
         self.assertTrue(process.terminated)
+
+    def test_no_start_after_cancel_or_create_error(self):
+        event = threading.Event()
+        marker = self.repo / "slot.scanner"
+
+        def check():
+            return docker.run_check(
+                "a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=event, marker=marker
+            )
+
+        with patch.object(docker.subprocess, "Popen") as start, patch.object(docker.subprocess, "run") as run:
+            run.side_effect = OSError()
+            with self.assertRaises(docker.DockerError):
+                check()
+            run.side_effect = None
+            run.return_value = docker.subprocess.CompletedProcess([], 1)
+            with self.assertRaises(docker.DockerError):
+                check()
+            event.set()
+            run.reset_mock()
+            self.assertEqual(check()[0], 130)
+            run.assert_not_called()
+            event.clear()
+
+            def cancel(*args, **kwargs):
+                event.set()
+                return docker.subprocess.CompletedProcess([], 0, "")
+
+            run.side_effect = cancel
+            self.assertEqual(check()[0], 130)
+            self.assertFalse(marker.exists())
+            start.assert_not_called()
+
+    def test_cleanup_pending_preserves_slot_until_confirmed_absent(self):
+        marker = self.repo / "slot.scanner"
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=FakeProcess()),
+            patch.object(docker.subprocess, "run", return_value=docker.subprocess.CompletedProcess([], 0, "")),
+            patch.object(docker, "remove_scanner", return_value=False),
+            self.assertRaises(docker.CleanupPendingError),
+        ):
+            docker.run_check(
+                "a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=None, marker=marker
+            )
+        name = marker.read_text()
+        failed = docker.subprocess.CompletedProcess([], 1)
+        with patch.object(docker.subprocess, "run") as run:
+            self.assertFalse(docker.remove_scanner("other"))
+            run.assert_not_called()
+            run.side_effect = [failed, docker.subprocess.CompletedProcess([], 0, "existing")]
+            self.assertFalse(docker.remove_scanner(name))
+            run.side_effect = [failed, docker.subprocess.CompletedProcess([], 0, "")]
+            self.assertTrue(docker.remove_scanner(name))
+            self.assertEqual(run.call_args.args[0][-1], f"name=^/{name}$")
+            run.side_effect = OSError()
+            self.assertFalse(docker.remove_scanner(name))
 
     def test_timeout_forces_kill_when_wait_does_not_finish(self) -> None:
         process = FakeProcess(running_once=True)
@@ -198,6 +263,13 @@ class DockerCheckTests(unittest.TestCase):
                 threading.Event().wait(0.04)
         self.assertEqual(measured["cpu_percent"], 1)
         self.assertEqual(measured["peak_memory_mb"], 2048)
+
+    def test_measure_container_ignores_nonzero_status(self):
+        with patch.object(docker.subprocess, "run", return_value=docker.subprocess.CompletedProcess([], 1)) as run:
+            with docker.measure_container(None, "scan") as measured:
+                threading.Event().wait(0.04)
+            run.assert_called()
+            self.assertIsNone(measured["cpu_percent"])
 
     def test_measure_container_tolerates_command_error(self) -> None:
         with patch.object(docker.subprocess, "run", side_effect=OSError("offline")):

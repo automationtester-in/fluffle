@@ -62,7 +62,17 @@ def _rows(name: str, data):
     elif name == "trivy":
         rows = data["Results"]
     elif name == "zizmor":
-        rows = data["runs"][0]["results"]
+        runs = data["runs"]
+        if not isinstance(runs, list) or not runs:
+            raise ValueError
+        for run in runs:
+            rows = run["results"]
+            if not isinstance(rows, list):
+                raise ValueError
+            for row in rows:
+                loc = row["locations"][0]["physicalLocation"]
+                yield loc["artifactLocation"]["uri"], loc["region"]["startLine"], row["ruleId"]
+        return
     else:
         rows = data
     if not isinstance(rows, list):
@@ -82,9 +92,6 @@ def _rows(name: str, data):
             for package in row["packages"]:
                 for vuln in package["vulnerabilities"]:
                     yield row["source"]["path"], 1, vuln["id"]
-        elif name == "zizmor":
-            loc = row["locations"][0]["physicalLocation"]
-            yield loc["artifactLocation"]["uri"], loc["region"]["startLine"], row["ruleId"]
         elif name == "gitleaks":
             yield row["File"], row["StartLine"], row["RuleID"]
         elif name == "bandit":
