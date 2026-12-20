@@ -253,8 +253,25 @@ class RequestCommandTests(unittest.TestCase):
 
 class ParsingTests(unittest.TestCase):
     def test_no_arguments_shows_the_front_page(self) -> None:
-        with mock.patch.object(cli, "console"):
-            self.assertEqual(cli.cmd_home(None), 0)
+        for width in (32, 40, 72, 80):
+            output = io.StringIO()
+            with (
+                self.subTest(width=width),
+                mock.patch.object(cli, "console", cli.Console(file=output, width=width, color_system=None)),
+            ):
+                self.assertEqual(cli.main([]), 0)
+                page = output.getvalue()
+                self.assertNotIn("…", page)
+                self.assertTrue(all(len(line) <= width for line in page.splitlines()))
+                for title, command, description in (
+                    ("Get started", "setup", "Prepare Git, Docker and the runner"),
+                    ("Profiles and usage", "list", "Show profiles and repositories"),
+                    ("Profiles and usage", "usage PROFILE", "Check the CodeRabbit allowance"),
+                    ("Run reviews", "batch FILE", "Run reviews from a jobs file"),
+                ):
+                    self.assertLess(page.index(title), page.index(f"fluffle {command}"))
+                    self.assertIn(description, " ".join(page.split()))
+                self.assertIn("fluffle upstream PROFILE -- help", page)
 
     def test_short_names_are_aliases(self) -> None:
         self.assertEqual(cli.parse_argv(["runs"]).command, "history")

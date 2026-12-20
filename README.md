@@ -189,6 +189,8 @@ If a login stops working, `fluffle status <profile>` shows it as not signed in. 
 
 ## Command help
 
+Run `fluffle` on its own for common commands grouped by task. On narrow screens, each description appears below its command.
+
 Run `fluffle --help` for all commands and `fluffle <command> --help` for command options.
 Help also works after the repository or profile argument. `fluffle login PROFILE --relogin` forces a fresh CodeRabbit browser login.
 Put global options, such as `--config` and `--docker-context`, before the command.

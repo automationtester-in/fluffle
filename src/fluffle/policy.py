@@ -99,7 +99,7 @@ def overview(state: State) -> str:
 
 def onboarding(state: State) -> str:
     info = overview(state)
-    runs = state.read_runs()
+    runs = state.read_runs(last=1)
     evidence = state.read_evidence(runs[-1].get("request_id", "")) if runs else None
     last = (evidence or {}).get(
         "usage_summary"

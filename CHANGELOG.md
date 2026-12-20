@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Group common commands on the `fluffle` home screen and keep descriptions visible in narrow
+  terminals. Include `setup`, `list`, `usage`, and `batch`.
+- Retain only the latest history row when showing last-run measurements during onboarding.
+
 - Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
   experimental local PR-Agent and Aider checks, host CPU and RAM admission, and per-run usage
   in the CLI and dashboard. Reuse completed checks within a grouped dispatch.

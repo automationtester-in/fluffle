@@ -1211,27 +1211,50 @@ def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: st
 def cmd_home(context: str | None) -> int:
     """'fluffle' with no arguments: what it does and what to run next."""
     console.print(Panel.fit("[bold]fluffle[/]  CodeRabbit reviews for your local repositories", border_style="cyan"))
-    rows = [
-        ("fluffle add <repo>", "onboard a repository (your GitHub account picks the profile)"),
-        ("fluffle review <repo>", "review it now"),
-        ("fluffle request --help", "review one saved change with several profiles"),
-        ("fluffle status", "profile sign-in status"),
-        ("fluffle upstream PROFILE -- help", "list commands from the installed CodeRabbit CLI"),
-        ("fluffle runs", "recent reviews"),
-        ("fluffle dash --serve --open", "live dashboard in your browser"),
-        ("fluffle stop <id>", "stop a review in progress"),
-        ("fluffle logs <id>", "a review's output or report"),
-        ("fluffle archive --help", "back up and verify review artifacts"),
-        ("fluffle worker --help", "run reviews on an enrolled worker"),
-        ("fluffle doctor", "check Docker, Python and the setup"),
-        ("fluffle completion --help", "enable shell tab completion"),
-        ("fluffle --help", "all commands and global options"),
-    ]
-    table = Table(show_header=False, box=None, padding=(0, 2))
-    table.add_column(style="bold cyan", no_wrap=True)
+    groups = {
+        "Get started": [
+            ("fluffle setup", "Prepare Git, Docker and the runner"),
+            ("fluffle add <repo>", "Map a repository to a profile"),
+            ("fluffle dash --serve --open", "Open the live dashboard"),
+        ],
+        "Profiles and usage": [
+            ("fluffle list", "Show profiles and repositories"),
+            ("fluffle status", "Check profile sign-in"),
+            ("fluffle usage PROFILE", "Check the CodeRabbit allowance"),
+            ("fluffle upstream PROFILE -- help", "List CodeRabbit commands"),
+        ],
+        "Run reviews": [
+            ("fluffle review <repo>", "Review a repository"),
+            ("fluffle request --help", "Review a change with several profiles"),
+            ("fluffle batch FILE", "Run reviews from a jobs file"),
+            ("fluffle worker --help", "Run reviews on an enrolled worker"),
+        ],
+        "Track reviews": [
+            ("fluffle runs", "List recent reviews"),
+            ("fluffle logs <id>", "Read review output or a report"),
+            ("fluffle stop <id>", "Stop a running review"),
+            ("fluffle archive --help", "Back up and verify review artifacts"),
+        ],
+        "Tools and help": [
+            ("fluffle doctor", "Check Docker, Python and settings"),
+            ("fluffle completion --help", "Enable shell completion"),
+            ("fluffle --help", "Show all commands and options"),
+        ],
+    }
+    table = Table.grid(padding=(0, 2))
     table.add_column()
-    for command, text in rows:
-        table.add_row(command, text)
+    stacked = console.width < 72
+    if not stacked:
+        table.add_column()
+    for title, commands in groups.items():
+        table.add_row(Text(title, style="bold underline"))
+        for command, description in commands:
+            label = Text(command, style="bold cyan")
+            if stacked:
+                table.add_row(label)
+                table.add_row(f"  {description}")
+            else:
+                table.add_row(label, description)
     console.print(table)
     return EXIT_OK
 

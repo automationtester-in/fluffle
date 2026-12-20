@@ -226,7 +226,11 @@ class PolicyTests(unittest.TestCase):
         )["usage_summary"]
         self.state.append_run({"request_id": "demo"})
         self.state.write_evidence("demo", {"usage_summary": summary})
-        info = policy.onboarding(self.state)
+        with patch.object(self.state, "read_runs", wraps=self.state.read_runs) as read_runs:
+            info = policy.onboarding(self.state)
+        read_runs.assert_called_once_with(last=1)
+        self.state.append_run({"request_id": "newest"})
+        self.assertIn("No measurements", policy.onboarding(self.state))
         self.assertIn("15 tokens", info)
         self.assertIn("reused", info)
         self.assertNotIn("bandit", info)

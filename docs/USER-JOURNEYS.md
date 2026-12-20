@@ -8,6 +8,8 @@ journeys are not built yet. The full command list is in [Features](FEATURES.md).
 
 ### 1. Set up the machine
 
+Run `fluffle` to find setup, profile, and review commands before you have a settings file.
+
 1. Run `fluffle setup --check` to see what is missing, then `fluffle setup`.
 2. Fluffle creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers the install or
    start command for your system, and builds the runner image.
