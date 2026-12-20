@@ -23,6 +23,7 @@ from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
 
 EXIT_OK = 0
 EXIT_QUOTA = 75  # EX_TEMPFAIL: the profile's hourly allowance is used up
+EXIT_FAIL = 1
 EXIT_INTERRUPTED = 130
 EXIT_RATE_LIMITED = 76  # CodeRabbit's own plan limit refused the review; no Fluffle slot was used
 

@@ -5,6 +5,8 @@
 - Group common commands on the `fluffle` home screen and keep descriptions visible in narrow
   terminals. Include `setup`, `list`, `usage`, and `batch`.
 - Retain only the latest history row when showing last-run measurements during onboarding.
+- Let free profiles start batch reviews while other profiles are at their concurrency limit.
+  Reuse workers across jobs and keep the summary in file order.
 - Stop reading the run index at the first matching ID for `fluffle logs` and dashboard
   reports. When no report is available, `fluffle logs` now prints the retained log if present.
 

@@ -30,6 +30,16 @@ the profile's report folder.
       └──► dashboard.py (optional): reads state, starts and stops reviews, serves logs and reports
 ```
 
+## Batch scheduling
+
+Before starting reviews, Fluffle groups jobs by profile and records each job’s position
+in the input file. Up to `--jobs` workers take turns picking from eligible profiles.
+A worker takes one job from the front of a profile’s queue and moves that profile to
+the back of the rotation if it still has capacity and pending jobs. A full profile
+rejoins when a review finishes. Each worker has one future for the whole batch.
+Waiting jobs need only their input positions. Ctrl+C signals active reviews to stop
+and leaves unassigned positions at exit 130.
+
 ## Upstream commands
 
 `fluffle upstream` sends an argument vector to CodeRabbit through a disposable Docker

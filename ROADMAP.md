@@ -184,7 +184,7 @@ so recording them does not change the candidate. Tick them here in one commit af
 
 In order.
 
-1. **Batch fairness.** A job for a free profile must not wait behind a full profile.
+1. [x] **Batch fairness.** A job for a free profile must not wait behind a full profile.
    AC: with two workers and limit 1, jobs A1, A2, B1 start B1 while A1 runs; results stay in
    input order; cancellation test with eligible and blocked jobs.
 2. **Retention.** `fluffle prune [--older-than]` for reports, evidence, logs, launch logs,
