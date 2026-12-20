@@ -2375,10 +2375,19 @@ function renderRuns(page) {
   const active = document.activeElement;
   const focusedRow = body.contains(active) && active.closest("tr");
   const runs = standaloneRuns();
+  // Keep hidden disclosures across pages and filters, but forget runs removed from history.
+  if (expandedEvidence.size) {
+    const missing = new Set(expandedEvidence);
+    for (const run of runs) {
+      missing.delete("legacy:" + run.request_id);
+      if (!missing.size) break;
+    }
+    for (const id of missing) expandedEvidence.delete(id);
+  }
   const total = runs.length;
   const rows = sortRows(filteredRuns(runs));
   const pages = Math.max(1, Math.ceil(rows.length / RUN_PAGE_SIZE));
-  // Follow keyboard focus if a poll moves its row across a page boundary.
+  // The full-screen report hides the pager. Keep its opener on the rendered page for close.
   const openReportId = LOG && LOG.opener?.id === "report-legacy-" + LOG.id ? LOG.id : null;
   const anchor = openReportId || (focusedRow && focusedRow.dataset.run);
   if (page === undefined && anchor) {
@@ -2910,6 +2919,7 @@ function closeLog() {
 function restoreFocus(panel) {
   let target = panel.opener;
   if (target && !target.isConnected && target.id) target = document.getElementById(target.id);
+  if (!target && panel.opener?.id === "report-legacy-" + panel.id) target = $("count");
   if (!target || !target.isConnected) target = document.querySelector('button[data-id="' + CSS.escape(panel.id) + '"]');
   if (target && target.focus) target.focus();
 }

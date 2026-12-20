@@ -6883,6 +6883,24 @@ replacement.isConnected = true;
 restoreFocus(LOG);
 assert.notEqual(replacement, opener);
 assert.equal(document.activeElement, replacement);
+
+// Keep disclosures across filters, but forget removed runs and handle a vanished opener.
+LOG = null;
+details().open = true;
+$("f-q").focus();
+$("f-q").oninput({target: {value: "no matches"}});
+assert(expandedEvidence.has("legacy:run-1"));
+$("f-q").oninput({target: {value: ""}});
+next.onclick();
+assert(details().open);
+LOG = {id: "run-1", opener: body.all.find(el => el.id === "report-legacy-run-1")};
+$("logs-close").focus();
+DATA.runs = DATA.runs.filter(r => r.request_id !== LOG.id);
+renderRuns();
+assert(!expandedEvidence.has("legacy:run-1"));
+$("count").isConnected = true;
+restoreFocus(LOG);
+assert.equal(document.activeElement, $("count"));
 """
         self.node(harness + code + assertions)
 

@@ -84,7 +84,10 @@ The table shows reviews started outside saved requests, 25 at a time. Use **Prev
 **Next** to move through the results. Search, filters and column sorting apply to the entire
 history and return you to the first page. The count shows the visible range, matches and
 total standalone runs. Refresh keeps your page when possible and follows a focused row
-if new results move it to another page. Expanded evidence stays open when you return.
+if new results move it to another page. While a full-screen report is open, the table
+follows its **View** button so focus returns there on close. If the button disappears,
+focus moves to the results count. Expanded evidence stays open across filters and page
+changes until you collapse it or the run leaves standalone history.
 
 Open **View** for the raw report or
 **Evidence** for the provider version, requested scope, coverage when reported,
