@@ -14,6 +14,7 @@ import unittest
 import urllib.error
 import urllib.request
 from datetime import UTC
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -135,7 +136,6 @@ class ServerTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop)
-        self.base = f"http://127.0.0.1:{self.port}"
 
     def _stop(self) -> None:
         self.server.shutdown()
@@ -144,17 +144,16 @@ class ServerTests(unittest.TestCase):
     def get(self, path: str, host: str | None = None) -> tuple[int, dict[str, str], bytes]:
         if path.split("?", 1)[0] in ("/", "/index.html") and "token=" not in path:
             path += ("&" if "?" in path else "?") + "token=" + self.token
-        req = urllib.request.Request(self.base + path)
+        headers = {} if host is None else {"Host": host}
         if path.split("?", 1)[0] not in ("/", "/index.html"):
-            req.add_header("X-Fluffle-Token", self.token)
-        if host is not None:
-            req.add_header("Host", host)
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            headers["X-Fluffle-Token"] = self.token
+        with contextlib.closing(HTTPConnection("127.0.0.1", self.port, timeout=5)) as client:
+            client.connect()
+            # Fit the full dashboard page in the loopback receive buffer on busy CI hosts.
+            client.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
+            client.request("GET", path, headers=headers)
+            with client.getresponse() as resp:
                 return resp.status, dict(resp.headers), resp.read()
-        except urllib.error.HTTPError as exc:
-            with exc:
-                return exc.code, dict(exc.headers), exc.read()
 
     def test_dashboard_page_has_security_headers(self) -> None:
         status, headers, body = self.get("/")

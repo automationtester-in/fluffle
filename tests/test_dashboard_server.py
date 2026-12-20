@@ -4183,7 +4183,7 @@ assert.equal(nodes["request-settings-error"].hidden, true);
         self.assertIn("if (!refreshed && handled !== false && isCurrent())", html)
         self.assertIn('if (action === "profile") pendingProfileSelection = body.profile;', html)
         self.assertIn('label + " saved. Waiting for the dashboard to refresh its settings."', html)
-        self.assertIn("const total = standaloneRuns().length;", html)
+        self.assertIn('aria-label="Finished standalone runs"', html)
         self.assertIn('No runs match these filters." : "No finished reviews yet."', html)
         self.assertIn("if (target && !LOG) {", html)
         self.assertIn('{root: $("setup-root").value}', html)
@@ -6447,7 +6447,7 @@ setImmediate(() => (async () => {
         self.assertIn("target.matches('summary[data-evidence-run]')", html)
         self.assertIn("const expandedEvidence = new Set();", html)
         self.assertIn("details.open = true;", html)
-        self.assertIn("summary.focus({ preventScroll: true });", html)
+        self.assertIn("replacement.focus({ preventScroll: true });", html)
         self.assertIn("restoreRenderedFocus(focus);", html)
         self.assertIn('LOG = { id, title, offset: 0, text: "", timer: null, ended: true, opener };', html)
         self.assertIn('$("logs-close").focus();', html)
@@ -6589,6 +6589,7 @@ assert.equal(groupDraftRoot, "/root-b", "typing a repository under the new root 
         harness = r"""
 const assert = require("node:assert/strict");
 const filters = {profile: "team-a"};
+let runPage = 2;
 const DATA = {profiles: [{name: "team-b"}]};
 const Option = function (label, value) { return {label, value}; };
 const select = {options: [{value: ""}, {value: "team-a"}], value: "team-a",
@@ -6598,7 +6599,7 @@ const $ = () => select;
         result = subprocess.run(
             ["node", "-"],
             input=harness + "function fillFilters()" + code + "fillFilters();\n"
-            'assert.equal(select.value, "");\nassert.equal(filters.profile, "");\n',
+            'assert.equal(select.value, "");\nassert.equal(filters.profile, ""); assert.equal(runPage, 0);\n',
             text=True,
             capture_output=True,
             timeout=10,
@@ -6776,6 +6777,115 @@ class OverviewLayoutTests(unittest.TestCase):
     def section(self, start: str, end: str) -> str:
         return start + dashboard._TEMPLATE.split(start, 1)[1].split(end, 1)[0]
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_standalone_history_pages_filter_sort_and_refresh(self) -> None:
+        harness = (
+            NODE_DOM
+            + r"""
+const elements = {};
+const $ = id => elements[id] ??= node("div");
+const document = {createElement: node, querySelectorAll: () => [], activeElement: null};
+Element.prototype.focus = function() { document.activeElement = this; };
+const body = $("runs");
+body.contains = el => body.all.includes(el);
+body.querySelectorAll = () => body.all.filter(el => el.tag === "details");
+const filters = {q: "", profile: "", result: ""};
+let SERVED = true, LOG = null;
+const run = i => ({request_id: "run-" + i, started: i, repository: "repo", branch: "topic-" + i,
+  profile: i % 2 ? "team-a" : "team-b", result: i % 2 ? "success" : "failure", has_report: true,
+  report_inline: true, report_path: "report-" + i, evidence: {usage_summary: "<sample>", replay_args: []}});
+const DATA = {runs: Array.from({length: 54}, (_, i) => run(i)), requests: [{runs: [{id: "run-53"}]}]};
+"""
+        )
+        code = (
+            self.section("function pill(result)", "function fmtElapsed")
+            + self.section("function filteredRuns(", "function fillFilters")
+            + self.section("const SORT =", "// A history entry")
+            + self.section("function restoreFocus(panel)", "// While the panel")
+        )
+        assertions = r"""
+const next = $("runs-next"), prev = $("runs-prev");
+const first = () => body.children[0].dataset.run;
+const details = () => body.querySelectorAll()[0];
+renderRuns();
+assert.equal(body.children.length, 25);
+assert.equal(first(), "run-52");
+assert.equal($("count").textContent, "1–25 of 53 finished");
+assert(prev.disabled && !next.disabled);
+next.focus();
+next.onclick();
+details().open = true;
+renderRuns();
+assert.equal(first(), "run-27");
+assert(details().open);
+next.onclick();
+assert.equal(body.children.length, 3);
+assert.equal($("run-page").textContent, "Page 3 of 3");
+assert(next.disabled && document.activeElement === prev);
+prev.onclick();
+assert(details().open);
+details().open = false;
+const last = body.children.at(-1);
+const summary = last.all.find(el => el.tag === "summary");
+summary.closest = () => last;
+summary.focus();
+DATA.runs.push(run(54));
+renderRuns();
+assert.equal(first(), last.dataset.run, "follow focused evidence across the boundary");
+next.focus();
+prev.onclick();
+assert(!details().open);
+setSort("started");
+assert.equal(first(), "run-0");
+next.onclick();
+$("f-profile").onchange({target: {value: "team-a"}});
+assert.equal($("count").textContent, "1–25 of 26 matching · 54 finished");
+next.onclick();
+$("f-result").onchange({target: {value: "success"}});
+assert.equal(first(), "run-1");
+next.onclick();
+$("f-q").oninput({target: {value: "TOPIC-51"}});
+assert.equal(first(), "run-51");
+assert($("run-pages").hidden);
+assert.equal(body.all.find(el => el.tag === "summary").textContent, "<sample>");
+assert.equal(body.all.find(el => el.dataset.repo).id, "rerun-run-51");
+SERVED = false;
+renderRuns();
+assert.equal(body.all.find(el => el.tag === "a").href, "report-51");
+$("f-q").oninput({target: {value: ""}});
+next.onclick();
+DATA.runs = [run(1)];
+renderRuns();
+assert.equal(first(), "run-1");
+DATA.runs = [run(2)];
+renderRuns();
+assert.match(body.text(), /No runs match/);
+DATA.runs = [];
+renderRuns();
+assert.match(body.text(), /No finished reviews/);
+
+// While View is open, focus is in the panel and the original button becomes detached.
+SERVED = true;
+filters.profile = filters.result = "";
+DATA.runs = Array.from({length: 26}, (_, i) => run(i));
+setSort("started");
+const opener = body.all.find(el => el.id === "report-legacy-run-1");
+LOG = {id: "run-1", opener};
+$("logs-close").focus();
+DATA.runs.push(run(26));
+renderRuns();
+renderRuns();
+assert.equal(document.activeElement, $("logs-close"));
+assert.equal(first(), "run-1");
+document.getElementById = id => body.all.find(el => el.id === id);
+const replacement = document.getElementById(opener.id);
+replacement.isConnected = true;
+restoreFocus(LOG);
+assert.notEqual(replacement, opener);
+assert.equal(document.activeElement, replacement);
+"""
+        self.node(harness + code + assertions)
+
     def test_page_shell_has_rail_navigation_and_no_prototype_artifacts(self) -> None:
         html = dashboard.render_html({}, served=True, nonce="test-nonce")
         for fragment in (
@@ -6807,7 +6917,7 @@ class OverviewLayoutTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
     def test_quota_meter_shows_free_slots_target_reached_and_sign_in_state(self) -> None:
-        code = self.section("function quotaMeter(p) {", "function filteredRuns()")
+        code = self.section("function quotaMeter(p) {", "function filteredRuns(")
         harness = (
             NODE_DOM
             + r"""
@@ -7011,7 +7121,7 @@ assert.deepEqual(calls, [["focus", {preventScroll: true}], ["scroll", {block: "s
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
     def test_expanded_repository_list_stays_open_across_refreshes(self) -> None:
-        code = self.section("function quotaMeter(p) {", "function filteredRuns()")
+        code = self.section("function quotaMeter(p) {", "function filteredRuns(")
         identity = self.section("function focusIdentity(target) {", "function restoreRenderedFocus")
         harness = (
             NODE_DOM

@@ -363,7 +363,7 @@ the dashboard until the server stops. After a restart, use the newly printed URL
 - Starts and stops reviews through the local server. **Run again with same scope** repeats the saved scope options on the current checkout and profile.
 - Creates and manages grouped review requests.
 - Shows per-profile quota bars and the next free slot.
-- Filters runs by profile, result, and text.
+- Shows 25 finished standalone runs per page. Search, sort, and filter the full history by profile or result.
 - Shows incomplete, skipped, reused, and gate-blocked CodeRabbit agent-mode runs in review history.
 - Opens any report in a dialog. Report text is inserted with `textContent`, never as HTML.
 - Sends a strict Content-Security-Policy with a per-page nonce, and no third-party resources.

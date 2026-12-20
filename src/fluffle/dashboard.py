@@ -2068,7 +2068,7 @@ __PCT_CSS__
 
   <section class="panel" id="standalone-panel">
     <div class="toolbar">
-      <div><h2>Finished standalone runs</h2><div class="muted small" id="count"></div></div>
+      <div><h2>Finished standalone runs</h2><div class="muted small" id="count" role="status" tabindex="-1"></div></div>
       <div class="filters">
         <select id="f-profile" aria-label="Filter by profile"><option value="">All profiles</option></select>
         <select id="f-result" aria-label="Filter by result">
@@ -2085,6 +2085,11 @@ __PCT_CSS__
         <input id="f-q" type="search" placeholder="Search repo, branch, id" aria-label="Search runs">
       </div>
     </div>
+    <nav id="run-pages" class="toolbar" aria-label="Finished standalone runs" hidden>
+      <button type="button" id="runs-prev" aria-controls="runs">Previous</button>
+      <span class="small" id="run-page"></span>
+      <button type="button" id="runs-next" aria-controls="runs">Next</button>
+    </nav>
     <div class="table-wrap">
       <table>
         <thead><tr><th data-sort="started" tabindex="0">Started</th><th data-sort="profile" tabindex="0">Profile</th><th data-sort="repository" tabindex="0">Repository</th><th data-sort="branch" tabindex="0">Branch</th><th data-sort="result" tabindex="0">Result</th><th data-sort="exit" tabindex="0">Exit</th><th>Report</th><th>Action</th></tr></thead>
@@ -2300,10 +2305,9 @@ function renderProfiles() {
     wrap.append(row);
   }
 }
-function filteredRuns() {
+function filteredRuns(runs) {
   const q = filters.q.trim().toLowerCase();
-  const grouped = new Set((DATA.requests || []).flatMap((request) => request.runs.map((run) => run.id)));
-  return standaloneRuns().filter((r) =>
+  return runs.filter((r) =>
     (!filters.profile || r.profile === filters.profile) &&
     (!filters.result || r.result === filters.result) &&
     (!q || [r.repository, r.branch, r.request_id, r.profile].join(" ").toLowerCase().includes(q)));
@@ -2312,6 +2316,9 @@ function standaloneRuns() {
   const grouped = new Set((DATA.requests || []).flatMap((request) => request.runs.map((run) => run.id)));
   return DATA.runs.filter((run) => !grouped.has(run.request_id));
 }
+const RUN_PAGE_SIZE = 25;
+let runPage = 0;
+const expandedEvidence = new Set();
 function reportCell(r, view = "legacy") {
   const cell = node("td", "nowrap");
   cell.dataset.label = "Report";
@@ -2320,6 +2327,7 @@ function reportCell(r, view = "legacy") {
     details.dataset.evidenceRun = view + ":" + r.request_id;
     const summary = node("summary", "wrap", r.evidence.usage_summary || "Evidence");
     summary.dataset.evidenceRun = view + ":" + r.request_id;
+    if (expandedEvidence.has(details.dataset.evidenceRun)) details.open = true;
     details.append(summary, node("pre", "wrap", JSON.stringify(r.evidence, null, 2)));
     cell.append(details);
   }
@@ -2333,6 +2341,7 @@ function reportCell(r, view = "legacy") {
     cell.append(b);
   } else if (!SERVED) {
     const a = node("a", "btn", "Open file");
+    a.id = "report-" + view + "-" + r.request_id;
     a.href = r.report_path;
     cell.append(a);
   } else {
@@ -2357,18 +2366,43 @@ function actionCell(r) {
   cell.append(b);
   return cell;
 }
-function renderRuns() {
+function renderRuns(page) {
   const body = $("runs");
-  const expandedEvidence = new Set();
-  for (const details of body.querySelectorAll("details[data-evidence-run][open]")) {
-    expandedEvidence.add(details.dataset.evidenceRun);
+  for (const details of body.querySelectorAll("details[data-evidence-run]")) {
+    if (details.open) expandedEvidence.add(details.dataset.evidenceRun);
+    else expandedEvidence.delete(details.dataset.evidenceRun);
   }
   const active = document.activeElement;
-  const focusedEvidence = active && active.matches("summary[data-evidence-run]") ? active.dataset.evidenceRun : null;
+  const focusedRow = body.contains(active) && active.closest("tr");
+  const runs = standaloneRuns();
+  const total = runs.length;
+  const rows = sortRows(filteredRuns(runs));
+  const pages = Math.max(1, Math.ceil(rows.length / RUN_PAGE_SIZE));
+  // Follow keyboard focus if a poll moves its row across a page boundary.
+  const openReportId = LOG && LOG.opener?.id === "report-legacy-" + LOG.id ? LOG.id : null;
+  const anchor = openReportId || (focusedRow && focusedRow.dataset.run);
+  if (page === undefined && anchor) {
+    const index = rows.findIndex((r) => r.request_id === anchor);
+    if (index >= 0) page = Math.floor(index / RUN_PAGE_SIZE);
+  }
+  runPage = Math.max(0, Math.min(page ?? runPage, pages - 1));
+  const start = runPage * RUN_PAGE_SIZE;
+  const visible = rows.slice(start, start + RUN_PAGE_SIZE);
+  const range = rows.length ? (start + 1) + "–" + (start + visible.length) + " of " : "";
+  const count = range + rows.length + (rows.length === total ? " finished" : " matching · " + total + " finished");
+  if ($("count").textContent !== count) $("count").textContent = count;
+  const prev = $("runs-prev"), next = $("runs-next");
+  $("run-page").textContent = "Page " + (runPage + 1) + " of " + pages;
+  $("run-pages").hidden = pages === 1;
+  prev.disabled = runPage === 0;
+  next.disabled = runPage === pages - 1;
+  if ((active === prev || active === next) && active.disabled) {
+    (pages === 1 ? $("count") : active === prev ? next : prev).focus({preventScroll: true});
+  }
   body.replaceChildren();
-  const rows = sortRows(filteredRuns());
-  const total = standaloneRuns().length;
-  $("count").textContent = rows.length + " of " + total + " finished";
+  if (focusedRow && !visible.some((r) => r.request_id === focusedRow.dataset.run)) {
+    $("count").focus({preventScroll: true});
+  }
   if (!rows.length) {
     const tr = document.createElement("tr");
     const td = node("td", "empty", total ? "No runs match these filters." : "No finished reviews yet.");
@@ -2377,8 +2411,9 @@ function renderRuns() {
     body.append(tr);
     return;
   }
-  for (const r of rows) {
+  for (const r of visible) {
     const tr = document.createElement("tr");
+    tr.dataset.run = r.request_id;
     const resultCell = node("td", "nowrap");
     resultCell.dataset.label = "Result";
     resultCell.append(pill(r.result));
@@ -2390,20 +2425,13 @@ function renderRuns() {
     tr.append(started, profile, repository, branch, resultCell, exit, reportCell(r), actionCell(r));
     body.append(tr);
   }
-  for (const id of expandedEvidence) {
-    const details = body.querySelector('details[data-evidence-run="' + CSS.escape(id) + '"]');
-    if (details) details.open = true;
-  }
-  if (focusedEvidence) {
-    const summary = body.querySelector('summary[data-evidence-run="' + CSS.escape(focusedEvidence) + '"]');
-    if (summary) summary.focus({ preventScroll: true });
-  }
 }
 function fillFilters() {
   const sel = $("f-profile"), current = sel.value;
   while (sel.options.length > 1) sel.remove(1);
   for (const p of DATA.profiles) sel.add(new Option(p.name, p.name));
   sel.value = current && DATA.profiles.some((profile) => profile.name === current) ? current : "";
+  if (filters.profile !== sel.value) runPage = 0;
   filters.profile = sel.value;
 }
 function focusIdentity(target) {
@@ -3865,8 +3893,7 @@ async function loadReport(panel) {
     if (LOG === panel) setLogStatus("Could not load the report");
   }
 }
-async function openReport(id, title) {
-  const opener = document.activeElement;
+async function openReport(id, title, opener = document.activeElement) {
   closeLog();
   LOG = { id, title, offset: 0, text: "", timer: null, ended: true, opener };
   $("logs-title").textContent = title;
@@ -3917,7 +3944,7 @@ function setSort(key) {
   SORT.dir = SORT.key === key ? -SORT.dir : 1;
   SORT.key = key;
   updateSortArrows();
-  renderRuns();
+  renderRuns(0);
 }
 for (const th of document.querySelectorAll("th[data-sort]")) {
   th.addEventListener("click", () => setSort(th.dataset.sort));
@@ -3925,9 +3952,11 @@ for (const th of document.querySelectorAll("th[data-sort]")) {
 }
 updateSortArrows();
 
-$("f-profile").addEventListener("change", (e) => { filters.profile = e.target.value; renderRuns(); });
-$("f-result").addEventListener("change", (e) => { filters.result = e.target.value; renderRuns(); });
-$("f-q").addEventListener("input", (e) => { filters.q = e.target.value; renderRuns(); });
+$("f-profile").addEventListener("change", (e) => { filters.profile = e.target.value; renderRuns(0); });
+$("f-result").addEventListener("change", (e) => { filters.result = e.target.value; renderRuns(0); });
+$("f-q").addEventListener("input", (e) => { filters.q = e.target.value; renderRuns(0); });
+$("runs-prev").addEventListener("click", () => renderRuns(runPage - 1));
+$("runs-next").addEventListener("click", () => renderRuns(runPage + 1));
 // A history entry stores only the repository key, not the checkout it ran against. Resolve the key under the
 // current root, show that checkout, and start only the checkout the person confirmed.
 async function rerunReview(repo, profile, reviewArgs = [], hasSavedScope = true) {
@@ -3962,7 +3991,7 @@ $("runs").addEventListener("click", (e) => {
     return;
   }
   const b = e.target.closest("button[data-id]");
-  if (b) openReport(b.dataset.id, b.dataset.title);
+  if (b) openReport(b.dataset.id, b.dataset.title, b);
 });
 $("group-search").addEventListener("input", () => renderGroups());
 $("group-profiles").addEventListener("change", rememberReviewerSelection);

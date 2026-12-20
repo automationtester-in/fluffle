@@ -80,7 +80,13 @@ reviewers for the request yourself.
 
 ## Finished standalone runs
 
-The standalone history table shows one row per review started outside a saved request. Open **View** for the raw report or
+The table shows reviews started outside saved requests, 25 at a time. Use **Previous** and
+**Next** to move through the results. Search, filters and column sorting apply to the entire
+history and return you to the first page. The count shows the visible range, matches and
+total standalone runs. Refresh keeps your page when possible and follows a focused row
+if new results move it to another page. Expanded evidence stays open when you return.
+
+Open **View** for the raw report or
 **Evidence** for the provider version, requested scope, coverage when reported,
 and elapsed time. Live refresh keeps Evidence open and preserves focus on its
 summary while the row stays visible. **Run again with same scope** uses the same repository
