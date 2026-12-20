@@ -64,6 +64,10 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual((self.dest / "dir").stat().st_mode & 0o777, 0o755)
             self.assertIn("--others", run.call_args.args[0])
             self.assertEqual((self.dest / "dir/app.py").read_text(), "test")
+            (self.dest / "dir/app.py").unlink()
+            omitted = []
+            policy.snapshot(self.repo, self.dest, True, omitted)
+            self.assertEqual(omitted, ["sym"])
             with patch.object(policy, "_MAX_BYTES", 2), self.assertRaises(ValueError):
                 policy.snapshot(self.repo, self.dest, False)
             for value in (b"x\0" * 10001, b"../bad", b"bad\nname"):
@@ -241,6 +245,25 @@ class PolicyTests(unittest.TestCase):
         (self.dest / "app.py").write_text("after\n")
         patch_bytes = policy.frozen_diff(self.repo, self.dest, base)
         self.assertIn(b"+after", patch_bytes)
+        self.assertEqual(policy.frozen_diff(self.repo, self.dest, base, committed_head=base), b"")
+        with self.assertRaises(ValueError):
+            policy.frozen_diff(self.repo, self.dest, base, committed_head="")
+        # A skipped path retains the base entry. An actual deletion remains a deletion.
+        (self.dest / "app.py").unlink()
+        self.assertEqual(policy.frozen_diff(self.repo, self.dest, base, omitted=["app.py", "new-link"]), b"")
+        self.assertIn(b"deleted file", policy.frozen_diff(self.repo, self.dest, base))
+        (self.dest / "app.py").write_text("after\n")
+        for filename in ("café space.py", 'quoted"name.py'):
+            with self.subTest(filename=filename):
+                # Use a fixture for literal quotes, which Windows filenames cannot contain.
+                path = self.dest / filename
+                if '"' in filename:
+                    diff = b'diff --git a/file b/file\n+++ "b/quoted\\"name.py"\n@@ -0,0 +1 @@\n+new\n'
+                else:
+                    path.write_text("new\n")
+                    diff = policy.frozen_diff(self.repo, self.dest, base)
+                report = json.dumps({"findings": [{"path": filename, "line": 1}]})
+                self.assertEqual(policy.aider_result(0, report, diff)["status"], "findings")
         (self.dest / "app.py").write_bytes(bytes(10))
         with self.assertRaises(ValueError):
             policy.frozen_diff(self.repo, self.dest, base)
@@ -332,7 +355,7 @@ class PolicyTests(unittest.TestCase):
         self.state.request_cancel("demo")
         self.assertTrue(signal.is_set())
 
-        def fixture(repo, dest, include):
+        def fixture(repo, dest, include, omitted):
             (dest / ".gitleaks.toml").touch()
             return [".gitleaks.toml", "requirements.txt"]
 

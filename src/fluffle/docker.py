@@ -786,28 +786,32 @@ def remove_scanner(name: str, config_dir: Path | None = None) -> bool:
 
 @contextmanager
 def _created_scanner(command: list[str], name: str, marker: Path | None, timeout: int, config_dir: Path):
-    # A late create cannot execute the scanner. Persist ownership before start
-    # so the next holder of this slot can recover even after a process crash.
+    # Publish the name before contacting Docker so recovery can also find a
+    # container created after a client timeout or a crash. Only start on success.
+    if marker is not None:
+        pending = marker.with_suffix(".tmp")
+        pending.write_text(name, encoding="ascii")
+        pending.replace(marker)
+    cleanup = True
     try:
-        created = subprocess.run(
-            [*_scanner_docker_base(config_dir), *command],
-            capture_output=True,
-            env=_scanner_env(),
-            timeout=min(10, timeout),
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise DockerError("Cannot create scanner. Check the local Docker daemon.") from exc
-    if created.returncode:
-        raise DockerError("Cannot create scanner. Check the pinned local image.")
-    try:
-        if marker is not None:
-            pending = marker.with_suffix(".tmp")
-            pending.write_text(name, encoding="ascii")
-            pending.replace(marker)
+        try:
+            created = subprocess.run(
+                [*_scanner_docker_base(config_dir), *command],
+                capture_output=True,
+                env=_scanner_env(),
+                timeout=min(10, timeout),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            cleanup = not isinstance(exc, OSError)
+            raise DockerError("Cannot create scanner. Check the local Docker daemon.") from exc
+        if created.returncode:
+            # A name conflict may belong to someone else.
+            cleanup = False
+            raise DockerError("Cannot create scanner. Check the pinned local image.")
         yield
     finally:
-        if not remove_scanner(name, config_dir):
+        if cleanup and not remove_scanner(name, config_dir):
             raise CleanupPendingError("Scanner cleanup is pending. Check the local Docker daemon.")
         if marker is not None:
             marker.unlink(missing_ok=True)

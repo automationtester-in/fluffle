@@ -29,7 +29,10 @@ def host_resources() -> dict[str, float | int | None]:
             def sample() -> tuple[int, int]:
                 fields = Path("/proc/stat").read_text().splitlines()[0].split()[1:]
                 values = [int(value) for value in fields]
-                return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
+                # Guest time is already included in user/nice; summing it again
+                # inflates total CPU time on virtualized hosts.
+                total = sum(values[:8])
+                return total, values[3] + (values[4] if len(values) > 4 else 0)
 
             total_a, idle_a = sample()
             time.sleep(0.05)
@@ -97,6 +100,8 @@ def admit(
                 break
             reason = "parallel review limit"
             for index in range(max_parallel):
+                if cancellation is not None and cancellation.is_set():
+                    break
                 candidate = file_lock(root / f"admission-{index}.lock", timeout=0)
                 try:
                     candidate.__enter__()
@@ -111,6 +116,8 @@ def admit(
                         held = None
                         continue
                     marker.unlink()
+                break
+            if cancellation is not None and cancellation.is_set():
                 break
             if held is not None:
                 resources = host_resources()

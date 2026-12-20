@@ -58,6 +58,24 @@ class AdmissionTests(unittest.TestCase):
                 self.assertEqual(slot, marker)
                 self.assertFalse(marker.exists())
 
+    def test_cancellation_after_failed_cleanup_skips_remaining_slots(self) -> None:
+        event = Event()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "admission-0.scanner"
+            marker.write_text("fluffle-check-" + "c" * 32)
+
+            def fail_cleanup(_name: str) -> bool:
+                event.set()
+                return False
+
+            with mock.patch.object(admission.docker, "remove_scanner", side_effect=fail_cleanup) as remove:
+                with admission.admit(root, 16, 80, 100, event) as slot:
+                    self.assertIsNone(slot)
+            remove.assert_called_once_with("fluffle-check-" + "c" * 32)
+            self.assertTrue(marker.exists())
+            self.assertFalse((root / "admission-1.lock").exists())
+
     def test_unconfirmed_cleanup_explains_wait_and_allows_stop(self):
         event = Event()
         stderr = io.StringIO()
@@ -149,7 +167,7 @@ class HostResourceTests(unittest.TestCase):
         stat = iter(["cpu 1 2 3 4 5 6 7 8", "cpu 2 3 4 6 5 6 7 8"])
 
         def read(path: Path, *args: object, **kwargs: object) -> str:
-            return next(stat) if str(path) == "/proc/stat" else "MemAvailable: 2048 kB\n"
+            return next(stat) if path.as_posix() == "/proc/stat" else "MemAvailable: 2048 kB\n"
 
         with (
             mock.patch.object(admission.sys, "platform", "linux"),
@@ -168,6 +186,21 @@ class HostResourceTests(unittest.TestCase):
             mock.patch.object(admission.time, "sleep"),
         ):
             self.assertEqual(admission.host_resources(), {"cpu_percent": None, "available_mb": None})
+
+    def test_linux_probe_excludes_guest_counters_from_total(self) -> None:
+        responses = iter(
+            [
+                "cpu 1 2 3 4 5 6 7 8 9 10",
+                "cpu 61 2 3 44 5 6 7 8 69 10",
+                "MemAvailable: 2048 kB\n",
+            ]
+        )
+        with (
+            mock.patch.object(admission.sys, "platform", "linux"),
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=lambda *_a, **_k: next(responses)),
+            mock.patch.object(admission.time, "sleep"),
+        ):
+            self.assertEqual(admission.host_resources(), {"cpu_percent": 60.0, "available_mb": 2})
 
     def test_macos_probe_parses_and_bounds_commands(self) -> None:
         def run(args: list[str], **kwargs: object) -> mock.Mock:

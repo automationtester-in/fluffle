@@ -12,9 +12,11 @@ and limited to explicitly mounted source trees. Use the bundled rules directly:
 
 ```sh
 docker run --rm --network none --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
   --mount type=bind,src="$PWD",dst=/work,readonly \
   fluffle-pattern-checks:local opengrep scan --config /opt/fluffle/rules/opengrep /work
 docker run --rm --network none --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=64m,mode=1777 \
   --mount type=bind,src="$PWD",dst=/work,readonly \
   fluffle-pattern-checks:local semgrep scan --config /opt/fluffle/rules/semgrep /work
 ```

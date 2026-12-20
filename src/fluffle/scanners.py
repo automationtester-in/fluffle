@@ -60,6 +60,14 @@ def _rows(name: str, data):
     if name in {"opengrep", "semgrep", "bandit", "osv-scanner"}:
         rows = data["results"]
     elif name == "trivy":
+        # Trivy omits Results for a valid filesystem report without targets.
+        if (
+            "Results" not in data
+            and data["SchemaVersion"] == 2
+            and data["ArtifactType"] == "filesystem"
+            and data["ReportID"]
+        ):
+            return
         rows = data["Results"]
     elif name == "zizmor":
         runs = data["runs"]

@@ -175,6 +175,8 @@ class DockerCheckTests(unittest.TestCase):
             run.return_value = docker.subprocess.CompletedProcess([], 1)
             with self.assertRaises(docker.DockerError):
                 check()
+            self.assertFalse(marker.exists())
+            self.assertEqual(run.call_count, 2)
             event.set()
             run.reset_mock()
             self.assertEqual(check()[0], 130)
@@ -189,6 +191,36 @@ class DockerCheckTests(unittest.TestCase):
             self.assertEqual(check()[0], 130)
             self.assertFalse(marker.exists())
             start.assert_not_called()
+
+    def test_create_timeout_cleans_up_without_starting_and_retains_unresolved_marker(self):
+        marker = self.repo / "slot.scanner"
+
+        def timeout(command, **kwargs):
+            self.assertEqual(command[5], "create")
+            self.assertEqual(marker.read_text(), command[command.index("--name") + 1])
+            raise docker.subprocess.TimeoutExpired("docker", kwargs["timeout"])
+
+        for removed in (False, True):
+            with (
+                self.subTest(removed=removed),
+                patch.object(docker.subprocess, "Popen") as start,
+                patch.object(docker.subprocess, "run", side_effect=timeout) as create,
+                patch.object(docker, "remove_scanner", return_value=removed) as cleanup,
+                self.assertRaises(docker.DockerError if removed else docker.CleanupPendingError) as error,
+            ):
+                docker.run_check(
+                    "a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=None, marker=marker
+                )
+            self.assertEqual(isinstance(error.exception, docker.CleanupPendingError), not removed)
+            command = create.call_args.args[0]
+            name = command[command.index("--name") + 1]
+            cleanup.assert_called_once_with(name, Path(command[2]))
+            start.assert_not_called()
+            if removed:
+                self.assertFalse(marker.exists())
+            else:
+                self.assertEqual(marker.read_text(), name)
+                marker.unlink()
 
     def test_cleanup_pending_preserves_slot_until_confirmed_absent(self):
         marker = self.repo / "slot.scanner"

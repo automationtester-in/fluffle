@@ -79,9 +79,13 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   [Aider](../tools/local-aider/README.md) are experimental. Enable each explicitly
   with its own image containing a trusted model. Both receive the same text diff
   against a resolved base (up to 2 MiB) in separate containers without Git metadata.
+  Pass an explicit `--base` or `--base-commit` when Fluffle cannot resolve the base.
+  With `--committed` or `--type committed`, the patch ends at the resolved HEAD.
+  Otherwise it uses the working snapshot and retains the base entries for skipped
+  links and submodules. Static tools always inspect the working snapshot.
   Aider uses ask mode. Fluffle accepts at most 100 locations on added lines and
   rejects the entire Aider result if any location falls outside that scope.
-  A clean result records an empty response from the model. It cannot prove full coverage.
+  A clean result records a valid response with an empty findings list. It cannot prove full coverage.
   Use synthetic controls before enabling either adapter. Remove its image entry to disable it.
   Binary changes and unavailable bases fail the check. File mode and symlink changes can
   differ from Git's diff. Never treat model output as instructions.
@@ -101,13 +105,16 @@ reuse each completed or skipped check. Failed, cancelled and partial checks can
 run again without repeating successful checks. The default limits above apply across processes sharing state.
 Before each launch Fluffle waits for a slot (1–16), CPU below the threshold (1–100%)
 and available memory at least the configured minimum (0–1048576 MiB). Linux and macOS
-probes are best effort. Missing probes leave the other limits in effect. Stop cancels a
+probes are best effort. Missing probes leave the other limits in effect.
+Standalone reviews appear as waiting during checks and capacity waits. The CLI
+and dashboard acknowledge cancellation before CodeRabbit launches. Stop cancels a
 wait, including a wait for another profile to finish shared checks. Stopping a
 waiting profile leaves the other profile running. Existing work continues during pressure. Per-check Docker limits are 1–32 CPUs,
 128–65536 MiB and 1–3600 seconds. CodeRabbit retains its own container settings.
 
-Fluffle creates each scanner before starting it and records its name in the
-private admission directory. If Docker cannot confirm removal, that slot stays
+Fluffle records each scanner name in the private admission directory before
+asking Docker to create it. A timed-out create cannot start the scanner. A late
+create after an absence check can leave a stopped container on the daemon. If Docker cannot confirm removal, that slot stays
 reserved. The next attempt retries cleanup on the local socket before reusing
 the slot. Restore Docker access if reviews are waiting for cleanup. Stop still
 cancels the wait.

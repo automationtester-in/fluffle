@@ -9,6 +9,14 @@ from fluffle import scanners
 
 
 class ScannerTests(unittest.TestCase):
+    def test_trivy_empty_filesystem_report(self):
+        report = {"SchemaVersion": 2, "ArtifactType": "filesystem", "ReportID": "fixture"}
+        self.assertEqual(scanners.parse("trivy", 0, json.dumps(report))["status"], "clean")
+        self.assertEqual(scanners.parse("trivy", 1, json.dumps(report))["status"], "failed")
+        self.assertEqual(scanners.parse("trivy", 0, "{}")["status"], "failed")
+        for key, value in (("ArtifactType", "image"), ("SchemaVersion", 1), ("ReportID", ""), ("Results", None)):
+            self.assertEqual(scanners.parse("trivy", 0, json.dumps({**report, key: value}))["status"], "failed")
+
     def test_names_and_command_contracts(self) -> None:
         for name in scanners.NAMES:
             command = scanners.arguments(

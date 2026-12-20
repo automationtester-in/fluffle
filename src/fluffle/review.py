@@ -738,7 +738,6 @@ def run_review(
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
     plan = policy.load(state)
-    suite = check_set or policy.CheckSet()
     state.ensure_profile(sel.profile)
     if not worker_runtime:
         docker.build_image(docker_context, image, source_dir)
@@ -810,22 +809,21 @@ def run_review(
         )
         requested_scope, base_commit = _review_scope(sel.repo, review_args)
         started = utc_iso()
+        prelaunch_wait = plan is not None and not recoverable_container
+        live_info = {
+            "profile": sel.profile,
+            "repository": sel.rel,
+            "branch": branch,
+            "started_at_utc": started,
+            "status": "waiting" if prelaunch_wait else "running",
+            "pid": os.getpid(),
+        }
         with state.transition():
             # A Stop accepted while the Git checks above ran is honoured here, before Docker is reached.
             if (cancellation is not None and cancellation.is_set()) or state.cancel_requested(request_id):
                 state.clear_running(request_id)
                 return EXIT_INTERRUPTED
-            state.mark_running(
-                request_id,
-                {
-                    "profile": sel.profile,
-                    "repository": sel.rel,
-                    "branch": branch,
-                    "started_at_utc": started,
-                    "status": "running",
-                    "pid": os.getpid(),
-                },
-            )
+            state.mark_running(request_id, live_info)
         account_path = sidecar_path
         try:
             account_path.unlink(missing_ok=True)
@@ -854,13 +852,17 @@ def run_review(
             if plan:
                 stop = policy.StopSignal(state, request_id, cancellation)
                 options["cancellation"] = stop
-                checks = suite.run(
+                scope = {}
+                if requested_scope.get("committed") or requested_scope.get("type") == "committed":
+                    scope["committed_head"] = _resolve_base_commit(sel.repo, "HEAD") or ""
+                checks = (check_set if check_set is not None else policy.CheckSet()).run(
                     plan,
                     state,
                     sel.repo,
                     stop,
                     selection is not None or "--include-untracked" in review_args,
                     base_commit,
+                    **scope,
                 )
             with plan.slot(state, stop) if plan else nullcontext(True) as ready:
                 if ready:
@@ -872,6 +874,12 @@ def run_review(
                             cancellation,
                             "Git metadata or the base changed during offline checks. Retry. No quota was used.",
                         )
+                    if prelaunch_wait:
+                        with state.transition():
+                            ready = not stop.is_set()
+                            if ready:
+                                state.mark_running(request_id, {**live_info, "status": "running"})
+                if ready:
                     with (
                         docker.measure_container(docker_context, f"fluffle-{request_id}")
                         if plan
@@ -882,8 +890,9 @@ def run_review(
                         )
                 else:
                     rc = docker.CANCELLED_BEFORE_START
+            active_cancellation = options.get("cancellation")
             if rc == docker.CANCELLED_BEFORE_START or (
-                rc != 0 and cancellation is not None and cancellation.is_set() and aborts
+                rc != 0 and active_cancellation is not None and active_cancellation.is_set() and aborts
             ):
                 # A failure that finished before Stop arrived stays a failure.
                 interrupted = True

@@ -107,7 +107,7 @@ def onboarding(state: State) -> str:
     return f"{info} Last run: {last}"
 
 
-def snapshot(repo: Path, dest: Path, include_untracked: bool) -> list[str]:
+def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str] | None = None) -> list[str]:
     """Copy regular working files only. Never follow symlinks in any component."""
     names = (
         subprocess.run(
@@ -149,6 +149,8 @@ def snapshot(repo: Path, dest: Path, include_untracked: bool) -> list[str]:
                     parent = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                     stack.callback(os.close, parent)
                 if not stat.S_ISREG(os.stat(parts[-1], dir_fd=parent, follow_symlinks=False).st_mode):
+                    if omitted is not None:
+                        omitted.append(name)
                     continue
                 fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             except FileNotFoundError:
@@ -170,23 +172,55 @@ def snapshot(repo: Path, dest: Path, include_untracked: bool) -> list[str]:
     return files
 
 
-def frozen_diff(repo: Path, dest: Path, base: str | None) -> bytes:
+def frozen_diff(
+    repo: Path, dest: Path, base: str | None, *, committed_head: str | None = None, omitted: list[str] | None = None
+) -> bytes:
     """Use an isolated Git index, without the source repository's hooks or filter commands."""
     if not base or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError("A resolved base commit is required")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
 
-    def git(cwd, *args):
-        return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, check=True, timeout=30).stdout
+    def git(cwd, *args, stdin=None):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, env=env, input=stdin, capture_output=True, check=True, timeout=30
+        ).stdout
 
     objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
     with tempfile.TemporaryDirectory() as directory:
         git(directory, "init", "--bare", "--template=", "--object-format=" + ("sha1" if len(base) == 40 else "sha256"))
         env.update(GIT_DIR=directory, GIT_WORK_TREE=str(dest), GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
-        git(dest, "read-tree", base)
-        git(dest, "-c", "core.fileMode=false", "add", "--all", "--force", "--", ".")
-        patch = git(dest, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames", base, "--")
+        if committed_head is not None:
+            if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", committed_head):
+                raise ValueError("A resolved head commit is required")
+            git(dest, "read-tree", committed_head)
+        else:
+            git(dest, "read-tree", base)
+            git(dest, "-c", "core.fileMode=false", "add", "--all", "--force", "--", ".")
+            if omitted:
+                # Restore skipped links and submodules without expanding names as pathspecs.
+                git(
+                    dest,
+                    "--literal-pathspecs",
+                    "reset",
+                    "--quiet",
+                    base,
+                    "--pathspec-from-file=-",
+                    "--pathspec-file-nul",
+                    stdin=b"".join(name.encode() + b"\0" for name in omitted),
+                )
+        patch = git(
+            dest,
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            base,
+            "--",
+        )
     if len(patch) > 2 * 1024 * 1024 or b"Binary files " in patch:
         raise ValueError("Unsupported patch")
     return patch
@@ -247,8 +281,12 @@ def aider_result(rc: int, output: str, patch: bytes) -> dict:
     for raw in patch.split(b"\n"):
         if raw.startswith(b"diff --git "):
             path = line = None
-        elif line is None and raw.startswith(b"+++ b/"):
-            path = raw[6:].removesuffix(b"\t").decode()
+        elif line is None and raw.startswith(b"+++ "):
+            header = raw[4:].removesuffix(b"\t").decode()
+            # Git still quotes literal double quotes with core.quotePath=false.
+            if header.startswith('"'):
+                header = json.loads(header)
+            path = header.removeprefix("b/")
         elif match := re.match(rb"@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@", raw):
             line = int(match[1])
         elif line is not None and raw.startswith((b"+", b" ")):
@@ -317,6 +355,8 @@ class CheckSet:
         cancel: Event | None,
         include_untracked: bool,
         base: str | None = None,
+        *,
+        committed_head: str | None = None,
     ) -> dict:
         if not policy.images:
             return {}
@@ -332,8 +372,9 @@ class CheckSet:
             with tempfile.TemporaryDirectory() as tmp:
                 dest = Path(tmp) / "source"
                 dest.mkdir()
+                omitted = []
                 try:
-                    files = snapshot(repo, dest, include_untracked)
+                    files = snapshot(repo, dest, include_untracked, omitted)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     return {
                         name: results.get(name, {"status": "failed", "reason": "snapshot unavailable"})
@@ -343,7 +384,7 @@ class CheckSet:
                 patch = None
                 if PATCH_REVIEWERS.intersection(policy.images).difference(results):
                     try:
-                        patch = frozen_diff(repo, dest, base)
+                        patch = frozen_diff(repo, dest, base, committed_head=committed_head, omitted=omitted)
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
                 for file in files:
