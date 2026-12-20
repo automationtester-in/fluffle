@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from fluffle.config import ConfigError
-from fluffle.review import EXIT_INTERRUPTED
+from fluffle.review import EXIT_FAIL, EXIT_INTERRUPTED
 
 RUNNER_FLAGS = {"--dry-run", "--preflight", "--wait", "--profile", "--max-files", "--jobs"}
 
@@ -92,12 +92,15 @@ def run_batch(
                 if slots[name] and pending[name]:
                     ready.append(name)
 
-            codes[index] = run_one(jobs[index])
-
-            with lock:
-                if not slots[name] and pending[name]:
-                    ready.append(name)
-                slots[name] += 1
+            try:
+                codes[index] = run_one(jobs[index])
+            except Exception:
+                codes[index] = EXIT_FAIL
+            finally:
+                with lock:
+                    if not slots[name] and pending[name]:
+                        ready.append(name)
+                    slots[name] += 1
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         try:

@@ -160,6 +160,26 @@ class ConcurrencyTests(unittest.TestCase):
         results, _ = self._run(jobs, {"team-a": 2}, workers=2)
         self.assertEqual([(job.repo, rc) for job, rc in results], [("ok", 0), ("fail", 1)])
 
+    def test_run_one_exception_records_failure_and_keeps_worker_alive(self) -> None:
+        jobs = parse_jobs("a1\na2\nb1")
+        calls = []
+
+        def run_one(job):
+            calls.append(job.repo)
+            if job.repo == "a1":
+                raise RuntimeError("boom")
+            return 0
+
+        results = run_batch(
+            jobs,
+            profile_of=lambda job: job.repo[0],
+            limit_of=lambda _: 1,
+            run_one=run_one,
+            max_workers=1,
+        )
+        self.assertEqual(calls, ["a1", "b1", "a2"])
+        self.assertEqual([(job.repo, rc) for job, rc in results], [("a1", 1), ("a2", 0), ("b1", 0)])
+
 
 if __name__ == "__main__":
     unittest.main()
