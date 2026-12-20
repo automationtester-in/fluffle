@@ -33,6 +33,12 @@ dependencies = [
   "tzdata>=2025.2; sys_platform == 'win32'",
 ]
 
+[project.urls]
+Source = "https://github.com/automationtester-in/fluffle"
+Issues = "https://github.com/automationtester-in/fluffle/issues"
+Changelog = "https://github.com/automationtester-in/fluffle/blob/main/CHANGELOG.md"
+Documentation = "https://github.com/automationtester-in/fluffle/tree/main/docs"
+
 [project.scripts]
 fluffle = "fluffle.cli:main"
 
