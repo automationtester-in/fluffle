@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import os
 import tempfile
 import time
@@ -165,6 +166,17 @@ class StateTests(unittest.TestCase):
         self.assertEqual([r["request_id"] for r in self.state.read_runs(last=1)], ["id-2"])
         self.assertEqual(self.state.read_runs(last=0), [])
         self.assertEqual(len(self.state.read_runs(last=10**100)), 2)
+
+    def test_find_run_stops_at_first_match_and_preserves_csv_fields(self) -> None:
+        self.assertIsNone(self.state.find_run("target"))
+        self.state.append_run({"request_id": "other", "repository": "first\r\nline"})
+        self.state.append_run({"request_id": "target", "branch": 'fix,"quoted"\r\nnext'})
+        self.state.append_run({"request_id": "target", "branch": "later"})
+        expected = self.state.read_runs()[1]
+        self.assertIsNone(self.state.find_run("missing"))
+        with self.state.runs_csv.open("a", encoding="utf-8") as fh:
+            fh.write("x" * (csv.field_size_limit() + 1))  # Parsing this row would raise csv.Error.
+        self.assertEqual(self.state.find_run("target"), expected)
 
     def test_append_recovers_an_empty_run_index(self) -> None:
         self.state.data_dir.mkdir(parents=True, exist_ok=True)

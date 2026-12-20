@@ -130,7 +130,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
 
 ### 3. Publishing setup
 
-- [ ] **3.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
+- [x] **3.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
   passes.
 - [ ] **3.2 Repository settings.** GitHub private vulnerability reporting is on (done); the `pypi`
   environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
@@ -193,7 +193,7 @@ In order.
    expired"; Retry and Add are disabled for expired input. Verify an opted-in encrypted
    [archive](docs/ARCHIVE.md) before pruning saved inputs.
 3. **Pack integrity.** Completed under item 2.3a.
-4. **`fluffle logs` falls back to the retained log** when no report exists.
+4. [x] **`fluffle logs` falls back to the retained log** when no report exists.
    AC: a cancelled run with only a log prints it.
 5. **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
    `upstream` resolve a root-relative path the same way. AC: one test per command.

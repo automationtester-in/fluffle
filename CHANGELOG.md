@@ -5,6 +5,8 @@
 - Group common commands on the `fluffle` home screen and keep descriptions visible in narrow
   terminals. Include `setup`, `list`, `usage`, and `batch`.
 - Retain only the latest history row when showing last-run measurements during onboarding.
+- Stop reading the run index at the first matching ID for `fluffle logs` and dashboard
+  reports. When no report is available, `fluffle logs` now prints the retained log if present.
 
 - Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
   experimental local PR-Agent and Aider checks, host CPU and RAM admission, and per-run usage
