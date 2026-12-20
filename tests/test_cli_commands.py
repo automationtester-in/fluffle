@@ -20,10 +20,10 @@ from unittest import mock
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from fluffle import cli, dashboard, docker, onboard, review
+from fluffle import cli, dashboard, docker, onboard, policy, review
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
-from fluffle.state import State, utc_iso
+from fluffle.state import DASHBOARD_REQUEST_ID_ENV, State, utc_iso
 from tests.support import Workspace
 from tests.test_request_store import git
 
@@ -733,6 +733,12 @@ class CheckConfigAndDoctorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.ws = Workspace(self)
 
+    def test_check_config_includes_review_limits(self) -> None:
+        (self.ws.state.root / "reviewers.toml").write_text("max_parallel = 3")
+        rc, cap = run(self.ws.argv("check-config"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Up to 3 reviewers", cap.text)
+
     def test_check_config_lists_mappings(self) -> None:
         rc, cap = run(self.ws.argv("check-config"))
         self.assertEqual(rc, 0)
@@ -913,6 +919,91 @@ class ReviewCommandTests(unittest.TestCase):
             rc, _ = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
         self.assertEqual(rc, 0)
         self.assertEqual(len(self.ws.state.read_runs()), 1)
+
+    def test_stop_at_the_end_of_review_policy_wait_prevents_docker_launch(self) -> None:
+        rid = "20261201T120000Z-12-12"
+        (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
+
+        @contextlib.contextmanager
+        def slot(state, cancel):
+            self.assertFalse(cancel.is_set())
+            rc, cap = run(self.ws.argv("stop", rid))
+            self.assertEqual(rc, 0)
+            self.assertIn("Cancel requested", cap.text)
+            yield True
+
+        with (
+            mock.patch.dict(os.environ, {DASHBOARD_REQUEST_ID_ENV: rid}),
+            mock.patch.object(policy.Policy, "slot", side_effect=slot),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "stop_container") as stop,
+            mock.patch.object(docker, "run_container") as launch,
+        ):
+            rc, _ = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, cli.EXIT_INTERRUPTED)
+        self.assertIsNone(self.ws.state.running_info(rid))
+        stop.assert_not_called()
+        launch.assert_not_called()
+
+    def test_policy_checks_are_recreated_on_standalone_quota_retry(self) -> None:
+        (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
+        with (
+            mock.patch.object(policy.Policy, "slot", side_effect=lambda *_: contextlib.nullcontext(True)),
+            mock.patch.object(policy.CheckSet, "run", autospec=True, return_value={}) as checks,
+            mock.patch.object(review, "_poll_for_slot"),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "measure_container", return_value=contextlib.nullcontext({})),
+            mock.patch.object(docker, "run_container", side_effect=[review.EXIT_QUOTA, 0]),
+        ):
+            rc, _ = run(self.ws.argv("review", "--wait", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, 0)
+        first, second = checks.call_args_list
+        self.assertIsNot(first.args[0], second.args[0])
+        self.assertNotIn("committed_head", first.kwargs)
+        self.assertEqual(len(self.ws.state.read_runs()), 1)
+
+    def test_committed_review_passes_head_to_policy_checks(self) -> None:
+        (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
+        repo = self.ws.root / "projects/app"
+        git(repo, "init", "--template=")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        git(repo, "commit", "--allow-empty", "-qm", "base")
+        head = git(repo, "rev-parse", "HEAD")
+
+        with (
+            mock.patch.object(policy.Policy, "slot", side_effect=lambda *_: contextlib.nullcontext(True)),
+            mock.patch.object(policy.CheckSet, "run", return_value={}) as checks,
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "measure_container", return_value=contextlib.nullcontext({})),
+            mock.patch.object(docker, "run_container", return_value=0),
+        ):
+            rc, _ = run(self.ws.argv("review", str(repo), "--", "--committed", "--base-commit", head))
+        self.assertEqual(rc, 0)
+        self.assertEqual(checks.call_args.kwargs, {"committed_head": head})
+
+    def test_policy_review_classifies_marker_only_docker_abort_as_interrupted(self) -> None:
+        (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
+        rid = "20261201T120000Z-12-12"
+
+        def abort(_, *, on_abort, cancellation, **options):
+            self.assertEqual(self.ws.state.running_info(rid)["status"], "running")
+            self.ws.state.request_cancel(rid)
+            self.assertTrue(cancellation.is_set())
+            self.assertTrue(on_abort())
+            return 17
+
+        with (
+            mock.patch.dict(os.environ, {DASHBOARD_REQUEST_ID_ENV: rid}),
+            mock.patch.object(policy.Policy, "slot", return_value=contextlib.nullcontext(True)),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "measure_container", return_value=contextlib.nullcontext({})),
+            mock.patch.object(docker, "run_container", side_effect=abort),
+            mock.patch.object(docker, "stop_container", return_value=True),
+        ):
+            rc, _ = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, cli.EXIT_INTERRUPTED)
+        self.assertEqual(self.ws.state.read_runs()[-1]["result"], "interrupted")
 
     def test_review_of_an_unknown_path_is_a_usage_error(self) -> None:
         rc, cap = run(self.ws.argv("review", str(self.ws.root / "nope")))

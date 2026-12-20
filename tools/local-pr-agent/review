@@ -1,0 +1,136 @@
+#!/usr/local/bin/python
+"""Run PR-Agent 0.51.0 against a local GGUF model and emit its JSON report."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import URLError
+from urllib.request import urlopen
+
+
+DIFF_PATH = Path("/scan/change.diff")
+MODEL_PATH = Path(os.environ.get("FLUFFLE_GGUF", "/model/model.gguf"))
+SERVER_URL = "http://127.0.0.1:8080"
+
+
+class AdapterError(Exception):
+    """An input, server, or PR-Agent contract error."""
+
+
+def fail(message: str) -> int:
+    print(f"local-pr-agent: {message}", file=sys.stderr)
+    return 1
+
+
+def report_json(path: Path) -> dict[str, object]:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise AdapterError("PR-Agent did not produce readable JSON") from exc
+    if not isinstance(report, dict):
+        raise AdapterError("PR-Agent JSON must be an object")
+    if "coverage" not in report or "usage" not in report:
+        raise AdapterError("PR-Agent JSON is missing coverage or usage")
+    return report
+
+
+def wait_for_server(process: subprocess.Popen[bytes]) -> None:
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise AdapterError("local llama.cpp server exited before becoming ready")
+        try:
+            with urlopen(f"{SERVER_URL}/v1/models", timeout=0.5):
+                return
+        except (OSError, URLError):
+            time.sleep(0.2)
+    raise AdapterError("local llama.cpp server did not become ready")
+
+
+def run() -> int:
+    if not DIFF_PATH.is_file():
+        return fail("expected a plain unified diff at /scan/change.diff")
+    try:
+        diff = DIFF_PATH.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return fail("could not read /scan/change.diff as UTF-8")
+    if not diff.strip() or not (diff.startswith("diff --git ") or diff.startswith("--- ")):
+        return fail("/scan/change.diff must contain a non-empty unified diff")
+    if not MODEL_PATH.is_file() or MODEL_PATH.suffix.lower() != ".gguf":
+        return fail("supply a trusted GGUF file at FLUFFLE_GGUF (default /model/model.gguf)")
+
+    server = None
+    try:
+        server = subprocess.Popen(
+            [
+                "/opt/llama/bin/python",
+                "-m",
+                "llama_cpp.server",
+                "--model",
+                str(MODEL_PATH),
+                "--host",
+                "127.0.0.1",
+                "--model_alias",
+                "local-model",
+                "--n_ctx",
+                "8192",
+                "--port",
+                "8080",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=sys.stderr,
+            env={"PATH": os.environ.get("PATH", ""), "HOME": "/tmp", "PYTHONUNBUFFERED": "1"},
+        )
+        wait_for_server(server)
+        agent_env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": "/tmp",
+            "PYTHONUNBUFFERED": "1",
+            "OPENAI__API_BASE": f"{SERVER_URL}/v1",
+            # Required by some OpenAI-compatible client paths; this sentinel is local-only.
+            "OPENAI__KEY": "local-only",
+            "CONFIG__MODEL": "openai/local-model",
+            "CONFIG__CUSTOM_MODEL_MAX_TOKENS": "8192",
+            "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+            "CONFIG__FALLBACK_MODELS": "[]",
+            "CONFIG__NUM_RETRIES": "0",
+            "CONFIG__PROPAGATE_COMMAND_ERRORS": "true",
+            "CONFIG__PUBLISH_OUTPUT": "false",
+        }
+        with tempfile.TemporaryDirectory(prefix="pr-agent-", dir="/tmp") as tmp:
+            output = Path(tmp) / "report.json"
+            proc = subprocess.run(
+                [sys.executable, "-m", "pr_agent.cli", "--stdin", "--json-output", str(output), "review"],
+                input=diff,
+                text=True,
+                stdout=subprocess.DEVNULL,
+                stderr=sys.stderr,
+                check=False,
+                env=agent_env,
+            )
+            if proc.returncode != 0:
+                return fail(f"PR-Agent exited with status {proc.returncode}")
+            report = report_json(output)
+            sys.stdout.write(json.dumps(report, separators=(",", ":"), ensure_ascii=False) + "\n")
+            return 0
+    except (AdapterError, OSError, subprocess.SubprocessError) as exc:
+        return fail(str(exc))
+    finally:
+        if server is not None and server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

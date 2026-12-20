@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TypedDict
 
-from fluffle import docker, onboard
+from fluffle import docker, onboard, policy
 from fluffle.config import Config, ConfigError, resolve_path
 from fluffle.request_store import RequestStore
 from fluffle.review import (
@@ -369,6 +369,7 @@ class GroupedReviews:
             self._cancellations.update({item["id"]: threading.Event() for item in eligible})
         results: dict[str, int] = {}
         claim = secrets.token_hex(16)
+        checks = policy.CheckSet()
 
         def record_locked(
             item: dict, status: str, reason: str, *, cleanup_confirmed: bool = False, exit_code: int | None = None
@@ -500,6 +501,7 @@ class GroupedReviews:
                     selection=Selection(repo_path, request["repository"], item["profile"]),
                     expected_head=request["head"],
                     recoverable_container=True,
+                    check_set=checks,
                     on_create_started=create_started,
                     on_create_process=create_process,
                     on_create_settled=create_settled,

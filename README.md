@@ -10,6 +10,14 @@ Status: preparing the first release (0.0.1). It is not on PyPI yet. See [Feature
 for what works today, including [known issues](docs/FEATURES.md#known-issues), and the
 [roadmap](ROADMAP.md) for what is next.
 
+## Automatic checks
+
+[Set up offline checks once](docs/SCANNERS.md) to scan every repository reviewed
+with the same Fluffle state. Choose individual tools, cap concurrency and wait for
+available CPU and memory. Review summaries show actual time, resource use and any
+reported tokens and cost. The policy is optional. You can also try local PR-Agent
+and Aider checks on a frozen diff using your own model images. CodeRabbit remains the primary reviewer.
+
 ## Install
 
 You need Git and a running Docker engine that can use Linux containers. Fluffle requires Python

@@ -20,6 +20,7 @@ _DEFAULT_TIMEOUT = 300.0
 _HOST_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\Z")
 _USER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\$?\Z")
 _WORKER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+_JSON_CHUNK_CHARS = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -125,6 +126,19 @@ def _ssh_command(worker: SSHWorker, timeout: float) -> list[str]:
     ]
 
 
+def _json_fragments(request: dict[str, Any]) -> tuple[str, ...]:
+    """Freeze the JSON encoder output once without joining it into another large string."""
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return tuple(encoder.iterencode(request))
+
+
+def _json_chunks(fragments: tuple[str, ...]):
+    """Encode frozen JSON fragments in bounded pieces."""
+    for fragment in fragments:
+        for offset in range(0, len(fragment), _JSON_CHUNK_CHARS):
+            yield fragment[offset : offset + _JSON_CHUNK_CHARS].encode("utf-8")
+
+
 def call_worker(worker: SSHWorker, request: dict[str, Any], *, timeout: float = _DEFAULT_TIMEOUT) -> dict[str, Any]:
     """Send one bounded JSON request over SSH and verify the pinned worker identity.
 
@@ -133,12 +147,11 @@ def call_worker(worker: SSHWorker, request: dict[str, Any], *, timeout: float = 
     """
     _validate(worker, request, timeout)
     try:
-        encoded = (json.dumps(request, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode(
-            "utf-8"
-        )
+        fragments = _json_fragments(request)
+        encoded_size = sum(map(len, _json_chunks(fragments))) + 1
     except (TypeError, ValueError, UnicodeError) as exc:
         raise ConfigError(f"The worker request is not valid JSON: {exc}") from None
-    if len(encoded) > _MAX_REQUEST_BYTES:
+    if encoded_size > _MAX_REQUEST_BYTES:
         raise ConfigError("The worker request is too large to send over SSH.")
     try:
         process = subprocess.Popen(
@@ -175,7 +188,9 @@ def call_worker(worker: SSHWorker, request: dict[str, Any], *, timeout: float = 
     def write_stdin() -> None:
         try:
             assert process.stdin is not None
-            process.stdin.write(encoded)
+            for chunk in _json_chunks(fragments):
+                process.stdin.write(chunk)
+            process.stdin.write(b"\n")
             process.stdin.close()
         except (BrokenPipeError, OSError):
             pass

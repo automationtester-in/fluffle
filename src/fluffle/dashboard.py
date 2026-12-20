@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fluffle import docker, onboard, review
+from fluffle import docker, onboard, policy, review
 from fluffle.config import Config, ConfigError, parse_config, safe_repository_key
 from fluffle.grouped import (
     GroupedReviews,
@@ -157,9 +157,15 @@ def collect(
 
     live = []
     runs = []
+    # Resolve the trusted boundary once per poll. report_file() resolves it for every
+    # row, which makes a large history pay the same directory resolution repeatedly.
+    try:
+        report_root = state.data_dir.resolve()
+    except (OSError, RuntimeError):
+        report_root = None
     for row in reversed(state.read_runs()):  # the index is chronological; show newest first
-        report = state.report_file(row.get("output_path", ""))
-        report_state = _report_state(report)
+        report_path = _resolved_report_path(state, row.get("output_path", ""), report_root)
+        report_state = _report_state(report_path)
         runs.append(
             {
                 "request_id": row.get("request_id", ""),
@@ -219,6 +225,7 @@ def collect(
     data = {
         "generated": fmt_dt(datetime.fromtimestamp(now, UTC), tz),
         "generated_epoch": now,
+        "review_policy": policy.overview(state),
         "profiles": profiles,
         "live": live,
         "runs": runs,
@@ -330,9 +337,19 @@ def _report_state(report: Path | None) -> str:
     if report is None:
         return "unavailable"
     try:
-        return "available" if report.stat().st_size <= MAX_REPORT_BYTES else "oversized"
+        metadata = report.stat()
+        if not stat.S_ISREG(metadata.st_mode):
+            return "unavailable"
+        return "available" if metadata.st_size <= MAX_REPORT_BYTES else "oversized"
     except OSError:
         return "unavailable"
+
+
+def _resolved_report_path(state: State, relative: str | None, report_root: Path | None) -> Path | None:
+    """Resolve one report under a per-poll trusted root, preserving symlink containment."""
+    if not relative or report_root is None:
+        return None
+    return state.report_file(relative, data_root=report_root)
 
 
 _MISSING_SETTINGS_ERROR = "profiles.conf is missing. Restore it or restart the dashboard before changing setup."
@@ -1939,6 +1956,7 @@ __PCT_CSS__
   </div>
 
   <section class="panel" id="setup-panel" aria-labelledby="setup-heading" hidden>
+    <p class="muted small" id="review-policy"></p>
     <div class="section-head"><h2 id="setup-heading" tabindex="-1">Provider and repository setup</h2></div>
     <form id="setup-root-form" hidden>
       <label class="request-field" for="setup-root">Folder that contains your repositories</label>
@@ -2300,7 +2318,7 @@ function reportCell(r, view = "legacy") {
   if (r.evidence) {
     const details = node("details");
     details.dataset.evidenceRun = view + ":" + r.request_id;
-    const summary = node("summary", "", "Evidence");
+    const summary = node("summary", "wrap", r.evidence.usage_summary || "Evidence");
     summary.dataset.evidenceRun = view + ":" + r.request_id;
     details.append(summary, node("pre", "wrap", JSON.stringify(r.evidence, null, 2)));
     cell.append(details);
@@ -3506,6 +3524,8 @@ function reportStaleMappingSave(check) {
   return false;
 }
 function renderSetup() {
+  const lastUsage = DATA.runs?.[0]?.evidence?.usage_summary;
+  $("review-policy").textContent = (DATA.review_policy || "") + (lastUsage ? " Last run: " + lastUsage : "");
   $("setup-root-form").hidden = DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-configured").hidden = !DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-sign-in").hidden = !Object.keys(DATA.setup.profiles).length;

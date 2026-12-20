@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import tempfile
@@ -17,12 +18,18 @@ from fluffle.worker_ssh import SSHWorker, _ssh_command, call_worker
 class _InputBuffer:
     def __init__(self, error: OSError | None = None) -> None:
         self.data = bytearray()
+        self.write_sizes = []
+        self.on_write = None
         self.error = error
 
     def write(self, data: bytes) -> int:
+        self.write_sizes.append(len(data))
         if self.error:
             raise self.error
         self.data.extend(data)
+        if self.on_write is not None:
+            callback, self.on_write = self.on_write, None
+            callback()
         return len(data)
 
     def close(self) -> None:
@@ -92,6 +99,27 @@ class WorkerSSHTests(unittest.TestCase):
         self.assertEqual(kwargs["env"]["LC_ALL"], "C")
         self.assertNotIn("HOME", kwargs["env"])
         self.assertEqual(popen.call_args.args[0][-2:], ["--", "fluffle@worker.example"])
+
+    @mock.patch("fluffle.worker_ssh.subprocess.Popen")
+    def test_streams_large_json_request_in_bounded_writes(self, popen: mock.Mock) -> None:
+        process = _FakeProcess(b'{"worker_id":"worker-a"}')
+        popen.return_value = process
+        request = {"worker_id": "worker-a", "payload": "x" * (128 * 1024)}
+        call_worker(self.worker, request)
+        self.assertEqual(
+            bytes(process.stdin.data), (json.dumps(request, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        )
+        self.assertLessEqual(max(process.stdin.write_sizes), 64 * 1024)
+
+    @mock.patch("fluffle.worker_ssh.subprocess.Popen")
+    def test_request_is_frozen_before_transport_writes(self, popen: mock.Mock) -> None:
+        process = _FakeProcess(b'{"worker_id":"worker-a"}')
+        popen.return_value = process
+        request = dict(self.request, worker_id="worker-a")
+        expected = (json.dumps(request, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        process.stdin.on_write = lambda: request.update(run_id="run-mutated")
+        call_worker(self.worker, request)
+        self.assertEqual(bytes(process.stdin.data), expected)
 
     def test_rejects_invalid_connection_details(self) -> None:
         with self.assertRaisesRegex(ConfigError, "Configure an SSHWorker"):

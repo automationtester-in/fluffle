@@ -8,11 +8,12 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
@@ -733,6 +734,259 @@ def review_command(
         "review",
         *review_args,
     ]
+
+
+# Collect short-lived tool usage before Docker can take a first stats sample.
+# Isolated Python prevents imports from the mounted snapshot. The marker is
+# written after the child exits, so scanner-controlled output cannot replace it.
+_METER = """
+import resource, subprocess, sys, time
+start = time.monotonic()
+rc = subprocess.run(sys.argv[1:], check=False).returncode
+used = resource.getrusage(resource.RUSAGE_CHILDREN)
+cpu = used.ru_utime + used.ru_stime
+print(f"\\nFLUFFLE-STATS {cpu:.6f} {used.ru_maxrss} {time.monotonic()-start:.6f}")
+sys.exit(rc)
+"""
+_CHECK_OUTPUT_LIMIT = 1_048_576
+_CHECK_STATS_INTERVAL = 1.0
+
+
+def _scanner_docker_base(config_dir: Path) -> list[str]:
+    """Run scanner lifecycle commands with an empty, private Docker client config."""
+    return ["docker", "--config", str(config_dir), "--host", "unix:///var/run/docker.sock"]
+
+
+def _scanner_env() -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
+
+
+def remove_scanner(name: str, config_dir: Path | None = None) -> bool:
+    """Only a successful removal or an exact absence check frees the slot."""
+    if not re.fullmatch(r"fluffle-check-[0-9a-f]{32}", name):
+        return False
+
+    if config_dir is None:
+        with tempfile.TemporaryDirectory(prefix="fluffle-docker-config-") as directory:
+            return remove_scanner(name, Path(directory))
+
+    def run(*args):
+        return subprocess.run(
+            [*_scanner_docker_base(config_dir), *args], capture_output=True, env=_scanner_env(), timeout=5, check=False
+        )
+
+    try:
+        if run("rm", "-f", name).returncode == 0:
+            return True
+        listed = run("ps", "-aq", "--filter", f"name=^/{name}$")
+        return listed.returncode == 0 and not listed.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+@contextmanager
+def _created_scanner(command: list[str], name: str, marker: Path | None, timeout: int, config_dir: Path):
+    # Publish the name before contacting Docker so recovery can also find a
+    # container created after a client timeout or a crash. Only start on success.
+    if marker is not None:
+        pending = marker.with_suffix(".tmp")
+        pending.write_text(name, encoding="ascii")
+        pending.replace(marker)
+    cleanup = True
+    try:
+        try:
+            created = subprocess.run(
+                [*_scanner_docker_base(config_dir), *command],
+                capture_output=True,
+                env=_scanner_env(),
+                timeout=min(10, timeout),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            cleanup = not isinstance(exc, OSError)
+            raise DockerError("Cannot create scanner. Check the local Docker daemon.") from exc
+        if created.returncode:
+            # A name conflict may belong to someone else.
+            cleanup = False
+            raise DockerError("Cannot create scanner. Check the pinned local image.")
+        yield
+    finally:
+        if cleanup and not remove_scanner(name, config_dir):
+            raise CleanupPendingError("Scanner cleanup is pending. Check the local Docker daemon.")
+        if marker is not None:
+            marker.unlink(missing_ok=True)
+
+
+def run_check(
+    image: str,
+    repo: Path,
+    args: list[str],
+    *,
+    cpus: float,
+    memory_mb: int,
+    timeout: int,
+    cancellation: threading.Event | None,
+    marker: Path | None = None,
+) -> tuple[int, str, dict]:
+    """Run a no-network, resource-limited scanner over a read-only sanitized snapshot."""
+    if not (
+        re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+        or re.fullmatch(r"[0-9a-f]{64}", image)
+        or re.fullmatch(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}", image)
+    ):
+        raise DockerError("The scanner image must be pinned by sha256 digest or immutable image ID.")
+    if cpus <= 0 or memory_mb <= 0 or timeout <= 0:
+        raise ValueError("scanner CPU, memory, and timeout limits must be positive")
+    if not repo.is_dir() or "," in str(repo):
+        raise DockerError("The sanitized scanner snapshot is unavailable.")
+    name = f"fluffle-check-{uuid.uuid4().hex}"
+    metered = bool(args and args[0] in {"ruff", "bandit", "shellcheck", "zizmor", "gitleaks", "opengrep", "semgrep"})
+    command = [
+        "create",
+        "--name",
+        name,
+        "--log-driver=none",
+        "--pull=never",
+        "--network=none",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",  # noqa: S108  # nosec B108
+        "--env",
+        "HOME=/tmp",
+        "--entrypoint=",
+        "--read-only",
+        "--user",
+        "65532:65532",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=128",
+        f"--cpus={cpus:g}",
+        f"--memory={memory_mb}m",
+        "--mount",
+        f"type=bind,source={repo},target=/scan,readonly",
+        "--workdir=/scan",
+        image,
+        *(["python", "-I", "-c", _METER] if metered else []),
+        *args,
+    ]
+    stats: dict = {"cpu_percent": None, "peak_memory_mb": None}
+    env = _scanner_env()
+    captured = bytearray()
+    overflow = threading.Event()
+    if cancellation is not None and cancellation.is_set():
+        return 130, "", stats
+    with (
+        tempfile.TemporaryDirectory(prefix="fluffle-docker-config-") as directory,
+        _created_scanner(command, name, marker, timeout, Path(directory)),
+        measure_container(Path(directory), name) as measured,
+    ):
+        if cancellation is not None and cancellation.is_set():
+            return 130, "", stats
+        try:
+            proc = subprocess.Popen(
+                [*_scanner_docker_base(Path(directory)), "start", "--attach", name],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=env,
+            )
+        except FileNotFoundError:
+            raise DockerError("The docker command was not found. Install Docker and start it.") from None
+
+        def read_output() -> None:
+            assert proc.stdout is not None
+            while True:
+                chunk = proc.stdout.read(8192)
+                if not chunk:
+                    return
+                remaining = _CHECK_OUTPUT_LIMIT - len(captured)
+                if len(chunk) > remaining:
+                    captured.extend(chunk[:remaining])
+                    overflow.set()
+                else:
+                    captured.extend(chunk)
+
+        reader = threading.Thread(target=read_output, daemon=True)
+        reader.start()
+        started = time.monotonic()
+        forced = False
+        try:
+            while proc.poll() is None:
+                if (
+                    (cancellation is not None and cancellation.is_set())
+                    or time.monotonic() - started >= timeout
+                    or overflow.is_set()
+                ):
+                    forced = True
+                    break
+                time.sleep(0.05)
+        finally:
+            if forced or sys.exc_info()[0] is not None:
+                with suppress(OSError):
+                    proc.terminate()
+            try:
+                rc = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                rc = proc.wait()
+            reader.join(timeout=2)
+            proc.stdout.close()
+    data = bytes(captured)
+    stats.update(measured)
+    stats["output_truncated"] = overflow.is_set()
+    if forced or overflow.is_set():
+        rc = 130 if cancellation is not None and cancellation.is_set() else 124
+    body, _, trailer = data.rpartition(b"\nFLUFFLE-STATS ")
+    match = re.fullmatch(rb"([0-9]+[.][0-9]{6}) ([0-9]{1,15}) ([0-9]+[.][0-9]{6})\n", trailer)
+    if metered and match:
+        cpu, rss, elapsed = map(float, match.groups())
+        stats.update(
+            cpu_seconds=cpu, peak_memory_mb=round(rss / 1024, 2), cpu_percent=round(100 * cpu / max(elapsed, 1e-6), 2)
+        )
+        data = body
+    return rc, data.decode("utf-8", errors="replace"), stats
+
+
+@contextmanager
+def measure_container(context: DockerContext | Path, name: str):
+    """Sample Docker stats in a bounded helper while a named container is active."""
+    result: dict = {"cpu_percent": None, "peak_memory_mb": None}
+    stop = threading.Event()
+
+    def sample() -> None:
+        while not stop.is_set():
+            try:
+                scanner = isinstance(context, Path)
+                base = _scanner_docker_base(context) if scanner else _base(context)
+                proc = subprocess.run(
+                    [*base, "stats", "--no-stream", "--format", "{{json .}}", name],
+                    capture_output=True,
+                    env=_scanner_env() if scanner else None,
+                    text=True,
+                    check=False,
+                    timeout=2,
+                )
+                if proc.returncode == 0:
+                    row = json.loads(proc.stdout)
+                    cpu = float(row["CPUPerc"].rstrip("%"))
+                    memory_value = row["MemUsage"].split("/")[0].strip().split()[0]
+                    match = re.fullmatch(r"([0-9.]+)(KiB|MiB|GiB|KB|MB|GB)?", memory_value, re.IGNORECASE)
+                    if not match:
+                        raise ValueError("unknown Docker memory unit")
+                    memory = float(match[1])
+                    unit = (match[2] or "MiB").lower()
+                    memory_mb = memory * (1024 if unit in {"gib", "gb"} else 1 / 1024 if unit in {"kib", "kb"} else 1)
+                    result["cpu_percent"] = max(result["cpu_percent"] or 0, cpu)
+                    result["peak_memory_mb"] = max(result["peak_memory_mb"] or 0, memory_mb)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, json.JSONDecodeError):
+                pass
+            stop.wait(_CHECK_STATS_INTERVAL)
+
+    worker = threading.Thread(target=sample, daemon=True)
+    worker.start()
+    try:
+        yield result
+    finally:
+        stop.set()
+        worker.join(timeout=3)
 
 
 def container_logs(context: DockerContext, name: str) -> bytes | None:

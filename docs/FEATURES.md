@@ -142,6 +142,16 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - `fluffle logs` does not show a retained log when no report exists; the dashboard does.
 - Root-relative paths work for `request start` and `add` but not for `review` and `batch`
   run from outside the root. Use absolute paths.
-- Review containers have no CPU, memory, or process limits.
+- CodeRabbit containers have no CPU, memory, or process limits. The limits in the
+  [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
 - Nothing prunes old reports, launch logs, saved inputs, or create-fence containers. Retained
   review logs are deleted after seven days.
+
+## Optional review checks
+
+[Private review policy](SCANNERS.md) applies to CLI, batch and dashboard reviews.
+Choose Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep, Semgrep CE, Trivy or
+OSV-Scanner, with experimental local PR-Agent and Aider adapters. Scanners require a local
+Linux Docker socket and compatible file access. Review evidence distinguishes skipped,
+partial and failed checks and reports measured time, CPU, RAM, tokens and cost where
+available. Static checks are advisory. Hosted reviewer integrations remain planned.

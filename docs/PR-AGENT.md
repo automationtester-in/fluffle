@@ -2,8 +2,9 @@
 
 PR-Agent is the first candidate for a second Fluffle reviewer. The pilot targets the
 MIT-licensed PyPI release `pr-agent==0.51.0`, which requires Python 3.12 or newer.
-The pilot runs the upstream CLI in a separate image. The CodeRabbit release does
-not integrate it. Use the upstream contract below to check the pilot results.
+The pilot runs the upstream CLI in a separate image. Fluffle can run it as an
+[experimental local check](#local-policy-adapter) alongside CodeRabbit. Selecting
+PR-Agent as an independent provider for a saved request remains planned.
 [Release notes](https://github.com/The-PR-Agent/pr-agent/releases/tag/v0.51.0) · [PyPI package](https://pypi.org/project/pr-agent/0.51.0/)
 
 ## Review input and execution
@@ -36,8 +37,32 @@ for successful, empty, skipped, oversized, bad-credential, and model-error runs.
 
 A separate 0.51.0 image returned exit 2 for empty input and for a missing diff
 file. A scrubbed patch with networking disabled and no model credentials
-returned exit 1 and produced no JSON result. A successful live result,
-coverage verification, and comparison still need an approved model endpoint.
+returned exit 1 and produced no JSON result. A second offline run used the real 0.51.0 CLI with a simulated OpenAI-compatible
+server on container loopback. Docker networking was disabled. Only synthetic diffs were used.
+
+| Model response or input | CLI result | Interpretation |
+| --- | --- | --- |
+| Valid review with no issues | Exit 0, empty findings and complete coverage | The CLI preserved the simulated clean result. |
+| One supplied boundary error | Exit 0, one finding at line 3 of `quota.py` | The CLI preserved the supplied file and line. |
+| Malformed text, HTTP 401, or HTTP 500 | Exit 1 and no JSON in each case | Treat each as a failed review. |
+| Extra 5,000-line file with an 8,000-token cap | Exit 0, `big.py` in `coverage.files_not_reviewed` | Mark the review partial even when findings are empty. |
+
+The server supplied 100 prompt and 20 completion tokens. The CLI reported 120 total.
+These numbers test accounting only. The stub supplied the finding itself.
+
+In separate live tests with synthetic patches, one model missed the standalone
+boundary error twice and found it when the oversized file was included. Both
+free models in a subsequent trial returned HTTP 429 before producing a report.
+Those attempts provide no findings, coverage or usage data. Reliable detection,
+prompt injection resistance, billing and comparison with CodeRabbit remain open.
+
+To repeat the boundary case, change `return used < limit` to `return used <= limit`
+in a function that must reject equality. Use `return limit > used` as the clean control.
+Pin one model, set `config.fallback_models=[]`, `config.num_retries=0` and
+`config.propagate_command_errors=true`, and use a fresh output path for each run.
+Run `python -m pr_agent.cli --stdin --json-output result.json review` inside the
+pilot image. Validate the exit status, findings list and coverage together. An absent,
+malformed or stale file cannot establish that a review completed.
 
 ## Pilot decision
 
@@ -56,3 +81,12 @@ and profile. A native `fluffle pr-agent` command can expose provider-specific op
 In the shared flow, attach each result to the request for the frozen change
 and record which patch and context the provider received.
 [Dashboard request view](DASHBOARD.md#review-requests)
+
+## Local policy adapter
+
+The [local adapter](../tools/local-pr-agent/README.md) accepts a plain diff and
+uses a separately supplied GGUF model on container loopback. It is an experimental
+supplement to CodeRabbit. It does not implement a separate grouped provider.
+Mocked adapter tests cover report handling. Model quality, prompt injection
+resistance and real token reporting need live verification with a trusted model.
+No hosted fallback runs through this policy.
