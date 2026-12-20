@@ -1,15 +1,11 @@
-"""Run several reviews at once.
-
-Each profile may run up to its hourly allowance concurrently. The hourly count itself is enforced
-atomically inside each container (flock on the profile's ledger), so concurrent starts cannot
-exceed the limit. This module only bounds how many jobs are launched at the same time.
-"""
+"""Run several reviews at once, with separate limits for batch concurrency and hourly usage."""
 
 from __future__ import annotations
 
 import os
 import shlex
 import threading
+from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -73,21 +69,41 @@ def run_batch(
 ) -> list[tuple[Job, int]]:
     """Run every job, with at most ``limit_of(profile)`` running for each profile and ``max_workers`` overall."""
     cancel = cancellation if cancellation is not None else threading.Event()
-    gates: dict[str, threading.BoundedSemaphore] = {}
-    for job in jobs:
-        name = profile_of(job)
-        gates.setdefault(name, threading.BoundedSemaphore(max(1, limit_of(name))))
+    pending: dict[str, deque[int]] = defaultdict(deque)
+    for index, job in enumerate(jobs):
+        pending[profile_of(job)].append(index)
 
-    def task(job: Job) -> tuple[Job, int]:
-        with gates[profile_of(job)]:
-            return job, EXIT_INTERRUPTED if cancel.is_set() else run_one(job)
+    slots = {name: min(len(queue), max(1, limit_of(name))) for name, queue in pending.items()}
+    workers = min(max_workers, sum(slots.values()))
+    ready = deque(pending)
+    lock = threading.Lock()
+    codes = [EXIT_INTERRUPTED] * len(jobs)
+
+    def worker() -> None:
+        while True:
+            with lock:
+                # Every eligible profile appears once. If all queues are empty or
+                # saturated, the remaining workers can handle all future work.
+                if cancel.is_set() or not ready:
+                    return
+                name = ready.popleft()
+                index = pending[name].popleft()
+                slots[name] -= 1
+                if slots[name] and pending[name]:
+                    ready.append(name)
+
+            codes[index] = run_one(jobs[index])
+
+            with lock:
+                if not slots[name] and pending[name]:
+                    ready.append(name)
+                slots[name] += 1
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = []
         try:
-            for job in jobs:
-                futures.append(pool.submit(task, job))
-            return [future.result() for future in futures]
+            futures = [pool.submit(worker) for _ in range(workers)]
+            for future in futures:
+                future.result()
         except KeyboardInterrupt:
             cancel.set()
-            return [future.result() for future in futures] + [(job, EXIT_INTERRUPTED) for job in jobs[len(futures) :]]
+    return list(zip(jobs, codes, strict=True))

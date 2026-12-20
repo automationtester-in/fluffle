@@ -48,6 +48,63 @@ class ParseTests(unittest.TestCase):
 
 
 class ConcurrencyTests(unittest.TestCase):
+    def test_free_profile_starts_while_first_job_runs_and_summary_keeps_input_order(self) -> None:
+        jobs = parse_jobs("a1 --profile a\na2 --profile a\nb1 --profile b")
+        both_running = threading.Barrier(2, timeout=5)
+
+        def run_one(job):
+            if job.repo != "a2":
+                both_running.wait()
+            return {"a1": 0, "a2": 76, "b1": 1}[job.repo]
+
+        results = run_batch(
+            jobs, profile_of=lambda job: job.profile_override, limit_of=lambda _: 1, run_one=run_one, max_workers=2
+        )
+        self.assertEqual(results, [(jobs[0], 0), (jobs[1], 76), (jobs[2], 1)])
+
+    def test_interrupt_preserves_finished_results_and_skips_blocked_and_eligible_jobs(self) -> None:
+        jobs = parse_jobs("done\na1\na2\nb1")
+        cancel = threading.Event()
+        started = threading.Event()
+        calls = []
+
+        def run_one(job):
+            calls.append(job.repo)
+            if job.repo == "done":
+                return 76
+            started.set()
+            self.assertTrue(cancel.wait(5))
+            return 130
+
+        def interrupt():
+            self.assertTrue(started.wait(5))
+            raise KeyboardInterrupt
+
+        with mock.patch("concurrent.futures.Future.result", side_effect=interrupt):
+            results = run_batch(
+                jobs,
+                profile_of=lambda job: job.repo[0],
+                limit_of=lambda _: 1,
+                run_one=run_one,
+                max_workers=1,
+                cancellation=cancel,
+            )
+        self.assertEqual(calls, ["done", "a1"])
+        self.assertEqual([code for _, code in results], [76, 130, 130, 130])
+
+    def test_workers_are_reused_across_queues_and_duplicate_jobs(self) -> None:
+        jobs = parse_jobs("a\nb\nc\n" * 100)
+        pool = batch.ThreadPoolExecutor(max_workers=2)
+        with (
+            mock.patch.object(batch, "ThreadPoolExecutor", return_value=pool),
+            mock.patch.object(pool, "submit", wraps=pool.submit) as submit,
+        ):
+            results = run_batch(
+                jobs, profile_of=lambda job: job.repo, limit_of=lambda _: 2, run_one=lambda _: 0, max_workers=2
+            )
+        self.assertEqual(submit.call_count, 2)
+        self.assertEqual(results, [(job, 0) for job in jobs])
+
     def _run(self, jobs, limit, workers):
         lock = threading.Lock()
         active = {"now": 0, "peak": 0}
@@ -69,6 +126,22 @@ class ConcurrencyTests(unittest.TestCase):
             max_workers=workers,
         )
         return results, active["peak"]
+
+    def test_global_limit_caps_available_profile_slots(self) -> None:
+        jobs = parse_jobs("a --profile team-a\nb --profile team-b\n" * 3)
+        _, peak = self._run(jobs, {"team-a": 3, "team-b": 3}, workers=2)
+        self.assertEqual(peak, 2)
+
+    def test_one_worker_rotates_profiles_in_fifo_order(self) -> None:
+        jobs = parse_jobs("a1\na2\nb1\nb2")
+        calls = []
+
+        def run_one(job):
+            calls.append(job.repo)
+            return 0
+
+        run_batch(jobs, profile_of=lambda job: job.repo[0], limit_of=lambda _: 2, run_one=run_one, max_workers=1)
+        self.assertEqual(calls, ["a1", "b1", "a2", "b2"])
 
     def test_one_profile_runs_up_to_its_allowance_at_once(self) -> None:
         jobs = [Job(f"r{i}", None, ()) for i in range(6)]

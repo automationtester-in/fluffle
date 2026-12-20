@@ -40,7 +40,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Dry run | `--dry-run` | Prints the container command with `--api-key` redacted. |
 | Scope checks | automatic | Refuses broken worktree metadata and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
-| Many reviews | `fluffle batch FILE [--jobs N] [--wait]` | One job per line. Per-profile concurrency is capped at the profile's target. Ctrl+C cancels waiting jobs and stops active ones. |
+| Many reviews | `fluffle batch FILE [--jobs N] [--wait]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
 | Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
 
 ## Hourly target and provider limits
@@ -138,7 +138,6 @@ and runner evidence keep the underlying result for each attempt.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- In `batch`, a job for a free profile can wait behind a job for a full profile.
 - `fluffle logs` does not show a retained log when no report exists; the dashboard does.
 - Root-relative paths work for `request start` and `add` but not for `review` and `batch`
   run from outside the root. Use absolute paths.
