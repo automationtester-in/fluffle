@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
-  experimental local PR-Agent checks, host CPU and RAM admission, and per-run usage
+  experimental local PR-Agent and Aider checks, host CPU and RAM admission, and per-run usage
   in the CLI and dashboard. Reuse completed checks within a grouped dispatch.
   A waiting profile can stop independently. Include findings from every zizmor SARIF run.
 

@@ -37,7 +37,7 @@ def exercise(root: Path, plan: policy.Policy, defect: bool) -> bool:
 
 if __name__ == "__main__":
     selected = policy.load(State(Path(sys.argv[1])))
-    if not selected or not selected.images or "pr-agent" in selected.images:
+    if not selected or not selected.images or policy.PATCH_REVIEWERS.intersection(selected.images):
         sys.exit("Supply a state directory with a static scanner policy only.")
     passed = True
     for bad in (True, False):

@@ -31,6 +31,7 @@ _LIMITS = {
     "memory_mb": (128, 65536),
     "timeout": (1, 3600),
 }
+PATCH_REVIEWERS = {"pr-agent", "aider"}
 _MAX_BYTES = 128 * 1024 * 1024
 
 
@@ -63,7 +64,7 @@ def load(state: State) -> Policy | None:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
         images = raw.pop("images", {})
         if not isinstance(images, dict) or any(
-            name not in (*scanners.NAMES, "pr-agent")
+            name not in (*scanners.NAMES, *PATCH_REVIEWERS)
             or not isinstance(image, str)
             or not re.fullmatch("sha256:[0-9a-f]{64}", image)
             for name, image in images.items()
@@ -223,6 +224,42 @@ def agent_result(rc: int, output: str) -> dict:
     }
 
 
+def aider_result(rc: int, output: str, patch: bytes) -> dict:
+    """Keep only locations on added lines of the supplied Git diff."""
+    data = json.loads(output)
+    if rc or not isinstance(data, dict) or set(data) != {"findings"}:
+        raise ValueError("Invalid Aider report")
+    issues = data["findings"]
+    if not isinstance(issues, list) or len(issues) > 100:
+        raise ValueError("Invalid Aider findings")
+    findings = []
+    for issue in issues:
+        if not isinstance(issue, dict) or set(issue) != {"path", "line"}:
+            raise ValueError("Invalid Aider finding")
+        row = scanners.finding(issue["path"], issue["line"], "aider")
+        if not row or row["path"] != issue["path"]:
+            raise ValueError("Invalid Aider location")
+        findings.append(row)
+
+    pending = {(row["path"], row["line"]) for row in findings}
+    path = None
+    line = None
+    for raw in patch.split(b"\n"):
+        if raw.startswith(b"diff --git "):
+            path = line = None
+        elif line is None and raw.startswith(b"+++ b/"):
+            path = raw[6:].removesuffix(b"\t").decode()
+        elif match := re.match(rb"@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@", raw):
+            line = int(match[1])
+        elif line is not None and raw.startswith((b"+", b" ")):
+            if raw.startswith(b"+"):
+                pending.discard((path, line))
+            line += 1
+    if pending:
+        raise ValueError("Finding outside added lines")
+    return {"status": "findings" if findings else "clean", "count": len(findings), "findings": findings}
+
+
 class StopSignal:
     """Combine grouped cancellation with a stop marker written by another process."""
 
@@ -304,7 +341,7 @@ class CheckSet:
                     }
                 # Capture the model input before excluding local scanner configuration.
                 patch = None
-                if "pr-agent" in policy.images and "pr-agent" not in results:
+                if PATCH_REVIEWERS.intersection(policy.images).difference(results):
                     try:
                         patch = frozen_diff(repo, dest, base)
                     except (OSError, ValueError, subprocess.SubprocessError):
@@ -318,11 +355,11 @@ class CheckSet:
                         continue
                     mount = dest
                     extra = {}
-                    if name == "pr-agent":
+                    if name in PATCH_REVIEWERS:
                         try:
                             if patch is None:
                                 raise ValueError
-                            mount = dest.parent / "patch"
+                            mount = dest.parent / name
                             mount.mkdir()
                             mount.chmod(0o755)
                             (mount / "change.diff").write_bytes(patch)
@@ -359,9 +396,12 @@ class CheckSet:
                             if rc == 130 and cancel is not None and cancel.is_set():
                                 row = {"status": "cancelled"}
                             else:
-                                row = (
-                                    agent_result(rc, output) if name == "pr-agent" else scanners.parse(name, rc, output)
-                                )
+                                if name == "aider":
+                                    row = aider_result(rc, output, patch)
+                                elif name == "pr-agent":
+                                    row = agent_result(rc, output)
+                                else:
+                                    row = scanners.parse(name, rc, output)
                                 if stats.get("output_truncated"):
                                     row["status"] = "partial"
                             row.update(stats, exit_code=rc)

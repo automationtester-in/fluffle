@@ -29,9 +29,9 @@ Do not install an app or send a private patch to a service without authorization
 | Greptile | Committed-change benchmark | An authorized connected repo is available, and the benchmark demonstrates a useful workflow for Fluffle users. The CLI excludes uncommitted edits. [CLI](https://www.greptile.com/docs/code-review/greptile-cli) · [Evaluation guide](https://www.greptile.com/docs/code-review/evaluate-with-cli) |
 | Graphite | Hosted PR review candidate | A GitHub App installation and repository enablement are available. Verify a supported way to collect results by PR revision and check whether Fluffle can explicitly trigger reviews. [AI review setup](https://graphite.com/docs/ai-reviews-setup) |
 | Codex | Benchmark candidate | The installed version exposes a stable headless findings format and works under read-only review permissions. [CLI features](https://developers.openai.com/codex/cli/features) |
-| Kodus | Watch | The CLI package license and the terms of a self-hosted deployment are verified. [CLI in the monorepo](https://github.com/kodustech/kodus-ai/tree/main/apps/cli) |
+| Kodus | Candidate for a bounded local CLI experiment; not yet eligible for integration | Its current CLI docs describe local, staged, commit, and branch review, and `--prompt-only` output. The same CLI exposes interactive fixes (`--fix`) and can read repository instructions, so an adapter must disable fixes and treat checkout content as untrusted prompt input. The CLI repository reports no license and is archived; verify the actual package source/license and maintenance before pinning. Hosted Kodus pricing separates team license from BYOK model charges. [CLI README](https://github.com/kodustech/cli/tree/main/apps/cli) · [CLI repository metadata](https://api.github.com/repos/kodustech/cli) · [pricing](https://kodus.io/pricing/) |
 | Qodo | Revisit if the local CLI workflow changes | A released headless interface can review local changes without requiring a pushed base. [Reviewer skill](https://docs.qodo.ai/agentic-toolbox/agentic-toolbox-codebase-review-skill.md) |
-| Vercel OpenReview | Revisit for hosted PR reviews | Fluffle has a concrete need for a GitHub App and webhook workflow. [Project](https://github.com/vercel-labs/openreview) |
+| Vercel OpenReview | Hosted PR workflow only; exclude from local Fluffle runner | Project is beta and built around Vercel deployment, GitHub App/webhooks, Anthropic API key, and PR permissions including contents, issues, and pull requests read/write. Its sandbox has full repository access and can run tooling, commit, and push fixes. This exceeds Fluffle's read-only review boundary and incurs deployment/inference costs; it is relevant only if Fluffle later intentionally adds a separately authorized hosted PR product. [README/setup and permissions](https://github.com/vercel-labs/openreview#setup) · [features](https://github.com/vercel-labs/openreview#features) |
 
 The research describes fit and documented capabilities. Compare review quality on a shared
 set of scrubbed changes before making claims about which tool finds more defects.
@@ -47,10 +47,18 @@ separate from database refreshes. Fluffle does not silently update local images.
 - [reviewdog](https://github.com/reviewdog/reviewdog) can filter results to changed
   lines. It supplies no additional detector. Keep complete findings until diff
   filtering preserves evidence for omitted lines. Avoid write-capable reporters.
-- [RoboRev](https://www.roborev.io/) coordinates coding agents. Require a bounded
-  read-only adapter without daemon credentials or repository tool execution first.
-- [Aider](https://aider.chat/) supports editing and commands. Evaluate query-only
-  mode on a frozen patch with a verified local endpoint and no workspace writes.
-- Kodus requires deployment and model decisions. Vercel OpenReview requires app
-  installation and a webhook service. Neither has repository access through Fluffle.
-  Assess permissions, revocation, retention and costs before any hosted pilot.
+- [RoboRev](https://roborev.io/docs/) is a local daemon and agent workflow, not a simple
+  one-shot read-only reviewer: its documented post-commit hook schedules reviews, `fix` and
+  `refine` delegate changes to agents, and it supports configurable providers/review panels.
+  Local operation avoids a vendor-hosted service, but provider/model charges still apply and
+  its normal workflow is attached to a mutable checkout. Do not integrate until a pinned
+  invocation is shown to accept only Fluffle's frozen input, run with no daemon socket or
+  write tools, and return stable findings without installing hooks. [project README](https://github.com/roborev-dev/roborev#how-it-works)
+- [Aider](https://aider.chat/docs/usage.html) is an editing assistant with model/provider
+  configuration, git integration and shell-command support. Its `ask` mode offers a useful
+  query-only experiment, but the CLI as a whole is not a read-only security boundary. The
+  [local GGUF adapter](../tools/local-aider/README.md) uses a frozen patch, a
+  read-only mount, isolated inference and validated finding locations. Live model
+  quality and prompt injection resistance remain unverified. Local inference
+  consumes CPU and RAM. [Modes](https://aider.chat/docs/usage/modes.html) ·
+  [Model configuration](https://aider.chat/docs/llms.html)

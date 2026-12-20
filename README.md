@@ -15,7 +15,8 @@ for what works today, including [known issues](docs/FEATURES.md#known-issues), a
 [Set up offline checks once](docs/SCANNERS.md) to scan every repository reviewed
 with the same Fluffle state. Choose individual tools, cap concurrency and wait for
 available CPU and memory. Review summaries show actual time, resource use and any
-reported tokens and cost. The policy is optional. CodeRabbit remains the primary reviewer.
+reported tokens and cost. The policy is optional. You can also try local PR-Agent
+and Aider checks on a frozen diff using your own model images. CodeRabbit remains the primary reviewer.
 
 ## Install
 

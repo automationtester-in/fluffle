@@ -44,6 +44,7 @@ opengrep = "sha256:<pattern image ID>"
 # semgrep = "sha256:<pattern image ID>"
 # trivy = "sha256:<trivy image ID>"
 # osv-scanner = "sha256:<osv image ID>"
+# aider = "sha256:<reviewed local Aider image with model>"
 # pr-agent = "sha256:<reviewed local image with model>"
 
 [database_dates]
@@ -74,14 +75,21 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   the operator's date. Missing, future or older-than-seven-day dates downgrade successful
   scans to partial. OSV starts on supported Python manifests. Trivy also looks for secrets
   and misconfigurations. Some checks need additional databases or online access.
-- [Local PR-Agent](../tools/local-pr-agent/README.md) is experimental. It needs a trusted
-  model and a resolved base. It receives a text patch up to 2 MiB, without Git metadata.
+- [Local PR-Agent](../tools/local-pr-agent/README.md) and
+  [Aider](../tools/local-aider/README.md) are experimental. Enable each explicitly
+  with its own image containing a trusted model. Both receive the same text diff
+  against a resolved base (up to 2 MiB) in separate containers without Git metadata.
+  Aider uses ask mode. Fluffle accepts at most 100 locations on added lines and
+  rejects the entire Aider result if any location falls outside that scope.
+  A clean result records an empty response from the model. It cannot prove full coverage.
+  Use synthetic controls before enabling either adapter. Remove its image entry to disable it.
   Binary changes and unavailable bases fail the check. File mode and symlink changes can
   differ from Git's diff. Never treat model output as instructions.
 - Each scanner receives one read-only mount under /scan, no credentials or network,
   a read-only root, 64 MiB temporary storage and 128 PIDs. The process runs as UID
   65532 without capabilities or privilege escalation. The runner uses the local
-  Unix socket and never pulls. No reviewed build commands or test suites run.
+  Unix socket with an empty private Docker client configuration and never pulls.
+  Docker container logging is disabled. Fluffle captures attached stdout directly. No reviewed build commands or test suites run.
   Common scanner configuration files are removed before static checks. Review the images,
   dependencies and baked rules independently. Image IDs establish identity only.
   Build packages and transitive dependencies are not fully locked.

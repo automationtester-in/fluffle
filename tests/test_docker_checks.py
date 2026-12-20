@@ -66,6 +66,14 @@ class DockerCheckTests(unittest.TestCase):
             )
         command = run.call_args_list[0].args[0]
         self.assertIn("create", command)
+        self.assertIn("--log-driver=none", command)
+        config = Path(command[2])
+        self.assertFalse(config.exists())
+        for call in [*run.call_args_list, popen.call_args]:
+            self.assertEqual(
+                call.args[0][:5], ["docker", "--config", str(config), "--host", "unix:///var/run/docker.sock"]
+            )
+            self.assertEqual(set(call.kwargs["env"]), {"PATH", "LANG"})
         name = command[command.index("--name") + 1]
         self.assertEqual(popen.call_args.args[0][-3:], ["start", "--attach", name])
         self.assertEqual(run.call_args_list[-1].args[0][-3:], ["rm", "-f", name])
@@ -202,6 +210,9 @@ class DockerCheckTests(unittest.TestCase):
             self.assertFalse(docker.remove_scanner(name))
             run.side_effect = [failed, docker.subprocess.CompletedProcess([], 0, "")]
             self.assertTrue(docker.remove_scanner(name))
+            self.assertEqual(run.call_args.args[0][1], "--config")
+            self.assertEqual(run.call_args.args[0][:5], run.call_args_list[-2].args[0][:5])
+            self.assertFalse(Path(run.call_args.args[0][2]).exists())
             self.assertEqual(run.call_args.args[0][-1], f"name=^/{name}$")
             run.side_effect = OSError()
             self.assertFalse(docker.remove_scanner(name))

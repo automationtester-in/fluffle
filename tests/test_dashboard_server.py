@@ -14,10 +14,9 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
@@ -75,18 +74,16 @@ class Server:
         is_page = method == "GET" and path.split("?", 1)[0] in ("/", "/index.html")
         if is_page and "token=" not in path:
             path += ("&" if "?" in path else "?") + "token=" + self.token
-        req = urllib.request.Request(self.base + path, data=body, method=method)
         defaults = {"X-Fluffle-Token": self.token}
         if method == "POST":
             defaults.update({"Origin": self.base, "Sec-Fetch-Site": "same-origin"})
-        for key, value in {**defaults, **(headers or {})}.items():
-            req.add_header(key, value)
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+        with contextlib.closing(HTTPConnection("127.0.0.1", self.port, timeout=5)) as client:
+            client.connect()
+            # Let the full dashboard page fit in the loopback receive buffer on busy CI hosts.
+            client.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
+            client.request(method, path, body=body, headers={**defaults, **(headers or {})})
+            with client.getresponse() as resp:
                 return resp.status, resp.read()
-        except urllib.error.HTTPError as exc:
-            with exc:
-                return exc.code, exc.read()
 
     def post(self, path: str, payload=None, *, raw: bytes | None = None, host: str | None = None):
         body = raw if raw is not None else json.dumps(payload if payload is not None else {}).encode()

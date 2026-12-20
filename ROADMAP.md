@@ -239,7 +239,9 @@ See [configuration and limitations](docs/SCANNERS.md) and the
 Clean and defective synthetic controls exercised all nine static adapters in Docker.
 The [PR-Agent pilot](docs/PR-AGENT.md#pilot-status) verified parsing with simulated
 replies. Live detection was inconsistent and rate limits blocked the follow-up.
-Model validation and prompt injection testing remain open.
+The optional local Aider adapter restricts findings to added lines. RoboRev, Kodus and
+Vercel OpenReview remain deferred for the reasons in the research checklist.
+Live model validation and prompt injection testing remain open.
 
 - [x] **Review policy.** Configure once outside reviewed checkouts. Select checks by
   repository contents, run applicable checks automatically across CLI, batch, grouped
