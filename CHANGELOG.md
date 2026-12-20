@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Let free profiles start batch reviews while other profiles are at their concurrency limit.
+  Reuse workers across jobs and keep the summary in file order.
 - Stop reading the run index at the first matching ID for `fluffle logs` and dashboard
   reports. When no report is available, `fluffle logs` now prints the retained log if present.
 
