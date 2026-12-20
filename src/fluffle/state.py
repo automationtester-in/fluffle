@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import time
@@ -475,13 +476,14 @@ class State:
             found.append(info)
         return sorted(found, key=lambda item: item["started_epoch"])
 
-    def report_file(self, relative: str | None) -> Path | None:
+    def report_file(self, relative: str | None, *, data_root: Path | None = None) -> Path | None:
         """Resolve a report path recorded in runs.csv, refusing anything outside data/."""
         if not relative:
             return None
-        candidate = (self.root / relative).resolve()
         try:
-            candidate.relative_to(self.data_dir.resolve())
-        except ValueError:
+            candidate = (self.root / relative).resolve()
+            candidate.relative_to(data_root if data_root is not None else self.data_dir.resolve())
+            metadata = candidate.stat()
+        except (OSError, RuntimeError, ValueError):
             return None
-        return candidate if candidate.is_file() else None
+        return candidate if stat.S_ISREG(metadata.st_mode) else None
