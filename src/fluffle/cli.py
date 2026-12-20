@@ -37,6 +37,7 @@ from fluffle import (
     docker,
     grouped,
     onboard,
+    policy,
     review,
     setup,
     worker,
@@ -1051,7 +1052,10 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
 
 
 def cmd_check_config(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    policy.load(state)
     print(f"OK: {config.config_file}")
+    print(f"Review policy: {state.root / 'reviewers.toml'}")
+    print(policy.onboarding(state))
     print(f"root: {config.root}")
     for prof in config.profiles.values():
         repos = [r.path for r in config.repos.values() if r.profile == prof.name]
@@ -1109,6 +1113,7 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     table.add_column(overflow="fold")
     table.add_row("Repository", Text(rel, style="bold"))
     table.add_row("Why this profile", reason)
+    table.add_row("Review checks", Text(policy.onboarding(state)))
     table.add_row("Profile", Text(profile, style="bold"))
     table.add_row("Reviews per hour", str(limit) + (" (existing profile)" if profile in config.profiles else " (new)"))
     console.print(table)

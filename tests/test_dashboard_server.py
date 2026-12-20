@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
-from fluffle import dashboard, docker, onboard
+from fluffle import dashboard, docker, onboard, policy, review
 from fluffle import grouped as grouped_review
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
@@ -359,14 +359,16 @@ assert.equal(stop.dataset.stop, "run-1");
         code = dashboard._TEMPLATE.split("function renderSetup() {", 1)[1].split("function showSignIn()", 1)[0]
         harness = r"""
 const assert = require("node:assert/strict");
-const elements = Object.fromEntries(["setup-root-form", "setup-configured", "setup-sign-in", "setup-root-display",
+const elements = Object.fromEntries(["review-policy",
+  "setup-root-form", "setup-configured", "setup-sign-in", "setup-root-display",
   "setup-panel", "overview", "setup-auth-profile", "setup-profile-status", "setup-map-profile",
   "setup-map-form", "setup-auth-status", "setup-login-command", "setup-login-copy", "setup-auth-check"]
   .map((id) => [id, {hidden: false, disabled: false, value: "", textContent: "", dataset: {},
     nextElementSibling: null, before() {}}]));
 elements["setup-panel"].nextElementSibling = elements.overview;
 const $ = (id) => elements[id];
-const DATA = {settings_error: "invalid config", setup: {ready: false, root: "/repos", profiles: {}}, profiles: []};
+const DATA = {review_policy:"2 slots", settings_error: "invalid config",
+  setup: {ready: false, root: "/repos", profiles: {}}, profiles: []};
 let repoCheck = null, pendingProfileSelection = "";
 const checkingSignIn = new Set(), signInResults = new Map();
 function fillSetupProfiles() {}
@@ -376,6 +378,7 @@ function updateMappingControls() {}
         result = subprocess.run(
             ["node", "-"],
             input=harness + "function renderSetup() {" + code + "renderSetup();\n"
+            'assert.equal($("review-policy").textContent, "2 slots");\n'
             'assert.equal($("setup-root-form").hidden, true);\n'
             'assert.equal($("setup-configured").hidden, true);\n',
             text=True,
@@ -2589,6 +2592,41 @@ class StopEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"queued review", body)
         self.assertTrue(self.ws.state.cancel_requested(rid))
+
+    def test_stop_during_offline_checks_acknowledges_cancellation(self) -> None:
+        rid = "20261201T120000Z-12-12"
+        (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
+
+        def check(plan, state, repo, cancel, include_untracked, base):
+            status, body = self.srv.post(f"/api/stop/{rid}")
+            self.assertEqual(status, 200)
+            self.assertIn(b"queued review", body)
+            self.assertTrue(cancel.is_set())
+            return {}
+
+        with (
+            mock.patch.object(policy.CheckSet, "run", side_effect=check),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "stop_container") as stop,
+            mock.patch.object(docker, "run_container") as launch,
+        ):
+            rc = review.run_review(
+                self.ws.config(),
+                self.ws.state,
+                repo_arg=str(self.ws.root / "projects/app"),
+                profile_override=None,
+                wait=False,
+                dry_run=False,
+                max_files=150,
+                review_args=[],
+                docker_context="ctx",
+                source_dir=Path("."),
+                request_id=rid,
+            )
+        self.assertEqual(rc, review.EXIT_INTERRUPTED)
+        self.assertIsNone(self.ws.state.running_info(rid))
+        stop.assert_not_called()
+        launch.assert_not_called()
 
     def test_stop_after_the_review_started_stops_its_container_instead(self) -> None:
         rid = "20261201T120000Z-13-13"

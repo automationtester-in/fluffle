@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fluffle import docker, onboard, review
+from fluffle import docker, onboard, policy, review
 from fluffle.config import Config, ConfigError, parse_config, safe_repository_key
 from fluffle.grouped import (
     GroupedReviews,
@@ -225,6 +225,7 @@ def collect(
     data = {
         "generated": fmt_dt(datetime.fromtimestamp(now, UTC), tz),
         "generated_epoch": now,
+        "review_policy": policy.overview(state),
         "profiles": profiles,
         "live": live,
         "runs": runs,
@@ -1955,6 +1956,7 @@ __PCT_CSS__
   </div>
 
   <section class="panel" id="setup-panel" aria-labelledby="setup-heading" hidden>
+    <p class="muted small" id="review-policy"></p>
     <div class="section-head"><h2 id="setup-heading" tabindex="-1">Provider and repository setup</h2></div>
     <form id="setup-root-form" hidden>
       <label class="request-field" for="setup-root">Folder that contains your repositories</label>
@@ -2316,7 +2318,7 @@ function reportCell(r, view = "legacy") {
   if (r.evidence) {
     const details = node("details");
     details.dataset.evidenceRun = view + ":" + r.request_id;
-    const summary = node("summary", "", "Evidence");
+    const summary = node("summary", "wrap", r.evidence.usage_summary || "Evidence");
     summary.dataset.evidenceRun = view + ":" + r.request_id;
     details.append(summary, node("pre", "wrap", JSON.stringify(r.evidence, null, 2)));
     cell.append(details);
@@ -3522,6 +3524,8 @@ function reportStaleMappingSave(check) {
   return false;
 }
 function renderSetup() {
+  const lastUsage = DATA.runs?.[0]?.evidence?.usage_summary;
+  $("review-policy").textContent = (DATA.review_policy || "") + (lastUsage ? " Last run: " + lastUsage : "");
   $("setup-root-form").hidden = DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-configured").hidden = !DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-sign-in").hidden = !Object.keys(DATA.setup.profiles).length;

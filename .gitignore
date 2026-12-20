@@ -49,3 +49,7 @@ desktop.ini
 # coverage data
 .coverage
 htmlcov/
+
+# Keep local model weights and reviewer settings private
+*.gguf
+reviewers.toml
