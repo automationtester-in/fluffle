@@ -171,7 +171,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["summary"]["total"], 2)
 
     def test_report_is_served_as_plain_text(self) -> None:
-        status, headers, body = self.get(f"/report/{self.fx.report_id}")
+        with mock.patch.object(State, "read_runs", side_effect=AssertionError("loaded full history")):
+            status, headers, body = self.get(f"/report/{self.fx.report_id}")
         self.assertEqual(status, 200)
         self.assertTrue(headers["Content-Type"].startswith("text/plain"))
         self.assertIn(b"alert(1)", body)

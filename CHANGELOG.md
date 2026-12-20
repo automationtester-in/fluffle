@@ -4,6 +4,8 @@
 
 - Let free profiles start batch reviews while other profiles are at their concurrency limit.
   Reuse workers across jobs and keep the summary in file order.
+- Stop reading the run index at the first matching ID for `fluffle logs` and dashboard
+  reports. When no report is available, `fluffle logs` now prints the retained log if present.
 
 - Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
   experimental local PR-Agent and Aider checks, host CPU and RAM admission, and per-run usage

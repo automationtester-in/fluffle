@@ -1302,7 +1302,7 @@ def make_handler(
             if not REQUEST_ID_RE.match(request_id):
                 self._send(404, b"not found", "text/plain; charset=utf-8")
                 return
-            row = next((r for r in state.read_runs() if r.get("request_id") == request_id), None)
+            row = state.find_run(request_id)
             report = state.report_file(row.get("output_path") if row else None)
             if report is None or report.stat().st_size > MAX_REPORT_BYTES:
                 self._send(404, b"report not available", "text/plain; charset=utf-8")
