@@ -80,7 +80,7 @@ the attempt requires no Docker call.
 | Feature | Command | Notes |
 | --- | --- | --- |
 | Run index | `fluffle history` (`runs`) `[-n/--last N] [--wide] [--json]` | `--json` includes evidence. |
-| Output | `fluffle logs ID` | The finished report, or the live log of a running review. |
+| Output | `fluffle logs ID` | Live output while running. For finished reviews, the report or, if unavailable, the retained log. |
 | Stop | `fluffle stop ID` | Cancels a queued review or stops a started review. For grouped attempts, reports whether stop intent was recorded, whether Docker confirmed the stop, and the saved attempt status. Uses the attempt's saved Docker target. Unknown IDs point to `fluffle runs`. |
 | Evidence | automatic | Per run: requested scope, observed base, provider review type, completion status. |
 
@@ -139,7 +139,6 @@ and runner evidence keep the underlying result for each attempt.
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
 - In `batch`, a job for a free profile can wait behind a job for a full profile.
-- `fluffle logs` does not show a retained log when no report exists; the dashboard does.
 - Root-relative paths work for `request start` and `add` but not for `review` and `batch`
   run from outside the root. Use absolute paths.
 - CodeRabbit containers have no CPU, memory, or process limits. The limits in the

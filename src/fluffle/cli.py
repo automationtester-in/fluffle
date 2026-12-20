@@ -1187,7 +1187,7 @@ def cmd_stop(args: argparse.Namespace, config: Config, state: State, context: st
 
 def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     request_id = args.request_id
-    if not REQUEST_ID_RE.match(request_id):
+    if not REQUEST_ID_RE.fullmatch(request_id):
         console.print("[red]That is not a review id.[/]")
         return EXIT_USAGE
     live = state.running_log(request_id)
@@ -1199,10 +1199,14 @@ def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: st
         if data is not None:
             sys.stdout.write(data.decode("utf-8", errors="replace"))
             return EXIT_OK
-    row = next((r for r in state.read_runs() if r.get("request_id") == request_id), None)
+    row = state.find_run(request_id)
     report = state.report_file(row.get("output_path") if row else None)
     if report is not None and report.is_file():
         sys.stdout.write(report.read_text(encoding="utf-8", errors="replace"))
+        return EXIT_OK
+    retained = state.read_retained_log(request_id)
+    if retained is not None:
+        sys.stdout.write(retained)
         return EXIT_OK
     console.print(f"[yellow]No output is stored for {request_id}.[/]")
     return EXIT_FAIL

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stop reading the run index at the first matching ID for `fluffle logs` and dashboard
+  reports. When no report is available, `fluffle logs` now prints the retained log if present.
+
 - Add a private [review policy](docs/SCANNERS.md) for nine optional offline scanners,
   experimental local PR-Agent and Aider checks, host CPU and RAM admission, and per-run usage
   in the CLI and dashboard. Reuse completed checks within a grouped dispatch.

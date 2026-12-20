@@ -82,9 +82,14 @@ dashboard.html              the static snapshot written by `fluffle dashboard`.
 running/<id>.json          a review in progress, or queued (status: waiting).
 running/<id>.log           the live output of a review in progress; moved to logs/ when it ends.
 running/<id>.cancel        stop intent for a queued or running review.
-logs/<id>.log              the output of a finished review, kept seven days for the dashboard.
+logs/<id>.log              the output of a finished review, kept seven days for the dashboard and CLI.
 launches/<stamp>.log       output of a review started from the dashboard.
 ```
+
+For a single report, `fluffle logs` and the dashboard read the CSV in chronological
+order and stop at the first matching ID. A last-row match or miss still scans the
+whole index. Memory depends on record size, not history length. The CLI can read
+a retained log even if the run has no index row.
 
 The grouped request store uses a hidden state namespace so every valid profile name remains
 available. On upgrade, `records`, `runs`, `packs`, and the lock move from the former
