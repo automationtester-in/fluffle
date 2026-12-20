@@ -85,6 +85,8 @@ Use `fluffle add <repo> --profile <name>` to choose a profile explicitly, for ex
 repository has no GitHub `origin`. The dry run
 prints the container command without starting the review. Use the run ID with
 `fluffle logs <id>` to read its output or `fluffle stop <id>` to request a stop.
+For a finished review, `fluffle logs <id>` prints the report if available. If a run
+was cancelled or its report is missing, it prints the retained log when available.
 For a grouped attempt, the output distinguishes the recorded stop request, Docker
 confirmation, and the attempt's saved status. The worker records the final outcome.
 

@@ -1452,9 +1452,47 @@ class ReviewLifecycleTests(unittest.TestCase):
                 "result": "success",
             }
         )
-        rc, cap = run(self.ws.argv("logs", rid))
+        self.ws.state.logs_dir().mkdir()
+        self.ws.state.retained_log(rid).write_text("raw output", encoding="utf-8")
+        with mock.patch.object(State, "read_runs", side_effect=AssertionError("loaded full history")):
+            rc, cap = run(self.ws.argv("logs", rid))
         self.assertEqual(rc, 0)
         self.assertIn("No findings", cap.text)
+        self.assertNotIn("raw output", cap.text)
+
+    def test_logs_of_a_cancelled_review_without_a_report(self) -> None:
+        rid = "cancelled"
+        self.running(rid)
+        self.ws.state.running_log(rid).write_bytes(b"cancelled\xff\n")
+        self.ws.state.clear_running(rid)
+        rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 0)
+        self.assertIn("cancelled\ufffd", cap.text)
+        self.ws.state.append_run({"request_id": rid, "result": "cancelled", "output_path": "data/team-a/missing.txt"})
+        rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual(rc, 0)
+        self.assertIn("cancelled\ufffd", cap.text)
+
+    def test_logs_rejects_retained_directory(self) -> None:
+        self.ws.state.retained_log("folder").mkdir(parents=True)
+        rc, _ = run(self.ws.argv("logs", "folder"))
+        self.assertEqual(rc, 1)
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_logs_rejects_symlinked_log_and_log_folder(self) -> None:
+        logs = self.ws.state.logs_dir()
+        logs.mkdir()
+        outside = self.ws.base / "outside.log"
+        outside.write_text("private output", encoding="utf-8")
+        self.ws.state.retained_log("alias").symlink_to(outside)
+        rc, cap = run(self.ws.argv("logs", "alias"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("private output", cap.text)
+        logs.rename(self.ws.state.root / "original")
+        logs.symlink_to(self.ws.base, target_is_directory=True)
+        rc, cap = run(self.ws.argv("logs", "outside"))
+        self.assertEqual(rc, 1)
+        self.assertNotIn("private output", cap.text)
 
     def test_logs_of_a_finished_review_without_output(self) -> None:
         rc, _cap = run(self.ws.argv("logs", "20261201T120000Z-9-9"))

@@ -329,6 +329,17 @@ class State:
                 return list(rows)
             return list(deque(rows, maxlen=min(last, sys.maxsize)))
 
+    def find_run(self, request_id: str) -> dict[str, str] | None:
+        """Return the first matching row in chronological order without loading the index."""
+        try:
+            with self.runs_csv.open("r", encoding="utf-8", newline="") as fh:
+                for row in csv.DictReader(fh):
+                    if row.get("request_id") == request_id:
+                        return row
+        except FileNotFoundError:
+            return None
+        return None
+
     def append_run(self, row: dict[str, str]) -> None:
         ensure_private_dir(self.data_dir)
         with file_lock(self.data_dir / ".runs.lock"):
@@ -393,6 +404,17 @@ class State:
     def retained_log(self, request_id: str) -> Path:
         return self.logs_dir() / f"{request_id}.log"
 
+    def read_retained_log(self, request_id: str) -> str | None:
+        """Read only the expected regular file, even if logs/ or the log is a symlink."""
+        path = self.retained_log(request_id)
+        try:
+            resolved = path.resolve(strict=True)
+            if resolved != self.root.resolve() / "logs" / path.name or not resolved.is_file():
+                return None
+            return resolved.read_text(encoding="utf-8", errors="replace")
+        except (OSError, RuntimeError):
+            return None  # The log may have been pruned.
+
     def cancel_marker(self, request_id: str) -> Path:
         return self.running_dir() / f"{request_id}.cancel"
 
@@ -431,7 +453,7 @@ class State:
     def clear_running(self, request_id: str) -> None:
         """Remove a review's live entry. Its log is kept under logs/ and pruned after RETAINED_LOG_SECONDS.
 
-        Keeping the log is for the dashboard only, so a failure there is reported and never raised:
+        Keeping the log is best effort. Report failures without raising them because
         the caller still has to record the review's history row.
         """
         _remove_quietly(self.running_dir() / f"{request_id}.json")
