@@ -157,9 +157,15 @@ def collect(
 
     live = []
     runs = []
+    # Resolve the trusted boundary once per poll. report_file() resolves it for every
+    # row, which makes a large history pay the same directory resolution repeatedly.
+    try:
+        report_root = state.data_dir.resolve()
+    except (OSError, RuntimeError):
+        report_root = None
     for row in reversed(state.read_runs()):  # the index is chronological; show newest first
-        report = state.report_file(row.get("output_path", ""))
-        report_state = _report_state(report)
+        report_path = _resolved_report_path(state, row.get("output_path", ""), report_root)
+        report_state = _report_state(report_path)
         runs.append(
             {
                 "request_id": row.get("request_id", ""),
@@ -331,9 +337,19 @@ def _report_state(report: Path | None) -> str:
     if report is None:
         return "unavailable"
     try:
-        return "available" if report.stat().st_size <= MAX_REPORT_BYTES else "oversized"
+        metadata = report.stat()
+        if not stat.S_ISREG(metadata.st_mode):
+            return "unavailable"
+        return "available" if metadata.st_size <= MAX_REPORT_BYTES else "oversized"
     except OSError:
         return "unavailable"
+
+
+def _resolved_report_path(state: State, relative: str | None, report_root: Path | None) -> Path | None:
+    """Resolve one report under a per-poll trusted root, preserving symlink containment."""
+    if not relative or report_root is None:
+        return None
+    return state.report_file(relative, data_root=report_root)
 
 
 _MISSING_SETTINGS_ERROR = "profiles.conf is missing. Restore it or restart the dashboard before changing setup."

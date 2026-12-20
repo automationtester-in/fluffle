@@ -589,11 +589,9 @@ def cmd_list(args: argparse.Namespace, config: Config, state: State, context: st
 
 
 def cmd_history(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
-    runs = state.read_runs()
-    if args.last is not None:
-        if args.last < 1:
-            raise ConfigError("-n must be a positive integer")
-        runs = runs[-args.last :]
+    if args.last is not None and args.last < 1:
+        raise ConfigError("-n must be a positive integer")
+    runs = state.read_runs(last=args.last)
     if args.json:
         records = [{**row, "evidence": state.read_evidence(row.get("request_id", ""))} for row in runs]
         print(json.dumps(records, indent=2))

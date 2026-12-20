@@ -254,8 +254,38 @@ class RequestChecksTests(unittest.TestCase):
                 self.assertEqual(dashboard._report_state(report), "available")
             with mock.patch.object(dashboard, "MAX_REPORT_BYTES", 3):
                 self.assertEqual(dashboard._report_state(report), "oversized")
+            self.assertEqual(dashboard._report_state(Path(temporary)), "unavailable")
             report.unlink()
             self.assertEqual(dashboard._report_state(report), "unavailable")
+
+    def test_dashboard_poll_survives_report_root_resolution_failure(self) -> None:
+        config = self.ws.config()
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == self.ws.state.data_dir:
+                raise OSError("state directory unavailable")
+            return original_resolve(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=resolve):
+            data = dashboard.collect(config, self.ws.state, UTC, recover_requests=False)
+        self.assertEqual(data["runs"], [])
+
+    def test_poll_report_resolution_uses_one_fresh_containment_root(self) -> None:
+        report = self.ws.state.data_dir / "team-a" / "report.txt"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("current", encoding="utf-8")
+        root = self.ws.state.data_dir.resolve()
+        self.assertEqual(dashboard._resolved_report_path(self.ws.state, "data/team-a/report.txt", root), report)
+        outside = self.ws.root / "outside.txt"
+        outside.write_text("private", encoding="utf-8")
+        self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "outside.txt", root))
+        self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "", root))
+        self.assertIsNone(self.ws.state.report_file("missing.txt"))
+        with mock.patch.object(Path, "resolve", side_effect=OSError("unavailable")):
+            self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "missing.txt", root))
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("root cannot resolve")):
+            self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "missing.txt", None))
 
     def test_unknown_get_path_is_not_found(self) -> None:
         status, _ = self.srv.request("GET", "/nope")

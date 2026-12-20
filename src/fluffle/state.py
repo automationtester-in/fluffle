@@ -17,9 +17,11 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -317,11 +319,15 @@ class State:
         # Drop the (len - limit)-th oldest stamp to get back under the limit.
         return window[len(window) - limit] + WINDOW_SECONDS
 
-    def read_runs(self) -> list[dict[str, str]]:
+    def read_runs(self, last: int | None = None) -> list[dict[str, str]]:
+        """Read the run index, optionally retaining only its newest ``last`` rows."""
         if not self.runs_csv.exists():
             return []
         with self.runs_csv.open("r", encoding="utf-8", newline="") as fh:
-            return list(csv.DictReader(fh))
+            rows = csv.DictReader(fh)
+            if last is None:
+                return list(rows)
+            return list(deque(rows, maxlen=min(last, sys.maxsize)))
 
     def append_run(self, row: dict[str, str]) -> None:
         ensure_private_dir(self.data_dir)
@@ -475,13 +481,14 @@ class State:
             found.append(info)
         return sorted(found, key=lambda item: item["started_epoch"])
 
-    def report_file(self, relative: str | None) -> Path | None:
+    def report_file(self, relative: str | None, *, data_root: Path | None = None) -> Path | None:
         """Resolve a report path recorded in runs.csv, refusing anything outside data/."""
         if not relative:
             return None
-        candidate = (self.root / relative).resolve()
         try:
-            candidate.relative_to(self.data_dir.resolve())
-        except ValueError:
+            candidate = (self.root / relative).resolve()
+            candidate.relative_to(data_root if data_root is not None else self.data_dir.resolve())
+            metadata = candidate.stat()
+        except (OSError, RuntimeError, ValueError):
             return None
-        return candidate if candidate.is_file() else None
+        return candidate if stat.S_ISREG(metadata.st_mode) else None
