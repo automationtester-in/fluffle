@@ -162,6 +162,9 @@ class StateTests(unittest.TestCase):
         runs = self.state.read_runs()
         self.assertEqual([r["request_id"] for r in runs], ["id-1", "id-2"])
         self.assertEqual(runs[0]["branch"], row["branch"])
+        self.assertEqual([r["request_id"] for r in self.state.read_runs(last=1)], ["id-2"])
+        self.assertEqual(self.state.read_runs(last=0), [])
+        self.assertEqual(len(self.state.read_runs(last=10**100)), 2)
 
     def test_append_recovers_an_empty_run_index(self) -> None:
         self.state.data_dir.mkdir(parents=True, exist_ok=True)
