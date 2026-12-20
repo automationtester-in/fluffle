@@ -14,10 +14,9 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
@@ -75,18 +74,16 @@ class Server:
         is_page = method == "GET" and path.split("?", 1)[0] in ("/", "/index.html")
         if is_page and "token=" not in path:
             path += ("&" if "?" in path else "?") + "token=" + self.token
-        req = urllib.request.Request(self.base + path, data=body, method=method)
         defaults = {"X-Fluffle-Token": self.token}
         if method == "POST":
             defaults.update({"Origin": self.base, "Sec-Fetch-Site": "same-origin"})
-        for key, value in {**defaults, **(headers or {})}.items():
-            req.add_header(key, value)
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+        with contextlib.closing(HTTPConnection("127.0.0.1", self.port, timeout=5)) as client:
+            client.connect()
+            # Let the full dashboard page fit in the loopback receive buffer on busy CI hosts.
+            client.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 512 * 1024)
+            client.request(method, path, body=body, headers={**defaults, **(headers or {})})
+            with client.getresponse() as resp:
                 return resp.status, resp.read()
-        except urllib.error.HTTPError as exc:
-            with exc:
-                return exc.code, exc.read()
 
     def post(self, path: str, payload=None, *, raw: bytes | None = None, host: str | None = None):
         body = raw if raw is not None else json.dumps(payload if payload is not None else {}).encode()
@@ -257,8 +254,38 @@ class RequestChecksTests(unittest.TestCase):
                 self.assertEqual(dashboard._report_state(report), "available")
             with mock.patch.object(dashboard, "MAX_REPORT_BYTES", 3):
                 self.assertEqual(dashboard._report_state(report), "oversized")
+            self.assertEqual(dashboard._report_state(Path(temporary)), "unavailable")
             report.unlink()
             self.assertEqual(dashboard._report_state(report), "unavailable")
+
+    def test_dashboard_poll_survives_report_root_resolution_failure(self) -> None:
+        config = self.ws.config()
+        original_resolve = Path.resolve
+
+        def resolve(path, *args, **kwargs):
+            if path == self.ws.state.data_dir:
+                raise OSError("state directory unavailable")
+            return original_resolve(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "resolve", autospec=True, side_effect=resolve):
+            data = dashboard.collect(config, self.ws.state, UTC, recover_requests=False)
+        self.assertEqual(data["runs"], [])
+
+    def test_poll_report_resolution_uses_one_fresh_containment_root(self) -> None:
+        report = self.ws.state.data_dir / "team-a" / "report.txt"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("current", encoding="utf-8")
+        root = self.ws.state.data_dir.resolve()
+        self.assertEqual(dashboard._resolved_report_path(self.ws.state, "data/team-a/report.txt", root), report)
+        outside = self.ws.root / "outside.txt"
+        outside.write_text("private", encoding="utf-8")
+        self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "outside.txt", root))
+        self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "", root))
+        self.assertIsNone(self.ws.state.report_file("missing.txt"))
+        with mock.patch.object(Path, "resolve", side_effect=OSError("unavailable")):
+            self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "missing.txt", root))
+        with mock.patch.object(Path, "resolve", side_effect=RuntimeError("root cannot resolve")):
+            self.assertIsNone(dashboard._resolved_report_path(self.ws.state, "missing.txt", None))
 
     def test_unknown_get_path_is_not_found(self) -> None:
         status, _ = self.srv.request("GET", "/nope")
