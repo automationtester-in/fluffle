@@ -43,8 +43,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # Pinned to a release tag. The action already fails the job on findings, so --fail is not passed.
+      # The action runs a separate scanner image whose tag defaults to `latest`; pin it to the same release by
+      # digest. Dependabot updates only the action pin, so update `version` with it.
       - uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
+          version: 3.100.2@sha256:95a65156437eb1a8c5504806f2cea2052a2d0ca08d105a44eae22017fe979332
           extra_args: --only-verified
 
   pii-scan:

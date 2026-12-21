@@ -33,7 +33,8 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
   commands.
 - Profile names that differ only by letter case, start with `-`, or match Fluffle's internal state
   folders (such as `evidence`) are refused.
-- Each profile has a local hourly target (default 20 per rolling hour). It is advisory: at the
+- Each profile has a local hourly target (default 3 per rolling hour, CodeRabbit's
+  Free-plan CLI limit). It is advisory: at the
   target Fluffle warns and submits anyway, and `--wait` waits for a free slot instead. A CodeRabbit
   plan refusal is recorded as `rate_limited` with its reset time and refunds the local slot.
   Fluffle never switches profiles automatically.
@@ -105,8 +106,12 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
 - State folders and files are created owner-only from the first write.
 - The runner image pins the CodeRabbit CLI and verifies its signed checksums.
 - The wheel and source archive are built with uv and include the runner image files and the MIT
-  license. Releases are published from a tag through PyPI Trusted Publishing, after CI and the
-  security workflow pass on that tag.
+  license. Local settings, state, logs, and key files are excluded even from a build made in a
+  working tree that has them. Releases are published from a tag on `main` through PyPI Trusted
+  Publishing, after CI and the security workflow pass on that tag.
 - CI runs the quality and secret gate, tests on macOS, Linux, and Windows with Python 3.11 to 3.14,
   both runner images, and CodeQL, gitleaks, TruffleHog, Bandit, pip-audit, and a personal-data
-  scan. Every workflow action is pinned to a commit SHA.
+  scan. Every workflow action is pinned to a commit SHA, and the TruffleHog scanner image to a
+  digest.
+- The README lists what leaves your machine and links CodeRabbit's terms, privacy policy, and plan
+  limits. Fluffle is independent of CodeRabbit.

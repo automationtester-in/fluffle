@@ -57,8 +57,9 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 
 ## Hourly target and provider limits
 
-- Each profile has a local hourly target (default 20 per rolling hour), counted in a ledger
-  inside the container under a file lock.
+- Each profile has a local hourly target (default 3 per rolling hour, CodeRabbit's Free-plan CLI
+  limit), counted in a ledger inside the container under a file lock. Set it to the account's
+  plan limit; CodeRabbit's limit is the one that applies.
 - **Default is advisory.** At the target, Fluffle warns and submits anyway. CodeRabbit decides.
 - `--wait` makes the host wait for a free slot and retry if another review took it first.
 - A structured CodeRabbit plan refusal is recorded as `rate_limited`, refunds the local slot,

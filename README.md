@@ -120,7 +120,7 @@ is taken from the current directory if that folder exists there, otherwise from 
 
 - If the owner is an account you are signed in to with `gh`, or an organization your active account belongs to, the repository is mapped to a profile named after that owner, with no further questions beyond one confirmation.
 - Remotes through SSH aliases (for example `git@github-work:team/app`) are resolved with `ssh -G`, so a second account behind an alias works. An `https://` remote is matched on its literal host only, because git does not use SSH aliases for HTTPS.
-- For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. This lets CodeRabbit apply its free allowance for unmatched repositories when eligible. A name not already configured creates a new profile instead.
+- For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. Use only accounts you are entitled to use. CodeRabbit decides what each account may review and applies its limits per developer. A name not already configured creates a new profile instead.
 - `--profile` is an explicit onboarding choice. Fluffle does not switch profiles automatically. For a one-run choice without changing the repository mapping, use `fluffle review <repo> --profile NAME`.
 - `profiles.conf` is changed only after you confirm. A `.bak` copy is kept, and the change is reverted if the new file does not parse.
 - CodeRabbit's own sign-in is separate. The browser decides which CodeRabbit account is used, so check it when the sign-in page opens.
@@ -355,7 +355,7 @@ Linked git worktrees are supported. The runner mounts the shared `.git` director
 
 Three user journeys cover a busy profile and a one-off profile choice.
 
-**Without `--wait` (the default).** Fluffle warns when the chosen profile reaches its local hourly target and still sends the review to CodeRabbit. The provider can accept it or refuse it under its own plan limit. Fluffle records the result and reports the reset time when available. New profiles default to a target of 20 per rolling hour.
+**Without `--wait` (the default).** Fluffle warns when the chosen profile reaches its local hourly target and still sends the review to CodeRabbit. The provider can accept it or refuse it under its own plan limit. Fluffle records the result and reports the reset time when available. New profiles default to a target of 3 per rolling hour, CodeRabbit's Free-plan CLI limit. Set the target to your plan's limit ([CodeRabbit plans](https://docs.coderabbit.ai/management/plans)); CodeRabbit's limit is the one that applies.
 
 **A full profile, with `--wait`.** The host waits, and the dashboard shows its position among reviews waiting for that profile. When a slot opens, the review starts. The container checks the ledger again under its lock. If another review took the last slot in between, the container refuses without running CodeRabbit, and the runner prints `Another review took the last slot. Waiting again...` and waits again. A refused attempt is not recorded, so the run index has one row for the review that actually ran.
 
@@ -425,6 +425,32 @@ See the [dashboard guide](docs/DASHBOARD.md) and [user journeys](docs/USER-JOURN
 for setup, live review, and history workflows.
 
 Times default to your computer's time zone. Use `--tz` with an IANA name such as `Asia/Kolkata` or `UTC`.
+
+## Data flow and terms
+
+Fluffle is an independent project. It is not made by or affiliated with CodeRabbit.
+
+| Destination | What is sent | When |
+|---|---|---|
+| CodeRabbit | The review input: committed changes, and uncommitted or untracked files with `--uncommitted`; the files the CodeRabbit CLI reads from the mounted checkout; the profile's sign-in or API key | Every review, login, and `upstream` command |
+| GitHub | Your account and organization names, read with `gh` | `fluffle add` and onboarding |
+| Docker registries, Debian, CodeRabbit's download site | Image and package downloads | `fluffle setup` and image builds |
+| PyPI | Package downloads | Install and update |
+| Your remote worker | The saved change and job data, over SSH | Only if you configure the worker pilot |
+
+Optional scanners run without network access. An optional model reviewer sends code wherever its
+model endpoint is; that provider's terms then apply.
+
+Locally, Fluffle keeps reports, logs, saved changes, the quota ledger, and sign-ins under the state
+folder (default `~/.fluffle/state`). Logs are removed after seven days; `fluffle prune` removes
+older reports and saved inputs.
+
+Each profile signs in to its own CodeRabbit account. Use only accounts you are entitled to use, and
+follow [CodeRabbit's terms](https://www.coderabbit.ai/terms-of-service), its
+[privacy policy](https://www.coderabbit.ai/privacy-policy), and its
+[plan limits](https://docs.coderabbit.ai/management/plans). Fluffle does not raise or pool
+CodeRabbit's limits. Docker Desktop requires a paid subscription for larger organizations; see
+[Docker's licence terms](https://docs.docker.com/subscription-billing/desktop-license/).
 
 ## Security and platform support
 

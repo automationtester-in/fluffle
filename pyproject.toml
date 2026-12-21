@@ -11,10 +11,9 @@ requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Fluffle contributors" }]
-maintainers = [{ email = "fluffle@users.noreply.github.com" }]
 keywords = ["coderabbit", "code-review", "docker", "cli"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Operating System :: MacOS",
@@ -64,7 +63,37 @@ source-include = [
   "docs/**",
   "profiles.conf.example",
 ]
-source-exclude = ["**/__pycache__", "**/*.pyc", "**/*.egg-info"]
+# uv_build does not read .gitignore. Keep local settings, state, and key material out of a build made
+# from a working tree that has them. Releases are built in CI from a clean tag.
+source-exclude = [
+  "**/__pycache__",
+  "**/*.pyc",
+  "**/*.egg-info",
+  "**/.env",
+  "**/.env.*",
+  "**/*.key",
+  "**/*.pem",
+  "**/profiles.conf",
+  "**/profiles.conf.bak",
+  "**/reviewers.toml",
+  "**/.ledger",
+  "**/secrets/**",
+  "**/state/**",
+  "**/*.log",
+]
+wheel-exclude = [
+  "**/.env",
+  "**/.env.*",
+  "**/*.key",
+  "**/*.pem",
+  "**/profiles.conf",
+  "**/profiles.conf.bak",
+  "**/reviewers.toml",
+  "**/.ledger",
+  "**/secrets/**",
+  "**/state/**",
+  "**/*.log",
+]
 
 [tool.ruff]
 line-length = 120

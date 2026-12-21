@@ -144,7 +144,8 @@ Removal records are written even when a later prune stage fails.
 
 ## Quota
 
-- Each profile has a rolling-hour review target. New profiles default to 20.
+- Each profile has a rolling-hour review target. New profiles default to 3, CodeRabbit's
+  Free-plan CLI limit; raise it to match the account's plan.
 - Without `--wait`, the container checks and updates the ledger under `flock`. It warns at the target
   and submits the review. CodeRabbit can refuse under its own plan limit.
 - When CodeRabbit reports a structured plan-limit refusal before reviewing, the container refunds
