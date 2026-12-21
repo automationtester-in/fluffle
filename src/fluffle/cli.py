@@ -38,6 +38,7 @@ from fluffle import (
     grouped,
     onboard,
     policy,
+    retention,
     review,
     setup,
     worker,
@@ -177,6 +178,32 @@ Put global options before the command. Use fluffle completion --help to enable t
     p.add_argument("request_id", metavar="REQUEST_ID")
     p.add_argument("destination", type=Path)
     p.add_argument("--identity-file", type=Path, help="decrypt with this age identity file")
+
+    p = sub.add_parser(
+        "prune",
+        help="delete old reports, logs, saved inputs and Docker leftovers; history stays",
+        description="Delete review artifacts older than a cutoff: reports, evidence, retained logs, launch logs, "
+        "saved request inputs, cached Git packs, pinned Docker targets and create-fence containers. "
+        "Run history and request records stay, and Fluffle shows what was pruned. Nothing that belongs to a "
+        "queued or running review, or to a request with unfinished attempts, is touched.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  fluffle prune --dry-run
+  fluffle prune --older-than 2w
+  fluffle prune --archive /path/to/reviews.tar.age --identity-file /path/to/identity.txt
+
+With --archive, a saved input is deleted only when the verified archive holds it with
+matching checksums. Without --archive, saved inputs past the cutoff are deleted.""",
+    )
+    p.add_argument(
+        "--older-than",
+        default=retention.DEFAULT_OLDER_THAN,
+        metavar="AGE",
+        help="age such as 12h, 30d or 2w (default: %(default)s)",
+    )
+    p.add_argument("--dry-run", action="store_true", help="show what would be removed and remove nothing")
+    p.add_argument("--archive", type=Path, metavar="ARCHIVE", help="keep saved inputs this verified archive lacks")
+    p.add_argument("--identity-file", type=Path, help="decrypt an encrypted --archive with this age identity file")
 
     workers = sub.add_parser("worker", help="run frozen reviews on an enrolled OpenSSH worker")
     worker_sub = workers.add_subparsers(dest="worker_action", required=True)
@@ -738,6 +765,33 @@ def cmd_archive(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_prune(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    older_than = retention.parse_duration(args.older_than)
+    if args.identity_file is not None and args.archive is None:
+        raise ConfigError("--identity-file needs --archive. Name the archive to verify before pruning.")
+    files = None if args.archive is None else retention.archived_files(args.archive, args.identity_file)
+    result = retention.prune(
+        state, older_than=older_than, dry_run=args.dry_run, archive_files=files, docker_context=context
+    )
+    verb = "Would remove" if result.dry_run else "Removed"
+    table = Table(title=f"Prune older than {args.older_than}", title_justify="left", header_style="bold")
+    for column in ("Artifact", "Found", verb, "Kept", "Why kept"):
+        table.add_column(column, no_wrap=column != "Why kept")
+    for name, tally in result.tallies.items():
+        if tally.skipped is not None:
+            table.add_row(name, "-", "-", "-", Text(f"skipped: {tally.skipped}", style="yellow"))
+            continue
+        reasons = ", ".join(f"{count} {reason}" for reason, count in sorted(tally.kept.items()))
+        table.add_row(name, str(tally.found), str(tally.removed), str(sum(tally.kept.values())), Text(reasons))
+    console.print(table)
+    if result.dry_run:
+        console.print("[dim]Dry run: nothing was removed.[/]")
+    if args.archive is None:
+        console.print("[dim]No --archive given: saved inputs past the cutoff are not checked against a backup.[/]")
+    console.print("[dim]Run history and request records stay. Pruned items show as pruned or input expired.[/]")
+    return EXIT_FAIL if result.failures else EXIT_OK
+
+
 def cmd_worker_client(args: argparse.Namespace) -> int:
     if _config_path(args).is_file():
         _, state = _load(args)
@@ -1208,6 +1262,18 @@ def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: st
     if retained is not None:
         sys.stdout.write(retained)
         return EXIT_OK
+    pruned = state.pruned_runs().get(request_id)
+    if pruned:
+        names = " and ".join(sorted(pruned))
+        console.print(
+            Text(
+                f"fluffle prune removed the {names} for {request_id} on {max(pruned.values())}. "
+                "Its history row stays. "
+                "An archive made before pruning can still show it: fluffle archive show ARCHIVE ID.",
+                style="yellow",
+            )
+        )
+        return EXIT_FAIL
     console.print(f"[yellow]No output is stored for {request_id}.[/]")
     return EXIT_FAIL
 
@@ -1238,6 +1304,7 @@ def cmd_home(context: str | None) -> int:
             ("fluffle logs <id>", "Read review output or a report"),
             ("fluffle stop <id>", "Stop a running review"),
             ("fluffle archive --help", "Back up and verify review artifacts"),
+            ("fluffle prune --dry-run", "Preview deleting old artifacts"),
         ],
         "Tools and help": [
             ("fluffle doctor", "Check Docker, Python and settings"),
@@ -1281,6 +1348,7 @@ COMMANDS = {
     "dashboard": cmd_dashboard,
     "check-config": cmd_check_config,
     "batch": cmd_batch,
+    "prune": cmd_prune,
 }
 
 

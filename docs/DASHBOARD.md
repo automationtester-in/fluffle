@@ -89,6 +89,9 @@ follows its **View** button so focus returns there on close. If the button disap
 focus moves to the results count. Expanded evidence stays open across filters and page
 changes until you collapse it or the run leaves standalone history.
 
+A run whose report or evidence was removed by `fluffle prune` shows **Report pruned** or
+**Evidence pruned** instead, and its report link answers "report was pruned".
+
 Open **View** for the raw report or
 **Evidence** for the provider version, requested scope, coverage when reported,
 and elapsed time. Live refresh keeps Evidence open and preserves focus on its
@@ -136,7 +139,10 @@ attempt. The worker records the final outcome.
 **Stop outstanding runs** targets the request's active and queued attempts. If
 the launch process exits before claiming an attempt, Fluffle marks it as failed.
 If a worker dies during a review, Retry becomes available after Docker confirms the old container is
-gone. A read-only HTML snapshot lists saved attempts and links to the original
+gone. When `fluffle prune` has removed a request's saved input, the request shows **Input expired**
+with the date. **Retry unavailable: input expired** and **Add unavailable: input expired** are
+disabled, and the API refuses both with the same explanation. Its attempts, reports, and logs that
+were kept stay readable. Use **Set up a review of the latest checkout** to review the code again. A read-only HTML snapshot lists saved attempts and links to the original
 report files alongside it in the state directory.
 
 ## Acceptance checks

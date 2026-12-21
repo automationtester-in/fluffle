@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
@@ -1125,3 +1126,62 @@ def settle_uncertain_create(context: DockerContext, name: str) -> bool:
         return fenced.returncode == 0
     except (subprocess.TimeoutExpired, DockerError, OSError):
         return False
+
+
+@dataclass(frozen=True)
+class FenceContainer:
+    """A create-fence placeholder left on a daemon by recovery of an uncertain container create."""
+
+    container_id: str
+    name: str
+    created: float
+
+
+def _fence_created(value: str) -> float | None:
+    """Docker prints CreatedAt as '2026-01-02 03:04:05 +0000 UTC'. None when it says something else."""
+    try:
+        return datetime.strptime(" ".join(value.split()[:3]), "%Y-%m-%d %H:%M:%S %z").timestamp()
+    except ValueError:
+        return None
+
+
+def list_fence_containers(context: DockerContext) -> list[FenceContainer] | None:
+    """Every never-started create-fence container on the daemon, or None when Docker cannot answer."""
+    try:
+        listed = _run_captured(
+            [
+                *_base(context),
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                f"label={_CREATE_FENCE_LABEL}=true",
+                "--filter",
+                "status=created",
+                "--format",
+                "{{.ID}}\t{{.Names}}\t{{.CreatedAt}}",
+            ],
+            timeout=30,
+        )
+    except (subprocess.TimeoutExpired, DockerError, OSError):
+        return None
+    if listed.returncode != 0:
+        return None
+    fences = []
+    for line in listed.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) != 3 or not fields[0] or not fields[1]:
+            continue
+        created = _fence_created(fields[2])
+        if created is not None:
+            fences.append(FenceContainer(fields[0], fields[1], created))
+    return fences
+
+
+def remove_fence_container(context: DockerContext, fence: FenceContainer) -> bool:
+    """Remove one listed fence by its exact ID. No --force, so a container that was started is refused."""
+    try:
+        removed = _run_captured([*_base(context), "container", "rm", fence.container_id], timeout=30)
+    except (subprocess.TimeoutExpired, DockerError, OSError):
+        return False
+    return removed.returncode == 0

@@ -11,6 +11,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import time
 import types
 import unittest
 from concurrent.futures import Future
@@ -1869,6 +1870,7 @@ class DispatchTests(unittest.TestCase):
                 "dashboard",
                 "check-config",
                 "batch",
+                "prune",
             },
         )
 
@@ -2105,6 +2107,109 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             grouped.return_value.execute.return_value = 0
             self.assertEqual(run(argv)[0], 0)
             self.assertEqual(grouped.return_value.create.call_args.kwargs["github_account"], "alice-example")
+
+
+class PruneCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        patcher = mock.patch.object(cli.retention.docker, "list_fence_containers", return_value=[])
+        self.fences = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def old_report(self) -> Path:
+        report = self.ws.state.review_dir("team-a") / "run-old.txt"
+        report.write_text("findings", encoding="utf-8")
+        stamp = time.time() - 40 * 24 * 3600
+        os.utime(report, (stamp, stamp))
+        return report
+
+    def test_dry_run_prints_a_table_and_removes_nothing(self) -> None:
+        report = self.old_report()
+        self.fences.return_value = None
+        rc, output = run(self.ws.argv("prune", "--dry-run"))
+        self.assertEqual(rc, 0, output.errtext)
+        self.assertTrue(report.exists())
+        for text in ("Would remove", "reports", "create fences", "skipped: Docker context", "Dry run", "No --archive"):
+            self.assertIn(text, output.text)
+
+    def test_prune_removes_old_reports_and_logs_explains_what_was_pruned(self) -> None:
+        report = self.old_report()
+        self.ws.state.append_run({"request_id": "run-old", "profile": "team-a", "output_path": str(report)})
+        rc, output = run(self.ws.argv("prune", "--older-than", "2w"))
+        self.assertEqual(rc, 0, output.errtext)
+        self.assertFalse(report.exists())
+        self.assertIn("Removed", output.text)
+        self.assertNotIn("Dry run", output.text)
+        rc, output = run(self.ws.argv("logs", "run-old"))
+        self.assertEqual(rc, 1)
+        message = " ".join(output.text.split())
+        self.assertIn("removed the report for run-old", message)
+        self.assertIn("fluffle archive show", message)
+        rc, output = run(self.ws.argv("runs", "--json"))
+        self.assertEqual([row["request_id"] for row in json.loads(output.text)], ["run-old"])
+
+    def test_options_are_checked_before_anything_is_removed(self) -> None:
+        report = self.old_report()
+        rc, output = run(self.ws.argv("prune", "--older-than", "soon"))
+        self.assertEqual(rc, 2)
+        self.assertIn("12h, 30d or 2w", output.errtext)
+        rc, output = run(self.ws.argv("prune", "--identity-file", "identity"))
+        self.assertEqual(rc, 2)
+        self.assertIn("--identity-file needs --archive", output.errtext)
+        rc, output = run(self.ws.argv("prune", "--archive", str(self.ws.base / "missing.age")))
+        self.assertEqual(rc, 2)
+        self.assertIn("--identity-file", output.errtext)
+        self.assertTrue(report.exists())
+
+    def test_archive_is_verified_and_passed_to_prune(self) -> None:
+        files = {"requests/req-1/objects.pack": {"sha256": "0" * 64, "size": 1}}
+        with (
+            mock.patch.object(cli.retention.archive, "verify_encrypted", return_value={"files": files}) as verify,
+            mock.patch.object(cli.retention, "prune", wraps=cli.retention.prune) as prune,
+        ):
+            argv = self.ws.argv("prune", "--archive", "reviews.tar.age", "--identity-file", "identity")
+            rc, output = run(argv)
+        self.assertEqual(rc, 0, output.errtext)
+        verify.assert_called_once_with(Path("reviews.tar.age"), Path("identity"))
+        self.assertEqual(prune.call_args.kwargs["archive_files"], files)
+        self.assertNotIn("No --archive", output.text)
+
+    def test_a_failed_removal_exits_with_failure(self) -> None:
+        self.old_report()
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("denied")):
+            rc, output = run(self.ws.argv("prune"))
+        self.assertEqual(rc, 1)
+        self.assertIn("could not remove", output.text)
+
+    def test_retry_and_add_refuse_expired_input(self) -> None:
+        repo = self.ws.root / "projects/app"
+        shutil.rmtree(repo / ".git")
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        store = RequestStore(self.ws.state)
+        request, runs = store.create_with_runs(repo, "projects/app", base="HEAD", profiles=["team-a"])
+        store.update_run(request["id"], runs[0]["id"], status="complete", docker_cleanup_confirmed=True)
+        with cli.retention.file_lock(store.lock):
+            store.expire_input(request["id"], "2026-01-01T00:00:00Z")
+        with mock.patch.object(cli.docker, "active_context", return_value="active-ctx"):
+            for args in (["retry", request["id"], runs[0]["id"]], ["add", request["id"], "--profile", "team-b"]):
+                with self.subTest(args=args):
+                    rc, output = run(self.ws.argv("request", *args))
+                    self.assertEqual(rc, 2)
+                    self.assertIn("expired and was pruned", output.errtext)
+            rc, output = run(self.ws.argv("request", "show", request["id"]))
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(output.text)["request"]["input_expired_at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(len(store.runs(request["id"])), 1)
+
+    def test_home_lists_the_prune_preview(self) -> None:
+        rc, output = run([])
+        self.assertEqual(rc, 0)
+        self.assertIn("fluffle prune --dry-run", output.text)
 
 
 if __name__ == "__main__":

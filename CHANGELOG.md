@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]]`.
+  It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
+  packs, pinned Docker targets, and create-fence containers older than the cutoff (30 days by
+  default) and prints a table of what it found, removed, and kept. It skips queued and running
+  reviews, requests with unfinished attempts, and symbolic links. Run history and request records
+  stay. `fluffle logs`, the dashboard, and report links say when an artifact was pruned. A request
+  whose saved input was pruned records `input_expired_at`; the dashboard shows "Input expired",
+  and Retry and Add are refused in the CLI, the API, and the page. With `--archive`, saved inputs
+  are deleted only when the verified archive holds them with matching checksums.
 - Group common commands on the `fluffle` home screen and keep descriptions visible in narrow
   terminals. Include `setup`, `list`, `usage`, and `batch`.
 - Retain only the latest history row when showing last-run measurements during onboarding.

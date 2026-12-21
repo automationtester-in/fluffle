@@ -38,6 +38,7 @@ _REQUEST_FIELDS = {
     "shallow",
     "object_format",
     "github_account",
+    "input_expired_at",
 }
 _RUN_FIELDS = {
     "id",

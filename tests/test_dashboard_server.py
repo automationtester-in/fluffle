@@ -26,7 +26,7 @@ from fluffle import grouped as grouped_review
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
 from fluffle.request_store import RequestStore
-from fluffle.state import DASHBOARD_REQUEST_ID_ENV, utc_iso
+from fluffle.state import DASHBOARD_REQUEST_ID_ENV, file_lock, utc_iso
 from tests.support import Workspace
 from tests.test_request_store import git
 
@@ -7235,6 +7235,131 @@ async function refresh() {}
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
         result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True, timeout=10, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class PrunedArtifactTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def test_history_and_report_endpoint_say_what_was_pruned(self) -> None:
+        state = self.ws.state
+        report = state.review_dir("team-a") / "run-old.txt"
+        state.append_run({"request_id": "run-old", "profile": "team-a", "output_path": str(report)})
+        state.append_run({"request_id": "run-kept", "profile": "team-a", "output_path": str(report)})
+        state.record_pruned({"run-old": ["report", "evidence"]}, "2026-01-01T00:00:00Z")
+        srv = Server(self, self.ws)
+        status, body = srv.request("GET", "/api/data")
+        self.assertEqual(status, 200)
+        runs = {row["request_id"]: row for row in json.loads(body)["runs"]}
+        self.assertEqual(runs["run-old"]["pruned"], ["evidence", "report"])
+        self.assertEqual(runs["run-kept"]["pruned"], [])
+        self.assertEqual(srv.request("GET", "/report/run-old"), (404, b"report was pruned"))
+        self.assertEqual(srv.request("GET", "/report/run-kept"), (404, b"report not available"))
+
+    def test_api_refuses_retry_and_add_for_expired_input(self) -> None:
+        repo = self.ws.root / "projects/app"
+        shutil.rmtree(repo / ".git")
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "alice@example.com")
+        git(repo, "config", "user.name", "alice-example")
+        (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        manager = grouped_review.GroupedReviews(self.ws.config(), self.ws.state, None, self.ws.base)
+        request, runs = manager.store.create_with_runs(repo, "projects/app", base="HEAD", profiles=["team-a"])
+        manager.store.update_run(request["id"], runs[0]["id"], status="complete", docker_cleanup_confirmed=True)
+        with file_lock(manager.store.lock):
+            manager.store.expire_input(request["id"], "2026-01-01T00:00:00Z")
+        srv = Server(self, self.ws, command_prefix=["python3"], grouped=manager)
+        for path, payload in (
+            (f"/api/requests/{request['id']}/retry/{runs[0]['id']}", {}),
+            (f"/api/requests/{request['id']}/add", {"profile": "team-b"}),
+        ):
+            with self.subTest(path=path):
+                status, body = srv.post(path, payload)
+                self.assertEqual(status, 400)
+                self.assertIn("expired and was pruned", json.loads(body)["error"])
+        status, body = srv.request("GET", "/api/requests")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["requests"][0]["input_expired_at"], "2026-01-01T00:00:00Z")
+        self.assertEqual(len(manager.store.runs(request["id"])), 1)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_page_shows_input_expired_and_disables_retry_and_add(self) -> None:
+        template = dashboard._TEMPLATE
+        code = "\n".join(
+            [
+                "function reportCell("
+                + template.split("function reportCell(", 1)[1].split("function actionCell(", 1)[0],
+                "function groupButton("
+                + template.split("function groupButton(", 1)[1].split("const PROVIDER_NAMES", 1)[0],
+                "function renderAttempt("
+                + template.split("function renderAttempt(", 1)[1].split("const reportReaders = new Map();", 1)[0],
+                "function renderSavedRequest("
+                + template.split("function renderSavedRequest(", 1)[1].split("function updateAttemptRow", 1)[0],
+            ]
+        )
+        harness = r"""
+const assert = require("node:assert/strict");
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.options = []; }
+  append(...items) { this.children.push(...items); }
+  add(option) { this.options.push(option); }
+  setAttribute() {}
+  querySelector(tag) { return this.children.find((child) => child.tag === tag) || null; }
+  get childElementCount() { return this.children.length; }
+}
+class Option { constructor(text, value) { this.text = text; this.value = value; } }
+function node(tag, cls, text) { const el = new Element(tag); el.className = cls; el.textContent = text; return el; }
+function walk(el) {
+  return [el, ...(el.children || []).flatMap((child) => child instanceof Element ? walk(child) : [])];
+}
+function reviewerLabel(run) { return run.profile; }
+function attemptPill(status) { return node("span", "", status); }
+function isOutstanding(run) { return ["pending", "running"].includes(run.status); }
+function requestLink() { return node("a", "", ""); }
+function providerName() { return "CodeRabbit"; }
+const reportReaders = new Map(), expandedEvidence = new Set(), evidenceOpenSelection = new Set();
+const pendingLatestChecks = new Set(), groupProfileSelection = new Map(), groupActionMessages = new Map();
+const DATA = {profiles: [{name: "team-a"}, {name: "team-b"}]};
+const GROUPED_ACTIONS = true, SERVED = true;
+"""
+        assertions = r"""
+const result = {request_id: "run-1", profile: "team-a", repository: "app", has_report: false,
+  pruned: ["evidence", "report"]};
+const run = {id: "run-1", profile: "team-a", status: "complete", retryable: true, result};
+const request = {id: "req-1", repository: "app", head: "abc", base: "def", runs: [run]};
+const fresh = walk(renderSavedRequest(request));
+assert(fresh.some((el) => el.textContent === "Retry saved attempt" && !el.disabled));
+assert(fresh.some((el) => el.textContent === "Add reviewer to saved change"));
+assert(!fresh.some((el) => String(el.textContent).startsWith("Input expired")));
+const expired = walk(renderSavedRequest({...request, input_expired_at: "2026-01-01T00:00:00Z"}));
+const retry = expired.find((el) => el.textContent === "Retry unavailable: input expired");
+assert(retry && retry.disabled, "Retry is disabled for expired input");
+const add = expired.find((el) => el.textContent === "Add unavailable: input expired");
+assert(add && add.disabled, "Add is disabled for expired input");
+assert(!expired.some((el) => el.textContent === "Add reviewer to saved change"));
+assert(expired.some((el) => String(el.textContent).startsWith("Input expired 2026-01-01T00:00:00Z")));
+assert(expired.some((el) => el.textContent === "Original report was pruned."));
+const cell = walk(reportCell(result));
+assert(cell.some((el) => el.textContent === "Report pruned"));
+assert(cell.some((el) => el.textContent === "Evidence pruned"));
+const plain = walk(reportCell({...result, pruned: []}));
+assert(plain.some((el) => el.textContent === "none"));
+assert(!plain.some((el) => el.textContent === "Evidence pruned"));
+const unsaved = walk(renderAttempt(request, {...run, result: {...result, pruned: []}}, new Set()));
+assert(unsaved.some((el) => el.textContent === "No original report saved."));
+"""
+        result = subprocess.run(
+            ["node", "-"],
+            input=harness + code + assertions,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

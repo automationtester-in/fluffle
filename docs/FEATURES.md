@@ -86,6 +86,7 @@ the attempt requires no Docker call.
 | Output | `fluffle logs ID` | Live output while running. For finished reviews, the report or, if unavailable, the retained log. |
 | Stop | `fluffle stop ID` | Cancels a queued review or stops a started review. For grouped attempts, reports whether stop intent was recorded, whether Docker confirmed the stop, and the saved attempt status. Uses the attempt's saved Docker target. Unknown IDs point to `fluffle runs`. |
 | Evidence | automatic | Per run: requested scope, observed base, provider review type, completion status. |
+| Retention | `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]]` | Deletes reports, evidence, retained logs, launch logs, saved request inputs, cached packs, `docker-targets/` folders, and create-fence containers older than AGE (default 30d). Skips active reviews, requests with unfinished attempts, and symbolic links. Keeps history rows and request records, and records what it pruned. With `--archive`, a saved input is deleted only when the verified archive holds it with matching checksums. Exit 1 if a removal failed. |
 
 ## Archive and remote worker
 
@@ -109,6 +110,8 @@ page on `127.0.0.1` (port 8765 by default).
 - Start, stop, and rerun single reviews; create, add to, retry, and stop grouped requests.
 - Live logs, inline reports (up to 5 MiB; larger reports link to the file), evidence,
   approximate queue position for waiting reviews, per-profile quota bars.
+- After `fluffle prune`: "Report pruned" and "Evidence pruned" in history, and "Input expired" on
+  a saved request whose input was pruned, with Retry and Add disabled.
 - Search, filter and sort standalone history across pages of 25 reviews. Request and attempt IDs
   persist across launches. Their private links expire when the server stops.
 - `--serve --open` launches a temporary redirect page to keep the token out of process arguments.
@@ -145,8 +148,6 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
   run from outside the root. Use absolute paths.
 - CodeRabbit containers have no CPU, memory, or process limits. The limits in the
   [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
-- Nothing prunes old reports, launch logs, saved inputs, or create-fence containers. Retained
-  review logs are deleted after seven days.
 
 ## Optional review checks
 

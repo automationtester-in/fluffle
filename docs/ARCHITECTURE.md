@@ -99,6 +99,7 @@ running/<id>.log           the live output of a review in progress; moved to log
 running/<id>.cancel        stop intent for a queued or running review.
 logs/<id>.log              the output of a finished review, kept seven days for the dashboard and CLI.
 launches/<stamp>.log       output of a review started from the dashboard.
+data/.pruned.json           run ID to the reports, evidence and logs `fluffle prune` removed, with the time.
 ```
 
 For a single report, `fluffle logs` and the dashboard read the CSV in chronological
@@ -115,8 +116,26 @@ Settings folder (default `~/.fluffle`): `profiles.conf`.
 Everything under `secrets/` is credential material. Review containers mount it read-only. `login`
 and `upstream` use a temporary writable copy, and `status --show-account` prints the account
 identity in your terminal. `docker-targets/` can also hold Docker TLS material. Retained logs in `logs/` are
-deleted after seven days, when a later review finishes. Nothing else in the state folder is pruned
-automatically (roadmap 0.1 item 2).
+deleted after seven days, when a later review finishes, and dashboard launch logs after seven days,
+when the dashboard launches another review.
+
+`fluffle prune` (`retention.py`) removes the rest on request. It holds `running/.transition.lock`
+and the request store lock while it decides and deletes, so a review cannot start or claim an attempt
+in between. It skips anything whose run ID has a `running/` entry, every artifact of a request with a
+pending, running, or cleanup-pending attempt, and anything reached through a symbolic link below the
+state root. A cached pack is removed under its own capture lock; a capture holding it keeps it.
+Each saved request keeps its own copy of its pack, so cache removal never breaks a request.
+
+History is not pruned. `runs.csv`, `request.json`, and `runs.json` stay. Removed reports, evidence
+and logs are listed in `data/.pruned.json`, so `fluffle logs`, the dashboard and `/report/<id>` say
+"pruned". A pruned saved input sets `input_expired_at` in `request.json` before the pack and patch
+are deleted. `RequestStore.add_runs` checks it under the store lock and `materialize` checks it too,
+so `request add`, `request retry`, the dashboard API and a worker refuse that request.
+
+Create-fence containers are never-started placeholders that reserve an attempt's container name
+after an uncertain `docker create`. `docker.list_fence_containers` lists them by label on the
+selected Docker context, and prune removes those older than the cutoff by exact ID, without
+`--force`. When the context cannot be read, prune reports the row as skipped.
 
 ## Quota
 

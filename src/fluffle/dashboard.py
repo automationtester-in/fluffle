@@ -163,11 +163,13 @@ def collect(
         report_root = state.data_dir.resolve()
     except (OSError, RuntimeError):
         report_root = None
+    pruned = state.pruned_runs()
     for row in reversed(state.read_runs()):  # the index is chronological; show newest first
         report_path = _resolved_report_path(state, row.get("output_path", ""), report_root)
         report_state = _report_state(report_path)
         runs.append(
             {
+                "pruned": sorted(pruned.get(row.get("request_id", ""), {})),
                 "request_id": row.get("request_id", ""),
                 "started": fmt_dt(parse_utc_iso(row.get("started_at_utc")), tz),
                 "finished": fmt_dt(parse_utc_iso(row.get("finished_at_utc")), tz),
@@ -1304,6 +1306,9 @@ def make_handler(
                 return
             row = state.find_run(request_id)
             report = state.report_file(row.get("output_path") if row else None)
+            if report is None and "report" in state.pruned_runs().get(request_id, {}):
+                self._send(404, b"report was pruned", "text/plain; charset=utf-8")
+                return
             if report is None or report.stat().st_size > MAX_REPORT_BYTES:
                 self._send(404, b"report not available", "text/plain; charset=utf-8")
                 return
@@ -1472,7 +1477,7 @@ def request_metadata(
 
 def display_requests(requests: list[dict]) -> list[dict]:
     """Limit request data sent to the dashboard to fields used by its display and actions."""
-    request_fields = ("id", "repository", "base", "head", "local", "patch_sha256")
+    request_fields = ("id", "repository", "base", "head", "local", "patch_sha256", "input_expired_at")
     run_fields = ("id", "profile", "provider", "status", "reason", "has_log", "retry_of")
     return [
         {
@@ -2330,8 +2335,13 @@ function reportCell(r, view = "legacy") {
     if (expandedEvidence.has(details.dataset.evidenceRun)) details.open = true;
     details.append(summary, node("pre", "wrap", JSON.stringify(r.evidence, null, 2)));
     cell.append(details);
+  } else if (r.pruned?.includes("evidence")) {
+    cell.append(node("span", "muted small", "Evidence pruned"), " ");
   }
-  if (!r.has_report) { cell.append(node("span", "muted small", "none")); return cell; }
+  if (!r.has_report) {
+    cell.append(node("span", "muted small", r.pruned?.includes("report") ? "Report pruned" : "none"));
+    return cell;
+  }
   if (SERVED && r.report_inline) {
     const b = node("button", "", "View");
     b.type = "button";
@@ -2662,8 +2672,11 @@ function renderAttempt(request, run, busy, forUpdate = false) {
   }
   if (GROUPED_ACTIONS && !isOutstanding(run) && run.retryable) {
     const inProgress = busy.has(run.profile);
-    const retry = groupButton(inProgress ? "Retry after active run" : "Retry saved attempt", request.id, "retry", run.id);
-    retry.disabled = inProgress || Boolean(DATA.settings_error);
+    const expired = Boolean(request.input_expired_at);
+    const label = expired ? "Retry unavailable: input expired"
+      : inProgress ? "Retry after active run" : "Retry saved attempt";
+    const retry = groupButton(label, request.id, "retry", run.id);
+    retry.disabled = expired || inProgress || Boolean(DATA.settings_error);
     actions.append(retry);
   }
   if (run.retry_of) actions.append(requestLink("Previous attempt", "retry-" + run.id, request.id, run.retry_of));
@@ -2678,7 +2691,8 @@ function renderAttempt(request, run, busy, forUpdate = false) {
   } else if (!run.result?.has_report && run.status === "complete" && !run.result) {
     row.append(node("p", "muted small", "Waiting for the original report to appear."));
   } else if (!run.result?.has_report && !isOutstanding(run)) {
-    row.append(node("p", "muted small", "No original report saved."));
+    const pruned = run.result?.pruned?.includes("report");
+    row.append(node("p", "muted small", pruned ? "Original report was pruned." : "No original report saved."));
   }
   return row;
 }
@@ -2805,6 +2819,12 @@ function renderSavedRequest(request, forUpdate = false) {
     node("p", "request-input small", revisions));
   if (request.local) heading.append(node("p", "small", "Local edits against saved HEAD"));
   if (request.patch_sha256) heading.append(node("p", "request-input small", "Patch SHA-256 " + request.patch_sha256));
+  if (request.input_expired_at) {
+    const expired = node("p", "small attempt-note", "Input expired " + request.input_expired_at +
+      ". Fluffle pruned the saved change, so Retry and Add are unavailable. Review the latest checkout instead.");
+    expired.id = request.id + "-input-expired";
+    heading.append(expired);
+  }
   if (GROUPED_ACTIONS) {
     const latest = groupButton("Set up a review of the latest checkout", request.id, "latest");
     latest.disabled = pendingLatestChecks.has(request.id) || Boolean(DATA.settings_error);
@@ -2835,7 +2855,11 @@ function renderSavedRequest(request, forUpdate = false) {
     if ([...profiles.options].some((option) => option.value === selected && !option.disabled)) profiles.value = selected;
     const controls = node("div", "row-actions");
     if (!DATA.settings_error) {
-      if (profiles.options.length > 1) {
+      if (request.input_expired_at) {
+        const add = groupButton("Add unavailable: input expired", request.id, "add");
+        add.disabled = true;
+        controls.append(add);
+      } else if (profiles.options.length > 1) {
         controls.append(profiles, groupButton("Add reviewer to saved change", request.id, "add"));
       } else {
         const setup = node("a", "", "Set up another reviewer");

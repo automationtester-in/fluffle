@@ -121,14 +121,23 @@ file. Verify it with `fluffle archive verify`. Use `fluffle archive show` to rea
 or `fluffle archive restore` to recreate the saved checkout in a new directory. See the
 [archive guide](ARCHIVE.md) for the full commands.
 
-### 15. Run a review on an enrolled worker
+### 15. Free disk space
+
+Run `fluffle prune --dry-run` to see what is older than 30 days, then `fluffle prune` (or
+`--older-than 2w`) to delete it. The table shows what was found, removed, and kept, and why.
+History stays: `fluffle runs` still lists every review, `fluffle logs ID` says when a report
+was pruned, and a saved request whose input was pruned shows "Input expired" with Retry and Add
+disabled. To keep replayable inputs, export an archive with `--include-requests` first and pass
+it with `--archive`; Fluffle then deletes only inputs the verified archive holds.
+
+### 16. Run a review on an enrolled worker
 
 After an administrator [enrolls the worker](REMOTE-EXECUTION.md), use `fluffle worker prepare`
 to freeze the inputs. Submit the request to a profile permitted by the worker's SSH key.
 Query the same run ID with `fluffle worker status` and fetch the result after it finishes.
 The worker pilot still needs live two-profile acceptance on a separate host.
 
-### 16. Set up review checks once
+### 17. Set up review checks once
 
 Build the desired [scanner images](SCANNERS.md), save their IDs in the private
 state directory and run `fluffle check-config`. Check the policy and latest measurements
@@ -143,7 +152,6 @@ These have no command today. Each is a roadmap item.
 | Want | Today | Roadmap |
 | --- | --- | --- |
 | Remap, unmap, change a limit, or move `root` from the CLI | Edit `profiles.conf` or use the dashboard to remap | 0.1 item 6 |
-| Delete old reports, logs, and saved inputs | Delete files by hand | 0.1 item 2 |
 | Readable `request show` / `list` output, detached `request start` | JSON only, blocking | 0.1 item 7 |
 | Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
 
