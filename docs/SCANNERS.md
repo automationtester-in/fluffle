@@ -70,6 +70,8 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   for secrets (Gitleaks). [OpenGrep and Semgrep](../tools/pattern-checks/README.md)
   share one Python rule for subprocess calls with shell execution. Choose one to avoid
   duplicate results. Inline suppression and tool-specific exclusions can affect coverage.
+  Fluffle ships its own rules. Rules you add carry their own licences; Semgrep-maintained
+  rules use the [Semgrep Rules License](https://semgrep.dev/legal/rules-license/).
 - [Dependency images](../tools/dependency-checks/README.md) contain database snapshots.
   Record each verified refresh date as an unquoted UTC date in the policy. Fluffle trusts
   the operator's date. Missing, future or older-than-seven-day dates downgrade successful
@@ -88,7 +90,8 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   A clean result records a valid response with an empty findings list. It cannot prove full coverage.
   Use synthetic controls before enabling either adapter. Remove its image entry to disable it.
   Binary changes and unavailable bases fail the check. File mode and symlink changes can
-  differ from Git's diff. Never treat model output as instructions.
+  differ from Git's diff. Never treat model output as instructions. The model's own licence
+  applies to the weights you put in the image; check it before commercial use.
 - Each scanner receives one read-only mount under /scan, no credentials or network,
   a read-only root, 64 MiB temporary storage and 128 PIDs. The process runs as UID
   65532 without capabilities or privilege escalation. The runner uses the local

@@ -57,6 +57,29 @@ class MarkdownLinkGateTests(unittest.TestCase):
                     self.assertIn("broken relative link: missing.png", output)
                     self.assertIn("broken relative link: missing.html", output)
 
+    def test_configured_gate_checks_absolute_links_to_this_repository(self) -> None:
+        repo = "https://github.com/automationtester-in/fluffle/"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs").mkdir()
+            (root / "docs" / "guide.md").write_text("# Present\n", encoding="utf-8")
+            (root / "README.md").write_text(
+                f"[ok]({repo}blob/main/docs/guide.md#present) [folder]({repo}tree/main/docs)\n"
+                f"[other branch]({repo}blob/dev/absent.md) [elsewhere](https://example.com/absent.md)\n",
+                encoding="utf-8",
+            )
+            status, output = self._gate(root, "full")
+            self.assertEqual(status, 0, output)
+
+            (root / "README.md").write_text(
+                f"[gone]({repo}blob/main/docs/absent.md) [bad]({repo}blob/main/docs/guide.md#absent)\n",
+                encoding="utf-8",
+            )
+            status, output = self._gate(root, "full")
+            self.assertEqual(status, 1)
+            self.assertIn(f"broken relative link: {repo}blob/main/docs/absent.md", output)
+            self.assertIn("broken heading anchor #absent in docs/guide.md", output)
+
     def test_configured_gate_accepts_relative_root_duplicate_unicode_and_code_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

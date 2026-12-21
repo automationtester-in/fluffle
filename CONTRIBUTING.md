@@ -24,7 +24,8 @@ uv run --locked python scripts/check.py --mode full
 The full gate runs the tests with 100% branch coverage, Ruff format and lint, the PII and
 forbidden-file scan, gitleaks on the working tree and Git history, ShellCheck on the container
 entrypoint, and Bandit. Both gate modes check relative links, image paths, and anchors in root
-`*.md` and `docs/*.md`. The pre-commit hook uses staged mode. It scans staged files for PII and
+`*.md` and `docs/*.md`, including absolute links to this repository's `main` branch. README.md is
+also the PyPI description, so it links to repository files with absolute GitHub URLs. The pre-commit hook uses staged mode. It scans staged files for PII and
 secrets and runs tests, Ruff, and the Markdown check on the working tree. The entrypoint's behavior tests
 (`tests/test-runner-auth.sh`) need Docker and run in the CI image job, not in the local gate. The
 Git-history PII scan is a separate command: `uv run --locked python scripts/check_pii.py --history`.

@@ -54,7 +54,7 @@ Only change the product name, package, or command when the owner explicitly asks
 | `.github/workflows/` | CI, Security, and the manual Publish workflow. |
 | `scripts/check.py` | The quality and secret gate. Hooks and CI both call it. |
 | `scripts/check_pii.py` | Personal-data and forbidden-file scanner. |
-| `scripts/check_links.py` | Relative-link and anchor check for `*.md` and `docs/*.md`; the gate runs it. |
+| `scripts/check_links.py` | Link and anchor check for `*.md` and `docs/*.md` (relative links and absolute links to this repository's `main`); the gate runs it. |
 | `scripts/install-hooks.sh`, `scripts/test-hooks.sh` | Turn on the git hooks; prove the secret check refuses a commit. |
 | `docs/ARCHITECTURE.md` | How the pieces fit. Read before a structural change. |
 | `docs/FEATURES.md` | Every shipped command and feature, exit codes, and known issues. |

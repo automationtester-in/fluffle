@@ -150,6 +150,10 @@ and runner evidence keep the underlying result for each attempt.
 | 78 | The profile is not signed in. |
 | 130 | Interrupted. |
 
+Any other code comes from the CodeRabbit CLI or the container runtime; 137 and 143 mean the
+review container was killed or stopped without a recorded cancel. Exit 0 also covers a skipped review and a dry run. Automation that must know a review ran
+should check the run record (`fluffle runs --json`), not only the exit code.
+
 ## Known issues
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:

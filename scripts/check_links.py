@@ -88,6 +88,22 @@ def _document(file: Path) -> tuple[list[tuple[str, str]], set[str]]:
     return links, headings | html.anchors
 
 
+# README.md is also the PyPI project description, where relative links break. It links to this repository's files
+# with absolute GitHub URLs, which are checked against the local tree like relative links.
+REPOSITORY_URLS = (
+    "https://github.com/automationtester-in/fluffle/blob/main/",
+    "https://github.com/automationtester-in/fluffle/tree/main/",
+)
+
+
+def _repository_path(href: str) -> str | None:
+    """The repository-relative path (with any fragment) for a link to this repository's main branch, else None."""
+    for prefix in REPOSITORY_URLS:
+        if href.startswith(prefix):
+            return href[len(prefix) :]
+    return None
+
+
 def check(root: Path) -> list[str]:
     root = root.resolve()
     diagnostics: list[str] = []
@@ -106,7 +122,10 @@ def check(root: Path) -> list[str]:
             except ValueError:
                 diagnostics.append(f"{source_location}: invalid link: {href}")
                 continue
-            if parsed.scheme or parsed.netloc or href.startswith("//"):
+            repo_path = _repository_path(href)
+            if repo_path is not None:
+                parsed = urlsplit("/" + repo_path)
+            elif parsed.scheme or parsed.netloc or href.startswith("//"):
                 continue
             target_path = unquote(parsed.path)
             base = root if target_path.startswith("/") else source.parent

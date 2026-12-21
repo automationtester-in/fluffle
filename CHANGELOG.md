@@ -114,4 +114,7 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
   scan. Every workflow action is pinned to a commit SHA, and the TruffleHog scanner image to a
   digest.
 - The README lists what leaves your machine and links CodeRabbit's terms, privacy policy, and plan
-  limits. Fluffle is independent of CodeRabbit.
+  limits. Fluffle is independent of CodeRabbit and runs its published CLI unmodified, installed by
+  CodeRabbit's own installer when you build the runner image; nothing from CodeRabbit is redistributed.
+- README links use absolute GitHub URLs so they work on the PyPI project page; the link check
+  validates them against the repository.

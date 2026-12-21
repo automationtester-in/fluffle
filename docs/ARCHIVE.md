@@ -11,7 +11,11 @@ fluffle archive verify /path/to/new-archive
 ```
 
 Use a private destination. Fluffle writes a versioned manifest with a size and
-SHA-256 for each file. Verification checks the files against the manifest. Some
+SHA-256 for each file. Verification checks the files against the manifest. The manifest proves
+that the files match it, not who wrote it: anyone who can change the files can change the
+manifest too. Use `age` encryption and a private destination when that matters. Reports and
+run evidence can contain source excerpts and the CodeRabbit account's email address, so treat
+an archive as private. Some
 old runs have a report and profile label but lack an exact revision, account
 identity, or saved input. The checkout at the original path and today's profile
 login do not establish what the old run used.

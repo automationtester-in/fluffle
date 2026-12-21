@@ -53,8 +53,8 @@ workflow token. Keep both when you update a workflow; Dependabot updates the pin
 
 CodeQL runs in the Security workflow and is free for public repositories, which upload
 results to GitHub code scanning. Analysing a private repository needs a GitHub Code Security
-or Advanced Security licence; with one, set the repository variable `FLUFFLE_CODEQL_UPLOAD`
-to `true` to upload its results. Dependency review runs only when the repository
+or Advanced Security licence, with Code Security and code scanning enabled for the repository;
+then set the repository variable `FLUFFLE_CODEQL_UPLOAD` to `true` to upload its results. Dependency review runs only when the repository
 variable `FLUFFLE_DEPENDENCY_REVIEW` is `true`, on public and private repositories
 alike. Set it on a repository whose dependency graph is enabled. A private
 repository also needs GitHub Code Security or GitHub Advanced Security for the

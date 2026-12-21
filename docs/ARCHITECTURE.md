@@ -84,6 +84,7 @@ State folder (default `~/.fluffle/state`, or the `state` record in `profiles.con
 secrets/<profile>/home/     CodeRabbit login for one profile. Read-only into review containers.
 secrets/.api-keys/<pid>-<random>/  0700 folder holding one review's API key file; removed when the review ends.
 data/<profile>/.ledger      epoch-second and unique reservation ID per review started; the hourly quota reads it.
+                            The runner can write it, so the local target is advisory, never a security control.
 data/<profile>/<id>.txt     the output of one review.
 data/runs.csv               the run index: one row per container run.
 data/<profile>/.coderabbit-limit.json  the last structured CodeRabbit plan refusal and its reset time.

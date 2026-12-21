@@ -18,7 +18,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   Anyone who can read that directory can access the stored files. Keep it under your private
   user profile, including on Windows.
 - CodeRabbit receives review input and can include source excerpts in its output. Review your
-  organization's data policy before using it on private repositories.
+  organization's data policy, CodeRabbit's [terms of service](https://www.coderabbit.ai/legal/terms-of-service) and its
+  [privacy policy](https://www.coderabbit.ai/privacy-policy) before using it on private repositories.
 - The dashboard is a local loopback service. Keep it on the machine running Fluffle and avoid
   publishing its pages, logs, or screenshots with live data. Every request requires a random
   per-launch token; POST requests also require the expected `Origin` and
