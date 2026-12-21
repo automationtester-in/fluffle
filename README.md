@@ -13,7 +13,8 @@ for what works today, including [known issues](docs/FEATURES.md#known-issues), a
 ## Automatic checks
 
 [Set up offline checks once](docs/SCANNERS.md) to scan every repository reviewed
-with the same Fluffle state. Choose individual tools, cap concurrency and wait for
+with the same Fluffle state: Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep,
+Semgrep CE, Trivy and OSV-Scanner. Choose individual tools, cap concurrency and wait for
 available CPU and memory. Review summaries show actual time, resource use and any
 reported tokens and cost. The policy is optional. You can also try local PR-Agent
 and Aider checks on a frozen diff using your own model images. CodeRabbit remains the primary reviewer.
@@ -425,6 +426,7 @@ MIT. See [LICENSE](LICENSE).
 | [User journeys](docs/USER-JOURNEYS.md) | Tasks users can complete today and planned multi-provider workflows. |
 | [CodeRabbit](docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
 | [Private review archives](docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, `show`, and `restore` to preserve, read, and replay reviews. |
+| [Automatic checks](docs/SCANNERS.md) | The optional review policy: offline scanners, local PR-Agent and Aider, limits and evidence. |
 | [PR-Agent](docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
 | [Reviewer research](docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
 | [Remote execution](docs/REMOTE-EXECUTION.md) | Enroll a rootless Docker worker over OpenSSH and submit reviews with `fluffle worker`. |
