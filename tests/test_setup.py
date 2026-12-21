@@ -180,6 +180,7 @@ class RunSetupTests(unittest.TestCase):
         self.check_daemon = self._patch("fluffle.setup.docker.check_daemon", return_value=(True, "29.0"))
         self.build_image = self._patch("fluffle.setup.docker.build_image", return_value=None)
         self.service_installed = self._patch("fluffle.setup.docker_service_installed", return_value=True)
+        self.git_version = self._patch("fluffle.setup.gitenv.git_version", return_value=(2, 53))
 
     def _patch(self, target: str, **kwargs: object) -> mock.MagicMock:
         patcher = mock.patch(target, **kwargs)
@@ -242,6 +243,17 @@ class RunSetupTests(unittest.TestCase):
         self.assertLine("[PASS] Git")
         self.assertEqual(self.asked, [])
         self.subprocess_run.assert_not_called()
+
+    def test_old_or_unreadable_git_version_fails(self) -> None:
+        for version, found in (((2, 25), "2.25"), (None, "an unknown version")):
+            with self.subTest(version=version):
+                self.lines.clear()
+                self.git_version.return_value = version
+                self.assertFalse(self.run_setup())
+                self.assertLine(
+                    f"[FAIL] Git is {found}; Fluffle needs Git 2.26 or later to ignore programs named by a "
+                    "checkout's Git config. Update Git, then run: fluffle setup"
+                )
 
     def test_missing_git_is_installed_with_the_approved_command(self) -> None:
         installed: list[bool] = []

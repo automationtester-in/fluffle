@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fluffle import docker, gitenv, request_store
+from fluffle import docker, gitenv, request_store, review
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
 from fluffle.state import State
@@ -61,6 +61,42 @@ class GitConfigOverrideTests(unittest.TestCase):
         self.assertEqual(settings["protocol.allow"], "never")
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(env["GIT_NO_LAZY_FETCH"], "1")
+
+    def test_git_version_is_parsed_or_unknown(self) -> None:
+        cases = (
+            (subprocess.CompletedProcess(["git"], 0, "git version 2.53.0\n", ""), (2, 53)),
+            (subprocess.CompletedProcess(["git"], 0, "git version unknown\n", ""), None),
+            (OSError("no git"), None),
+        )
+        for result, expected in cases:
+            with self.subTest(expected=expected):
+                patched = {"side_effect": result} if isinstance(result, Exception) else {"return_value": result}
+                with mock.patch.object(gitenv.subprocess, "run", **patched):
+                    self.assertEqual(gitenv.git_version(), expected)
+
+    def test_capture_fails_closed_when_the_scope_query_fails(self) -> None:
+        """An old Git rejects --show-scope; a slow one times out. Neither may leave filters enabled."""
+        failures = (
+            {"return_value": subprocess.CompletedProcess(["git"], 129, b"", b"error: unknown option `show-scope'")},
+            {"side_effect": subprocess.TimeoutExpired(["git"], 60)},
+        )
+        for patched in failures:
+            with self.subTest(patched=patched):
+                with mock.patch.object(gitenv.subprocess, "run", **patched):
+                    with self.assertRaisesRegex(ConfigError, "needs Git 2.26 or later"):
+                        request_store._working_file_environment(Path("."))
+
+    def test_review_file_count_skips_status_when_the_scope_query_fails(self) -> None:
+        calls = []
+
+        def fail_scope_query(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 129, b"", b"error: unknown option")
+
+        with mock.patch.object(gitenv.subprocess, "run", side_effect=fail_scope_query):
+            self.assertIsNone(review.changed_file_count(Path("."), ["--uncommitted"]))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("--show-scope", calls[0])
 
     def test_filter_lookup_failure_is_reported(self) -> None:
         failed = subprocess.CompletedProcess(["git"], 128, b"", b"fatal")

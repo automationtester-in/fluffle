@@ -183,6 +183,10 @@ Removal records are written even when a later prune stage fails.
     the private capture index) also empty `clean`, `smudge`, and `process`, and clear `required`,
     for each filter driver defined in the checkout's local or worktree config. Drivers from your
     global config, such as Git LFS, are left alone; LFS content is still refused for saved requests.
+    The lookup uses `git config --show-scope` (Git 2.26 or newer; `fluffle setup` checks the
+    version). If it fails, saving a request stops with an error and the file-count warning skips
+    `status`, so no filter runs. The overrides include empty values, so they are passed as `env=`
+    and never copied into `os.environ`, where Windows would drop them.
   - Fluffle's own diffs pass `--no-ext-diff --no-textconv`. Restored request checkouts use a fresh
     config, an empty template, and no global or system config.
   - The runner entrypoint applies the same overrides inside the container before admission, so
@@ -190,7 +194,8 @@ Removal records are written even when a later prune stage fails.
     disabled, and its `diff.<driver>.textconv` commands are replaced with `cat`. Git cannot switch
     off an external diff command through config, so a checkout whose own config sets
     `diff.external` or `diff.<driver>.command` is refused with exit code 64 before it uses a slot.
-    A saved request (`fluffle request start`) reviews a restored copy without that config.
+    A saved request (`fluffle request start`) reviews a restored copy without that config. If the
+    runner cannot read the checkout's config, it also refuses with exit code 64.
 - The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a random
   per-launch token on every endpoint. The initial URL carries the token; the page sends it in a
   request header to APIs, reports, and logs. POST requests also require an exact same-origin

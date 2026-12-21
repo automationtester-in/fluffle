@@ -15,7 +15,8 @@ add_git_config() {
   export GIT_CONFIG_COUNT="$git_config_count"
 }
 harden_git() {
-  local scope name driver
+  local scope name driver listing status=0 index
+  local -a entries
   add_git_config safe.directory /repo
   add_git_config core.fsmonitor false
   add_git_config core.hooksPath /dev/null
@@ -26,7 +27,22 @@ harden_git() {
   add_git_config gc.auto 0
   add_git_config maintenance.auto false
   export GIT_TERMINAL_PROMPT=0
-  while IFS= read -r -d '' scope && IFS= read -r -d '' name; do
+  # Without a /repo folder there is no checkout config to read.
+  [[ -d /repo ]] || return 0
+  listing=$(mktemp /tmp/git-config-scopes.XXXXXX)
+  timeout 60 git -C /repo config -z --show-scope --name-only --get-regexp '^(diff|filter)\.' > "$listing" 2>/dev/null ||
+    status=$?
+  # Exit status 1 means no matching settings. Anything else means the checkout's own drivers are unknown, so fail closed.
+  mapfile -d '' -t entries < "$listing"
+  rm -f "$listing"
+  if (( status != 0 && status != 1 )); then
+    echo "Could not read this checkout's Git config (git exit $status), so its filter and diff programs cannot be" \
+      "disabled. Fix the repository's Git config, then retry." >&2
+    exit 64
+  fi
+  for ((index = 0; index + 1 < ${#entries[@]}; index += 2)); do
+    scope="${entries[index]}"
+    name="${entries[index + 1]}"
     [[ "$scope" == local || "$scope" == worktree ]] || continue
     driver="${name#*.}"
     driver="${driver%.*}"
@@ -42,7 +58,7 @@ harden_git() {
         add_git_config "filter.${driver}.process" ''
         add_git_config "filter.${driver}.required" false ;;
     esac
-  done < <(git -C /repo config -z --show-scope --name-only --get-regexp '^(diff|filter)\.' 2>/dev/null || true)
+  done
 }
 
 command_name="${1:-review}"

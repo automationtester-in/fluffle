@@ -10,9 +10,14 @@ so every host Git call overrides them through `GIT_CONFIG_COUNT`, which takes pr
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+
+# `git config --show-scope`, which separates the checkout's own settings from the person's, arrived in Git 2.26.
+MINIMUM_GIT_VERSION = (2, 26)
+MINIMUM_GIT_TEXT = ".".join(map(str, MINIMUM_GIT_VERSION))
 
 # Settings that let repository configuration start a program during the Git commands Fluffle runs.
 HARDENED_GIT_CONFIG: tuple[tuple[str, str], ...] = (
@@ -51,6 +56,18 @@ def harden(env: Mapping[str, str]) -> dict[str, str]:
     return with_git_config({**env, **HARDENED_GIT_ENVIRONMENT}, HARDENED_GIT_CONFIG)
 
 
+def git_version() -> tuple[int, int] | None:
+    """The installed Git's major and minor version, or None when Git cannot report one."""
+    try:
+        out = subprocess.run(
+            ["git", "--version"], capture_output=True, text=True, check=True, timeout=30, env=harden(os.environ)
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"(\d+)\.(\d+)", out)
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
 def untrusted_filter_drivers(repo: Path, env: Mapping[str, str]) -> list[str]:
     """Names of filter drivers that the checkout's own configuration defines or changes."""
     proc = subprocess.run(
@@ -72,12 +89,10 @@ def untrusted_filter_drivers(repo: Path, env: Mapping[str, str]) -> list[str]:
     return drivers
 
 
-def git_checkout_environment(repo: Path | None = None) -> dict[str, str]:
-    """The current environment, hardened, without repository-locating variables inherited from a hook or wrapper.
+def clean_git_environment() -> dict[str, str]:
+    """The current environment without repository-locating variables inherited from a hook or wrapper.
 
-    Otherwise `git -C <path>` can still act on another checkout through GIT_DIR or GIT_WORK_TREE. With `repo`,
-    filter drivers from that checkout's configuration are disabled too, for commands that read working files
-    (`status`, `add`, `diff` against the worktree), which would otherwise run their clean commands.
+    Otherwise `git -C <path>` can still act on another checkout through GIT_DIR or GIT_WORK_TREE.
     """
     env = os.environ.copy()
     for name in tuple(env):
@@ -96,7 +111,18 @@ def git_checkout_environment(repo: Path | None = None) -> dict[str, str]:
             }
         ):
             env.pop(name)
-    env = harden(env)
+    return env
+
+
+def git_checkout_environment(repo: Path | None = None) -> dict[str, str]:
+    """The clean environment, hardened against programs named by repository configuration.
+
+    With `repo`, filter drivers from that checkout's configuration are disabled too, for commands that read
+    working files (`status`, `add`, `diff` against the worktree), which would otherwise run their clean commands.
+    Several override values are empty strings, so pass the result as `env=`. Never copy it into `os.environ`:
+    Windows deletes a variable set to an empty value, and Git then fails on the missing GIT_CONFIG_VALUE_<n>.
+    """
+    env = harden(clean_git_environment())
     if repo is None:
         return env
     disabled = [

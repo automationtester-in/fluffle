@@ -207,3 +207,14 @@ grep -F "sets an external diff command (diff.external)" <<<"$output"
 test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
 test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
 test ! -e "$marker"
+
+# A config Git cannot read leaves the checkout's drivers unknown, so the runner refuses it.
+hostile_config --unset diff.external
+printf '[broken\n' >> /repo/.git/config
+rc=0
+output=$(REQUEST_ID=unreadable-config "$runner" review 2>&1) || rc=$?
+test "$rc" -eq 64
+grep -F "Could not read this checkout's Git config (git exit 128)" <<<"$output"
+test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
+test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
+test ! -e "$marker"

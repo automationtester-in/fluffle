@@ -12,7 +12,7 @@ for what works today, including [known issues](docs/FEATURES.md#known-issues), a
 
 ## Quick start
 
-You need Git, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+You need Git 2.26 or newer, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 or [pipx](https://pipx.pypa.io/). Fluffle runs on macOS, Linux, and Windows and needs a
 Docker engine for Linux containers; `fluffle setup` offers to install and start one.
 

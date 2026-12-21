@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fluffle import onboard
 from fluffle.config import ConfigError
-from fluffle.gitenv import git_checkout_environment, harden
+from fluffle.gitenv import MINIMUM_GIT_TEXT, git_checkout_environment, harden
 from fluffle.state import State, ensure_private_dir, file_lock, process_started, restrict, utc_iso
 
 T = TypeVar("T")
@@ -88,7 +88,10 @@ def _working_file_environment(repo: Path) -> dict[str, str]:
     try:
         return git_checkout_environment(repo)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ConfigError(f"could not read the repository's Git configuration: {exc}") from None
+        raise ConfigError(
+            f"could not read the repository's Git configuration, so its filter commands cannot be disabled. "
+            f"Fluffle needs Git {MINIMUM_GIT_TEXT} or later; check `git config --list` in the checkout: {exc}"
+        ) from None
 
 
 # A line that sets an attribute, not a comment, mentioning the LFS filter.
