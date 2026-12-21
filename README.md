@@ -6,7 +6,7 @@ profile. Fluffle can also save one change and send it to several CodeRabbit acco
 request ID. It tracks a local hourly target per account, keeps review history and evidence, and
 provides a local dashboard with live logs and reports.
 
-Status: preparing the first release (0.0.1). It is not on PyPI yet. See [Features](docs/FEATURES.md)
+Status: first release (0.0.1). See [Features](docs/FEATURES.md)
 for what works today, including [known issues](docs/FEATURES.md#known-issues), and the
 [roadmap](ROADMAP.md) for what is next.
 
@@ -23,8 +23,8 @@ fluffle add ~/code/projects/service-one      # map the repository and sign in to
 fluffle review ~/code/projects/service-one   # run a review
 ```
 
-Fluffle is not on PyPI yet. Until the first release, run `uv tool install .` from a source
-checkout instead of the first line. Every later step is the same.
+To run unreleased code, use `uv tool install .` in a source checkout instead of the first line.
+Every later step is the same.
 
 `fluffle setup`, the `fluffle` home screen, and the dashboard's first-run screen all point to
 `fluffle add <repo>` as the next step. `fluffle add` asks before it writes any settings and offers
@@ -323,6 +323,7 @@ and runner evidence keep the underlying result for each attempt.
 | `FLUFFLE_CONFIG` | Path to profiles.conf |
 | `FLUFFLE_STATE_DIR` | State directory (default: `~/.fluffle/state`) |
 | `FLUFFLE_DOCKER_CONTEXT` | Docker context, e.g. `colima-<profile>` or `desktop-linux` |
+| `FLUFFLE_CODERABBIT_API_KEY` | CodeRabbit API key for `review` and `batch` when `--api-key-file` is not given |
 | `FLUFFLE_SOURCE` | Folder with a different Dockerfile to build the image from (normally not needed) |
 
 ## Parallel reviews and batches

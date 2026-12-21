@@ -8,8 +8,7 @@ Conduct reports use the same form (see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md))
 
 Include the affected version, platform, command or endpoint, and the impact you observed.
 Use placeholders for repository names, paths, and profile identities. Keep credentials
-and source excerpts out of public issues. Fluffle has not published a release yet. After the first release, the latest release receives
-security fixes.
+and source excerpts out of public issues. The latest release receives security fixes.
 
 Report issues in the CodeRabbit service or CLI to CodeRabbit.
 

@@ -1,6 +1,6 @@
 # Contributing to Fluffle
 
-Install Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), gitleaks, and
+Install Git 2.31 or newer, [uv](https://docs.astral.sh/uv/getting-started/installation/), gitleaks, and
 ShellCheck. Use gitleaks 8.30.1 to match CI. From the repository root:
 
 ```bash
