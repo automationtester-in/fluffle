@@ -25,7 +25,8 @@ OLD = time.time() - 40 * DAY
 
 
 def age(path: Path, when: float = OLD) -> Path:
-    os.utime(path, (when, when), follow_symlinks=False)
+    # Windows cannot set times on a link itself; tests that create links are POSIX only.
+    os.utime(path, (when, when), follow_symlinks=os.utime not in os.supports_follow_symlinks)
     return path
 
 
@@ -85,6 +86,7 @@ class PruneTests(unittest.TestCase):
     def prune(self, **options):
         return retention.prune(self.state, older_than=30 * DAY, **options)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_reports_are_removed_and_recorded_while_active_and_new_ones_stay(self) -> None:
         folder = self.state.review_dir("team-a")
         old = write(folder / "run-old.txt")
@@ -178,6 +180,7 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(result.failures, 1)
         self.assertEqual(result.tallies["reports"].kept[retention.FAILED], 1)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_symlinked_state_folders_are_never_followed(self) -> None:
         outside = self.ws.base / "outside"
         old = write(outside / "run-old.log")
@@ -189,6 +192,7 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(result.tallies["logs"].found, 0)
         self.assertEqual(result.tallies["reports"].found, 0)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_a_symlinked_state_root_is_not_followed(self) -> None:
         old = write(self.state.logs_dir() / "run-old.log")
         link = self.ws.base / "state-link"
@@ -303,6 +307,7 @@ class SavedInputTests(unittest.TestCase):
         record.write_text(json.dumps({**row, "created_at_utc": "unknown"}), encoding="utf-8")
         self.assertEqual(self.prune().tallies["saved inputs"].kept[retention.NEWER], 1)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_archive_must_hold_matching_input_before_it_is_pruned(self) -> None:
         archived = make_old_request(self.store, self.repo)
         changed = make_old_request(self.store, self.repo)
@@ -370,6 +375,7 @@ class SavedInputTests(unittest.TestCase):
         self.assertEqual(result.failures, 1)
         self.assertEqual(result.tallies["saved inputs"].kept[retention.FAILED], 1)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_expire_input_removes_a_symlink_but_not_its_target(self) -> None:
         request_id = make_old_request(self.store, self.repo)
         pack = self.store.records / request_id / "objects.pack"
@@ -390,6 +396,7 @@ class SavedInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "invalid input expiry"):
             self.store.read(request_id)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_packs_cache_entries_are_removed_unless_a_capture_holds_them(self) -> None:
         cache = self.store.root / "packs"
         cache.mkdir(parents=True, exist_ok=True)
@@ -456,6 +463,7 @@ class DockerTargetTests(unittest.TestCase):
     def prune(self):
         return retention.prune(self.state, older_than=30 * DAY)
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_targets_go_once_their_attempt_no_longer_needs_docker_recovery(self) -> None:
         done = {"id": "run-done", "profile": "team-a", "status": "complete", "docker_cleanup_confirmed": True}
         pending_cleanup = {"id": "run-unclean", "profile": "team-b", "status": "failure", "worker_pid": 1}
