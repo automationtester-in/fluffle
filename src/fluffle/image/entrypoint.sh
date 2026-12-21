@@ -221,7 +221,7 @@ capture_review() {
   return "$review_status"
 }
 trap 'exit 143' TERM
-capture_review "${api_key_args[@]}" "$@" &
+capture_review ${api_key_args[@]+"${api_key_args[@]}"} "$@" &
 unset api_key_args
 status=0
 wait "$!" || status=$?
