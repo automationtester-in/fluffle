@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 from fluffle.config import ConfigError, check_profile_name
-from fluffle.request_store import RequestStore
+from fluffle.request_store import RequestStore, expired_input_message
 from fluffle.state import State, ensure_private_dir, file_lock, restrict
 from fluffle.worker import MAX_INPUT_BYTES, input_digest
 from fluffle.worker_ssh import SSHWorker, call_worker
@@ -74,7 +74,8 @@ def submit(state: State, endpoint: SSHWorker, request_id: str, attempt: str, pro
     check_profile_name(profile)
     path = _outbox(state, attempt)
     store = RequestStore(state)
-    store.read(request_id)
+    if store.read(request_id).get("input_expired_at") is not None:
+        raise ConfigError(expired_input_message(request_id))
     folder = store.records / request_id
     metadata = json.loads(_read_bytes(folder / "request.json", 1024 * 1024))
     if not metadata.get("pack_sha256"):

@@ -8,6 +8,7 @@ saved input is pruned records ``input_expired_at`` and refuses Retry and Add fro
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -213,7 +214,25 @@ class Pruner:
             if any(row.get("status") in {"pending", "running"} or terminal_cleanup_pending(row) for row in rows):
                 protected_requests.add(request_id)
                 protected_runs.update(row["id"] for row in rows)
+        protected_requests |= self._unfetched_remote_requests()
         return protected_runs, protected_requests, unreadable
+
+    def _unfetched_remote_requests(self) -> set[str]:
+        """Requests with a remote worker attempt whose result is not fetched yet: a resend needs the saved input."""
+        outbox = self.state.root / "worker-outbox"
+        if not self._real_dir(outbox):
+            return set()
+        requests = set()
+        for path in outbox.glob("*.json"):
+            if _is_dir(_lstat(self.state.root / "remote-runs" / path.stem)):
+                continue
+            try:
+                request_id = json.loads(path.read_text(encoding="utf-8")).get("request_id")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(request_id, str):
+                requests.add(request_id)
+        return requests
 
     def _listed(self, folder: Path, suffix: str) -> list[tuple[Path, str]]:
         if not self._real_dir(folder):
@@ -273,8 +292,10 @@ class Pruner:
         return archived
 
     def _in_archive(self, request_id: str, path: Path) -> bool:
-        expected = self.archive_files.get(f"requests/{request_id}/{path.name}")  # type: ignore[union-attr]
-        if expected is None or not _is_regular(_lstat(path)):
+        files = self.archive_files or {}
+        expected = files.get(f"requests/{request_id}/{path.name}")
+        # Without the archived request record, the archived pack cannot be replayed.
+        if expected is None or f"requests/{request_id}/request.json" not in files or not _is_regular(_lstat(path)):
             return False
         try:
             return _file_record(path) == expected
@@ -380,6 +401,11 @@ class Pruner:
                 # Each saved request keeps its own copy, so a cache entry is safe to drop once no capture holds it.
                 try:
                     with file_lock(cache / f"{path.stem}.lock", timeout=_PACK_LOCK_SECONDS):
+                        # A capture may have replaced the entry while prune waited for the lock.
+                        current = _lstat(path)
+                        if not _is_regular(current) or current.st_mtime >= self.cutoff:
+                            self._keep(tally, NEWER)
+                            continue
                         path.unlink()
                 except TimeoutError:
                     self._keep(tally, IN_USE)

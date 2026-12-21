@@ -13,7 +13,7 @@ from unittest.mock import patch
 from fluffle import worker_client
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
-from fluffle.state import State
+from fluffle.state import State, file_lock
 from fluffle.worker import WorkerProfile, WorkerService
 from fluffle.worker_ssh import SSHWorker
 from tests.test_request_store import git
@@ -51,6 +51,13 @@ class WorkerClientTests(unittest.TestCase):
     def submit(self) -> dict:
         with patch.object(worker_client, "call_worker", side_effect=lambda _, request: self.service.handle(request)):
             return worker_client.submit(self.state, self.endpoint, self.saved["id"], self.run_id, "team-a")
+
+    def test_expired_input_is_refused_before_transport(self) -> None:
+        with file_lock(self.store.lock):
+            self.store.expire_input(self.saved["id"], "2026-01-01T00:00:00Z")
+        with patch.object(worker_client, "call_worker") as call, self.assertRaisesRegex(ConfigError, "expired"):
+            worker_client.submit(self.state, self.endpoint, self.saved["id"], self.run_id, "team-a")
+        call.assert_not_called()
 
     def test_resubmitted_input_uses_same_attempt_and_publishes_once(self) -> None:
         first = self.submit()

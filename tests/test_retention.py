@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import unittest
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -307,10 +308,13 @@ class SavedInputTests(unittest.TestCase):
         changed = make_old_request(self.store, self.repo)
         missing = make_old_request(self.store, self.repo)
         linked = make_old_request(self.store, self.repo)
+        no_record = make_old_request(self.store, self.repo)
         files = {}
-        for request_id in (archived, changed, linked):
+        for request_id in (archived, changed, linked, no_record):
             pack = self.store.records / request_id / "objects.pack"
             files[f"requests/{request_id}/objects.pack"] = retention._file_record(pack)
+            if request_id != no_record:
+                files[f"requests/{request_id}/request.json"] = {"sha256": "1" * 64, "size": 1}
         files[f"requests/{changed}/objects.pack"] = {"sha256": "0" * 64, "size": 1}
         link_pack = self.store.records / linked / "objects.pack"
         moved = link_pack.rename(self.ws.base / "linked.pack")
@@ -320,22 +324,44 @@ class SavedInputTests(unittest.TestCase):
         result = self.prune(archive_files=files)
 
         tally = result.tallies["saved inputs"]
-        self.assertEqual((tally.removed, tally.kept[retention.NOT_ARCHIVED]), (1, 3))
+        self.assertEqual((tally.removed, tally.kept[retention.NOT_ARCHIVED]), (1, 4))
         self.assertFalse((self.store.records / archived / "objects.pack").exists())
-        for request_id in (changed, missing):
+        for request_id in (changed, missing, no_record):
             self.assertTrue((self.store.records / request_id / "objects.pack").exists())
         self.assertTrue(moved.exists())
 
     def test_an_unreadable_input_is_not_in_the_archive(self) -> None:
         request_id = make_old_request(self.store, self.repo)
         pack = self.store.records / request_id / "objects.pack"
-        files = {f"requests/{request_id}/objects.pack": retention._file_record(pack)}
+        files = {
+            f"requests/{request_id}/objects.pack": retention._file_record(pack),
+            f"requests/{request_id}/request.json": {"sha256": "1" * 64, "size": 1},
+        }
         with mock.patch.object(retention, "_file_record", side_effect=OSError("unreadable")):
             result = self.prune(archive_files=files)
         self.assertEqual(result.tallies["saved inputs"].kept[retention.NOT_ARCHIVED], 1)
 
     def test_an_archive_with_no_saved_requests_keeps_every_input(self) -> None:
-        self.assertEqual(self.prune(archive_files={}).tallies["saved inputs"].found, 0)
+        request_id = make_old_request(self.store, self.repo)
+        tally = self.prune(archive_files={}).tallies["saved inputs"]
+        self.assertEqual((tally.found, tally.removed, dict(tally.kept)), (1, 0, {retention.NOT_ARCHIVED: 1}))
+        self.assertTrue((self.store.records / request_id / "objects.pack").exists())
+        self.assertNotIn("input_expired_at", self.store.read(request_id))
+
+    def test_unfetched_remote_attempts_keep_their_input(self) -> None:
+        waiting = make_old_request(self.store, self.repo)
+        fetched = make_old_request(self.store, self.repo)
+        outbox = self.state.root / "worker-outbox"
+        write(outbox / "run-waiting.json", json.dumps({"request_id": waiting}))
+        write(outbox / "run-fetched.json", json.dumps({"request_id": fetched}))
+        (self.state.root / "remote-runs" / "run-fetched").mkdir(parents=True)
+        write(outbox / "run-broken.json", "{")
+        write(outbox / "run-list.json", "[]")
+        write(outbox / "run-number.json", json.dumps({"request_id": 5}))
+        tally = self.prune().tallies["saved inputs"]
+        self.assertEqual((tally.removed, dict(tally.kept)), (1, {retention.UNFINISHED: 1}))
+        self.assertTrue((self.store.records / waiting / "objects.pack").exists())
+        self.assertFalse((self.store.records / fetched / "objects.pack").exists())
 
     def test_expiry_failure_keeps_the_input_and_counts_a_failure(self) -> None:
         make_old_request(self.store, self.repo)
@@ -390,6 +416,24 @@ class SavedInputTests(unittest.TestCase):
         )
         self.assertFalse(old.exists())
         self.assertTrue(busy.exists() and new.exists() and fail.exists())
+
+    def test_a_pack_rebuilt_while_prune_waited_is_kept(self) -> None:
+        cache = self.store.root / "packs"
+        cache.mkdir(parents=True, exist_ok=True)
+        rebuilt = write(cache / "rebuilt.pack")
+        real_lock = retention.file_lock
+
+        @contextmanager
+        def lock_after_rebuild(path, timeout=10.0):
+            if Path(path).name == "rebuilt.lock":
+                rebuilt.write_text("fresh", encoding="utf-8")  # a capture replaced the entry first
+            with real_lock(path, timeout=timeout):
+                yield
+
+        with mock.patch.object(retention, "file_lock", lock_after_rebuild):
+            tally = self.prune().tallies["packs"]
+        self.assertEqual((tally.removed, dict(tally.kept)), (0, {retention.NEWER: 1}))
+        self.assertEqual(rebuilt.read_text(encoding="utf-8"), "fresh")
 
 
 class DockerTargetTests(unittest.TestCase):
