@@ -6,8 +6,7 @@ GitHub hosts the source and release notes. PyPI distributes the `fluffle` comman
 ## Validate a release locally
 
 From the repository root, install uv, gitleaks, and ShellCheck, then run the checks below.
-Point `FLUFFLE_PII_DENYLIST` at a private list of identifiers when preparing the first public
-snapshot.
+Point `FLUFFLE_PII_DENYLIST` at a private list of identifiers before tagging a release.
 
 ```bash
 uv lock --check
@@ -26,7 +25,7 @@ uv tool run --isolated --from "$release_dir/fluffle-0.0.1.tar.gz" fluffle --help
 Use the current package version in the artifact names. Inspect both archives for the MIT license
 and the runner assets under `fluffle/image`. Review the source archive for configuration files,
 credentials, reports, and other local state. Scan the Git history that will actually be shared
-and review the file list and commit metadata before setting the repository to public. Use a
+and review the file list and commit metadata before publishing. Use a
 GitHub-provided no-reply email for contributor commits if your normal Git email is private.
 The history scan checks author and committer fields with the same rules as file contents. Addresses
 that the owner has approved for publication go in the repository variable
@@ -75,7 +74,7 @@ expected.
 1. Confirm the PyPI project name. Check that the source, issue tracker, changelog and
    documentation links in `[project.urls]` still work. Verify the same links appear in
    the wheel’s `METADATA` and the source distribution’s `PKG-INFO`.
-2. Enable GitHub private vulnerability reporting. Configure the protected `pypi` environment
+2. Confirm GitHub private vulnerability reporting is on. Configure the protected `pypi` environment
    and register the repository, `publish.yml` workflow, and environment with PyPI Trusted Publishing.
 3. Confirm the quality, platform, image, package, and security jobs pass on the commit to release.
    Update the changelog. With the owner's recorded approval for this commit and version, tag it

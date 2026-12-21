@@ -17,6 +17,8 @@ Onboarding reads the GitHub account from `gh`. An optional private review policy
 (`reviewers.toml`) adds advisory offline checks (Ruff, Bandit, ShellCheck, zizmor, Gitleaks,
 OpenGrep, Semgrep CE, Trivy, OSV-Scanner) and experimental local PR-Agent and Aider reviewers,
 each in its own isolated container. CodeRabbit stays the primary reviewer and sets the exit code.
+`fluffle prune` and `fluffle archive` manage retention and private exports, and a remote Docker
+worker pilot runs saved requests over SSH.
 
 What exists today: [docs/FEATURES.md](docs/FEATURES.md). What to build next, in order:
 [ROADMAP.md](ROADMAP.md).
@@ -52,6 +54,7 @@ Only change the product name, package, or command when the owner explicitly asks
 | `.github/workflows/` | CI, Security, and the manual Publish workflow. |
 | `scripts/check.py` | The quality and secret gate. Hooks and CI both call it. |
 | `scripts/check_pii.py` | Personal-data and forbidden-file scanner. |
+| `scripts/check_links.py` | Relative-link and anchor check for `*.md` and `docs/*.md`; the gate runs it. |
 | `scripts/install-hooks.sh`, `scripts/test-hooks.sh` | Turn on the git hooks; prove the secret check refuses a commit. |
 | `docs/ARCHITECTURE.md` | How the pieces fit. Read before a structural change. |
 | `docs/FEATURES.md` | Every shipped command and feature, exit codes, and known issues. |

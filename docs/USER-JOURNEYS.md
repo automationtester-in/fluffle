@@ -1,7 +1,7 @@
 # Fluffle user journeys
 
 Each journey says what you do and what Fluffle shows. **Shipped** journeys work in the current
-code; a few have known issues, linked to the roadmap item that fixes them. **Planned**
+code; known issues are listed in [Features](FEATURES.md#known-issues). **Planned**
 journeys are not built yet. The full command list is in [Features](FEATURES.md).
 
 ## Shipped
@@ -9,7 +9,7 @@ journeys are not built yet. The full command list is in [Features](FEATURES.md).
 ### 1. Set up the machine
 
 One path from install to the first review: `uv tool install fluffle` (or `pipx install fluffle`),
-`fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`. Until the first PyPI release,
+`fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`. To run unreleased code,
 install from a source checkout with `uv tool install .` (see the [README](../README.md#install)).
 Run `fluffle` to see the same
 order under **Get started** before you have a settings file.
@@ -97,8 +97,7 @@ attempt reviews the saved change, not the current checkout.
 - Retry: `fluffle request retry REQ RUN_ID` or **Retry saved attempt**. A new run ID links to the old one.
   If the worker died, Retry waits until Fluffle confirms the old container is gone.
 - Stop: `fluffle request stop REQ [RUN_ID]` for all attempts or one; `fluffle stop ID` for a
-  single review. The dashboard shows "Stop requested" until Docker confirms
-  ([roadmap 2.5](../ROADMAP.md#2-release-blocking-fixes)).
+  single review. The dashboard shows "Stop requested" until Docker confirms.
 
 ### 10. Review the latest checkout again
 

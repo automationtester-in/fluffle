@@ -155,6 +155,9 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
 - CodeRabbit containers have no CPU, memory, or process limits. The limits in the
   [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
+- With an API key, the pinned CodeRabbit CLI receives it as `--api-key` inside the container. On
+  a Linux host, other local processes can read it from the process list while the review runs.
+  Prefer browser sign-in on shared machines.
 
 ## Optional review checks
 

@@ -134,7 +134,7 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   passes.
 - [ ] **3.2 Repository settings.** GitHub private vulnerability reporting is on (done); the `pypi`
   environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
-- [ ] **3.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section, dated for the planned release day, replaces the pre-release
+- [x] **3.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section, dated for the planned release day, replaces the pre-release
   sections, with no entry that contradicts current behavior.
 
 ### 4. Candidate checks on one exact commit
@@ -192,17 +192,17 @@ In order.
    behavior once input is gone. AC: a test per artifact type; the dashboard shows "input
    expired"; Retry and Add are disabled for expired input. Verify an opted-in encrypted
    [archive](docs/ARCHIVE.md) before pruning saved inputs.
-3. **Pack integrity.** Completed under item 2.3a.
+3. [x] **Pack integrity.** Completed under item 2.3a.
 4. [x] **`fluffle logs` falls back to the retained log** when no report exists.
    AC: a cancelled run with only a log prints it.
 5. [x] **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
    `upstream` resolve a root-relative path the same way. AC: one test per command.
-6. **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
+6. [ ] **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
    `profile set-limit`, and `root set`, using the existing lock, backup, and rollback.
    `fluffle add --profile other` on a mapped repo offers to remap instead of failing.
-7. **Readable request output.** Tables for `request show` and `request list`, `--json` for
+7. [ ] **Readable request output.** Tables for `request show` and `request list`, `--json` for
    the current output, help text for `--base` and `--profile`, and `request start --detach`.
-8. **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
+8. [ ] **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
    with safe defaults. AC: the flags appear in the review command; docs explain sizing for
    Colima.
 9. [x] **API key off the command line.** Accept the key from a file, stdin, or environment and
@@ -215,7 +215,7 @@ In order.
     Git settings (for example `core.fsmonitor`) can run commands when Git runs on that
     checkout. Harden Fluffle's own host Git calls and the runner's Git environment.
     AC: a test checkout with a hostile `core.fsmonitor` runs nothing during review or capture.
-11. **Dashboard scale.** Paginate history and evidence instead of rereading everything every
+11. [ ] **Dashboard scale.** Paginate history and evidence instead of rereading everything every
     4 seconds. The browser renders 25 finished standalone runs per page, but each live
     refresh still reads and transfers the full history and evidence. Server-side pagination
     remains open. AC: a 5,000-run fixture stays under a stated response time.
@@ -223,9 +223,9 @@ In order.
     `docker` group; do not suggest `podman machine start` on Linux.
 13. [x] **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the
     dashboard's first-run screen point to the same next step.
-14. **Non-GitHub remotes.** Document today's GitHub-only owner detection; then support
+14. [ ] **Non-GitHub remotes.** Owner detection is GitHub-only (documented in Features). Support
     GitLab and Bitbucket owner inference or a clear manual path.
-15. **Host load and stale-lock handling.** On macOS, CodeRabbit can die repeatedly after a
+15. [ ] **Host load and stale-lock handling.** On macOS, CodeRabbit can die repeatedly after a
     stale lock, and concurrent reviews can exceed the machine's available resources. Diagnose
     the lock owner and admit reviews against configurable host resource thresholds. AC: when a
     configured threshold is unmet, a review waits with a message naming the limiting resource;
