@@ -286,6 +286,44 @@ output=$(TEST_GIT_PROBE=1 REQUEST_ID=hostile-submodules "$runner" review 2>&1)
 grep -Fx 'stored login used' <<<"$output"
 test ! -e "$marker"
 
+# Folder names may end with a newline. `absorbed<newline>` is a different folder from `absorbed`, and submodules
+# nested below it are still found, so neither one's filter runs.
+newline_module=$'/repo/absorbed\n'
+any_git clone --quiet "$stub_dir/absorbed-source" "$newline_module"
+any_git clone --quiet "$stub_dir/deep-source" "$newline_module/deep"
+any_git -C /repo add -- "$newline_module" 2>/dev/null
+any_git -C /repo ls-files --stage -z | grep -zqF $'absorbed\n'
+any_git -C "$newline_module" config filter.absorbed.clean ''
+for name in newline newline-deep; do
+  printf '#!/bin/sh\necho "%s" >> %s\ncat\n' "$name" "$marker" > "$hostile/$name"
+  chmod 0755 "$hostile/$name"
+done
+printf '*.txt filter=newline\n' > "$newline_module/.gitattributes"
+any_git -C "$newline_module" config filter.newline.clean "$hostile/newline"
+printf '*.txt filter=newline-deep\n' > "$newline_module/deep/.gitattributes"
+any_git -C "$newline_module/deep" config filter.newline-deep.clean "$hostile/newline-deep"
+touch_newline_modules() { touch "$newline_module/file.txt" "$newline_module/deep/file.txt"; }
+# Prove the fixture is hostile, then that the runner's environment runs neither.
+touch_newline_modules
+any_git -C /repo status --porcelain >/dev/null </dev/null
+for name in newline newline-deep; do grep -Fx "$name" "$marker"; done
+rm "$marker"
+touch_submodules
+touch_newline_modules
+output=$(TEST_GIT_PROBE=1 REQUEST_ID=newline-submodules "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+test ! -e "$marker"
+# Unreadable config in either one is refused before admission.
+for folder in "$newline_module" "$newline_module/deep"; do
+  cp "$folder/.git/config" "$stub_dir/saved-config"
+  printf '[broken\n' >> "$folder/.git/config"
+  rc=0
+  output=$(REQUEST_ID=unreadable-newline-config "$runner" review 2>&1) || rc=$?
+  test "$rc" -eq 64
+  grep -F "Could not read this checkout's Git config" <<<"$output"
+  cp "$stub_dir/saved-config" "$folder/.git/config"
+done
+
 # A submodule config Git cannot read leaves its drivers unknown, so the runner refuses it.
 printf '[broken\n' >> /repo/.git/modules/absorbed/modules/deep/config
 ledger_count=$(wc -l < /reviews/.ledger)

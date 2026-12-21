@@ -56,7 +56,9 @@ disable_checkout_drivers() {
 # index whose .git resolves to a repository. Git runs there with GIT_DIR=.git. Arguments select the repository.
 populated_submodules() {
   local top listing entry folder status=0
-  top=$(timeout 60 git "$@" rev-parse --show-toplevel 2>/dev/null) || refuse_unreadable_checkout "$?"
+  # $(...) strips trailing newlines, which a folder name may end with. The "." keeps them; then drop it and Git's own.
+  top=$(timeout 60 git "$@" rev-parse --show-toplevel 2>/dev/null && printf .) || refuse_unreadable_checkout "$?"
+  top="${top%$'\n'.}"
   listing=$(mktemp /tmp/git-gitlinks.XXXXXX)
   timeout 60 git "$@" ls-files --stage -z --full-name -- :/ > "$listing" 2>/dev/null || status=$?
   if (( status != 0 )); then rm -f "$listing"; refuse_unreadable_checkout "$status"; fi
@@ -103,7 +105,8 @@ harden_git() {
     next=$((next + 1))
     # Every queued folder is absolute (/repo or $top/...), so it cannot be read as an option; BSD and busybox
     # realpath do not all accept --.
-    key=$(realpath "$folder")
+    # The "." keeps trailing newlines, so `a` and `a<newline>` stay different folders.
+    key=$(realpath "$folder" && printf .)
     # Compare whole paths, so a folder name containing a newline cannot mark another folder as read.
     for known in "${seen[@]}"; do [[ "$known" != "$key" ]] || continue 2; done
     seen+=("$key")

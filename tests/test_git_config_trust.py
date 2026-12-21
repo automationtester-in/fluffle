@@ -112,7 +112,7 @@ class GitConfigOverrideTests(unittest.TestCase):
         listing = b"global\0filter.lfs.clean\0local\0filter.a.b.clean\0worktree\0filter.a.b.smudge\0local\0filter.\0"
         found = subprocess.CompletedProcess(["git"], 0, listing, b"")
         with mock.patch.object(gitenv.subprocess, "run", return_value=found):
-            self.assertEqual(gitenv._checkout_filter_drivers(["git"], {}), ["a.b"])
+            self.assertEqual(gitenv._checkout_filter_drivers(["git"], {}), {"a.b": {"clean", "smudge"}})
 
     def test_capture_reports_unreadable_config(self) -> None:
         with mock.patch.object(request_store, "git_checkout_environment", side_effect=OSError("no git")):
@@ -350,6 +350,42 @@ class HostileSubmoduleTests(unittest.TestCase):
                 self.repo, "projects/app", local=True, include_untracked=include_untracked, profiles=("team-a",)
             )
             self.touch()
+        self.assert_nothing_ran()
+
+    def test_a_submodule_reusing_a_trusted_driver_name_keeps_the_persons_filter(self) -> None:
+        """The person's global filter still cleans the parent's files; the submodule's version of it never runs."""
+        trusted = self.ws.base / "trusted-filter"
+        trusted.write_text("#!/bin/sh\nsed s/raw/cleaned/\n", encoding="utf-8")
+        trusted.chmod(0o700)
+        Path(os.environ["GIT_CONFIG_GLOBAL"]).write_text(
+            f'[filter "embedded"]\n\tclean = {trusted}\n\trequired\n', encoding="utf-8"
+        )
+        (self.repo / ".gitattributes").write_text("*.dat filter=embedded\n", encoding="utf-8")
+        (self.repo / "parent.dat").write_text("raw\n", encoding="utf-8")
+        env = gitenv.git_checkout_environment(self.repo)
+        added = subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=False, capture_output=True, env=env)
+        self.assertEqual(added.returncode, 0, added.stderr)
+        staged = _plain_git(self.repo, "show", ":parent.dat").stdout
+        self.assertEqual(staged, b"cleaned\n")
+        overrides = {
+            env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))
+        }
+        self.assertEqual(overrides["filter.embedded.required"], "true")
+        # An empty `process` would make Git skip the person's `clean`.
+        self.assertNotIn("filter.embedded.process", overrides)
+        self.assertEqual(overrides["filter.deep.clean"], "")
+        self.assert_nothing_ran()
+
+    def test_a_trusted_filter_that_cannot_run_is_refused_not_skipped(self) -> None:
+        """Git cannot unset a submodule's `process`, which hides the person's `clean`; nothing is saved unfiltered."""
+        Path(os.environ["GIT_CONFIG_GLOBAL"]).write_text('[filter "embedded"]\n\tclean = cat\n', encoding="utf-8")
+        (self.repo / ".gitattributes").write_text("*.dat filter=embedded\n", encoding="utf-8")
+        (self.repo / "parent.dat").write_text("raw\n", encoding="utf-8")
+        self.git(self.repo / "embedded", "config", "filter.embedded.process", str(self.ws.base / "filter"))
+        env = gitenv.git_checkout_environment(self.repo)
+        added = subprocess.run(["git", "-C", str(self.repo), "add", "parent.dat"], capture_output=True, env=env)
+        self.assertNotEqual(added.returncode, 0)
+        self.assertIn(b"clean filter 'embedded' failed", added.stderr)
         self.assert_nothing_ran()
 
     def test_a_submodule_config_git_cannot_read_fails_closed(self) -> None:

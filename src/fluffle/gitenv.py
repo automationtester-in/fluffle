@@ -83,10 +83,10 @@ def _run_git(args: list[str], env: Mapping[str, str]) -> bytes:
     return subprocess.run(args, capture_output=True, check=True, timeout=60, env=dict(env)).stdout
 
 
-def _checkout_filter_drivers(git: list[str], env: Mapping[str, str]) -> list[str]:
-    """Filter drivers that one repository's own configuration (local or worktree scope) defines or changes."""
+def _filter_config(git: list[str], env: Mapping[str, str], *options: str) -> list[tuple[str, str]]:
+    """Each filter setting Git sees from one repository, as (scope, entry)."""
     proc = subprocess.run(
-        [*git, "config", "-z", "--show-scope", "--name-only", "--get-regexp", r"^filter\."],
+        [*git, "config", "-z", "--show-scope", *options, "--get-regexp", r"^filter\."],
         capture_output=True,
         check=False,
         timeout=60,
@@ -96,12 +96,29 @@ def _checkout_filter_drivers(git: list[str], env: Mapping[str, str]) -> list[str
     if proc.returncode not in (0, 1):
         raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
     fields = proc.stdout.decode(errors="surrogateescape").split("\0")
-    drivers: list[str] = []
-    for scope, name in zip(fields[0::2], fields[1::2], strict=False):
-        driver = name[len("filter.") : name.rfind(".")]
-        if scope in UNTRUSTED_SCOPES and driver and driver not in drivers:
-            drivers.append(driver)
+    return list(zip(fields[0::2], fields[1::2], strict=False))
+
+
+def _checkout_filter_drivers(git: list[str], env: Mapping[str, str]) -> dict[str, set[str]]:
+    """Filter drivers that one repository's own configuration (local or worktree) changes, and the keys it sets."""
+    drivers: dict[str, set[str]] = {}
+    for scope, name in _filter_config(git, env, "--name-only"):
+        driver, _, key = name.removeprefix("filter.").rpartition(".")
+        if scope in UNTRUSTED_SCOPES and driver:
+            drivers.setdefault(driver, set()).add(key)
     return drivers
+
+
+def _trusted_filter_settings(repo: Path, env: Mapping[str, str]) -> dict[str, str]:
+    """Filter settings from outside the checkout: the person's system, global, and command-line configuration."""
+    settings: dict[str, str] = {}
+    git = ["git", "-C", str(repo)]
+    for scope, entry in _filter_config(git, env):
+        if scope not in UNTRUSTED_SCOPES:
+            # A key without `=` has no value separator and means true.
+            name, separator, value = entry.partition("\n")
+            settings[name] = value if separator else "true"
+    return settings
 
 
 def _populated_submodules(git: list[str], env: Mapping[str, str]) -> list[Path]:
@@ -128,14 +145,14 @@ def _populated_submodules(git: list[str], env: Mapping[str, str]) -> list[Path]:
     return folders
 
 
-def untrusted_filter_drivers(repo: Path, env: Mapping[str, str]) -> list[str]:
-    """Names of filter drivers that the checkout's own configuration, or any submodule's, defines or changes.
+def untrusted_filter_drivers(repo: Path, env: Mapping[str, str]) -> dict[str, set[str]]:
+    """Filter drivers that the checkout's own configuration, or any submodule's, changes, and the keys they set.
 
     `git status` and `git add` start Git inside each populated submodule, where that submodule's `.git/modules/...`
     config (or an embedded `.git` folder) applies. The submodule's own config is read, never run: no
     `git submodule foreach`. Each folder is read once, so a submodule that points back at a parent stops.
     """
-    drivers: list[str] = []
+    drivers: dict[str, set[str]] = {}
     pending: list[tuple[Path, tuple[str, ...]]] = [(Path(repo), ())]
     seen: set[Path] = set()
     while pending:
@@ -145,11 +162,26 @@ def untrusted_filter_drivers(repo: Path, env: Mapping[str, str]) -> list[str]:
             continue
         seen.add(key)
         git = ["git", "-C", str(folder), *extra]
-        for driver in _checkout_filter_drivers(git, env):
-            if driver not in drivers:
-                drivers.append(driver)
+        for driver, keys in _checkout_filter_drivers(git, env).items():
+            drivers.setdefault(driver, set()).update(keys)
         pending.extend((submodule, ("--git-dir=.git",)) for submodule in _populated_submodules(git, env))
     return drivers
+
+
+def _filter_overrides(driver: str, keys: set[str], trusted: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Settings that replace a checkout's version of one filter driver with the person's own, or with nothing."""
+    values = {
+        key: trusted.get(f"filter.{driver}.{key}", default)
+        for key, default in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false"))
+    }
+    if values["clean"] and not values["process"]:
+        # Git reads an empty `process` as set and then skips `clean`, so leave it unset when the checkout does.
+        # When the checkout sets it, Git cannot run the person's filter: make it refuse the file, not save it raw.
+        if "process" in keys:
+            values["required"] = "true"
+        else:
+            del values["process"]
+    return [(f"filter.{driver}.{key}", value) for key, value in values.items()]
 
 
 def clean_git_environment() -> dict[str, str]:
@@ -181,17 +213,19 @@ def git_checkout_environment(repo: Path | None = None) -> dict[str, str]:
     """The clean environment, hardened against programs named by repository configuration.
 
     With `repo`, filter drivers from that checkout's configuration, and from its submodules' configuration, are
-    disabled too, for commands that read working files (`status`, `add`, `diff` against the worktree), which would
-    otherwise run their clean commands.
+    overridden too, for commands that read working files (`status`, `add`, `diff` against the worktree), which would
+    otherwise run their clean commands. A driver the person also defines (Git LFS, for example) keeps the person's
+    own values, so a submodule reusing its name cannot change how the parent's files are read. Others are disabled.
     Several override values are empty strings, so pass the result as `env=`. Never copy it into `os.environ`:
     Windows deletes a variable set to an empty value, and Git then fails on the missing GIT_CONFIG_VALUE_<n>.
     """
     env = harden(clean_git_environment())
     if repo is None:
         return env
-    disabled = [
-        (f"filter.{driver}.{key}", value)
-        for driver in untrusted_filter_drivers(repo, env)
-        for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false"))
-    ]
-    return with_git_config(env, disabled)
+    drivers = untrusted_filter_drivers(repo, env)
+    if not drivers:
+        return env
+    trusted = _trusted_filter_settings(repo, env)
+    return with_git_config(
+        env, [setting for driver, keys in drivers.items() for setting in _filter_overrides(driver, keys, trusted)]
+    )

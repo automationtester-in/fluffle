@@ -197,8 +197,10 @@ Removal records are written even when a later prune stage fails.
     is run (no `git submodule foreach`), and each folder is read once. Git passes `GIT_CONFIG_COUNT`
     to the Git processes it starts in submodules, so the same overrides disable those drivers there.
     The file-count warning also passes `--ignore-submodules=dirty`, so it never enters a submodule.
-    Drivers from your global config, such as Git LFS, are left alone; LFS content is still refused
-    for saved requests.
+    Drivers from your global or system config, such as Git LFS, are left alone. If the checkout or a
+    submodule defines a driver with the same name, the overrides carry your values instead of empty
+    ones. If yours has only `clean` and theirs sets `process`, Git cannot run yours, so files that use
+    it are refused instead of saved unfiltered. LFS content is still refused for saved requests.
     The lookup uses `git config --show-scope`, and the overrides travel in `GIT_CONFIG_COUNT`, so Fluffle
     needs Git 2.31 or newer (`fluffle setup` checks the
     version). If it fails, saving a request stops with an error and the file-count warning skips
