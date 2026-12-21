@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin every GitHub Action in CI, Security, and Publish to a full commit SHA (with the release
+  in a comment for Dependabot), and stop checkouts from persisting the workflow token.
 - Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]] [--remove-fences]`.
   It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
   packs, and pinned Docker targets older than the cutoff (30 days by default), and old

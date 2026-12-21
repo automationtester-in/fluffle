@@ -49,6 +49,9 @@ then publishing setup (package URLs, repository settings, changelog), then candi
 SHA, then approval. Any source change after
 candidate checks start, including a docs change, restarts them.
 
+Workflows pin every action to a full commit SHA and check out code without persisting the
+workflow token. Keep both when you update a workflow; Dependabot updates the pins.
+
 CodeQL runs analysis on private and public repositories. Public repositories
 upload results to GitHub code scanning. Set the repository variable
 `FLUFFLE_CODEQL_UPLOAD` to `true` on a private repository with code scanning
