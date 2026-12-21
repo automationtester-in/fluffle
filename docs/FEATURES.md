@@ -141,7 +141,7 @@ and runner evidence keep the underlying result for each attempt.
 | 0 | Completed, skipped, or dry run where supported. |
 | 1 | Review execution failure, including Docker, image build, or daemon failure. |
 | 2 | Usage or settings error. |
-| 64 | Runner input is invalid. |
+| 64 | Runner input is invalid, including a checkout whose own Git config sets an external diff command. |
 | 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
 | 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
 | 77 | HEAD moved after Fluffle pinned it. |

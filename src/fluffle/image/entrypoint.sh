@@ -5,6 +5,46 @@
 set -euo pipefail
 umask 077
 
+# Repository config is untrusted: settings in the mounted checkout's .git/config (and the files it includes)
+# can name programs that Git, or CodeRabbit through Git, would run. GIT_CONFIG_COUNT entries win over every
+# config file, so pin the settings that start programs and disable the checkout's own filter and diff drivers.
+git_config_count=0
+add_git_config() {
+  export "GIT_CONFIG_KEY_${git_config_count}=$1" "GIT_CONFIG_VALUE_${git_config_count}=$2"
+  git_config_count=$((git_config_count + 1))
+  export GIT_CONFIG_COUNT="$git_config_count"
+}
+harden_git() {
+  local scope name driver
+  add_git_config safe.directory /repo
+  add_git_config core.fsmonitor false
+  add_git_config core.hooksPath /dev/null
+  add_git_config core.pager cat
+  add_git_config core.askPass ''
+  add_git_config core.sshCommand ssh
+  add_git_config credential.helper ''
+  add_git_config gc.auto 0
+  add_git_config maintenance.auto false
+  export GIT_TERMINAL_PROMPT=0
+  while IFS= read -r -d '' scope && IFS= read -r -d '' name; do
+    [[ "$scope" == local || "$scope" == worktree ]] || continue
+    driver="${name#*.}"
+    driver="${driver%.*}"
+    case "$name" in
+      diff.external | diff.*.command)
+        echo "This checkout's Git config sets an external diff command ($name), which Fluffle does not run." \
+          "Remove it from the repository's Git config, or start a saved request with \`fluffle request start\`." >&2
+        exit 64 ;;
+      diff.*.textconv) add_git_config "diff.${driver}.textconv" cat ;;
+      filter.*.clean | filter.*.smudge | filter.*.process | filter.*.required)
+        add_git_config "filter.${driver}.clean" ''
+        add_git_config "filter.${driver}.smudge" ''
+        add_git_config "filter.${driver}.process" ''
+        add_git_config "filter.${driver}.required" false ;;
+    esac
+  done < <(git -C /repo config -z --show-scope --name-only --get-regexp '^(diff|filter)\.' 2>/dev/null || true)
+}
+
 command_name="${1:-review}"
 if [[ "$command_name" == "login" ]]; then
   shift
@@ -14,9 +54,7 @@ elif [[ "$command_name" == "status" ]]; then
   exec coderabbit auth status "$@"
 elif [[ "$command_name" == "usage" || "$command_name" == "upstream" ]]; then
   if [[ "$command_name" == "upstream" ]]; then shift; fi
-  export GIT_CONFIG_COUNT=1
-  export GIT_CONFIG_KEY_0=safe.directory
-  export GIT_CONFIG_VALUE_0=/repo
+  harden_git
   if [[ "${FLUFFLE_UPSTREAM_WRITABLE_HOME:-0}" != "1" ]]; then
     state_home=$(mktemp -d /tmp/coderabbit-upstream.XXXXXX)
     cp -a /auth-home/. "$state_home/"
@@ -33,6 +71,9 @@ shift || true
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   exec coderabbit review --help
 fi
+
+# Before admission, so a refused checkout spends no slot.
+harden_git
 
 limit="${REVIEWS_PER_HOUR:-20}"
 if ! [[ "$limit" =~ ^[1-9][0-9]*$ ]]; then
@@ -68,9 +109,6 @@ if (( count >= limit )); then
   echo "Fluffle's hourly target is reached ($count/$limit). Asking CodeRabbit to review anyway." >&2
 fi
 
-export GIT_CONFIG_COUNT=1
-export GIT_CONFIG_KEY_0=safe.directory
-export GIT_CONFIG_VALUE_0=/repo
 cd /repo
 if [[ -n "${FLUFFLE_PINNED_HEAD:-}" ]]; then
   current_head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)

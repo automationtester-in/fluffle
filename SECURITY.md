@@ -29,8 +29,15 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   `--serve --open` passes only a temporary redirect file URL to the browser launcher. Keep your
   temporary folder private. The browser can retain the dashboard URL in its history.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
-  sends to CodeRabbit, and they have network access. Git runs inside the container on the
-  reviewed checkout, so repo-local Git settings apply; review only checkouts you trust.
+  sends to CodeRabbit, and they have network access.
+- Git config inside a reviewed checkout (`.git/config`, `config.worktree`, and the files they
+  include) is untrusted. Your Git installation, system and global config, and environment are
+  trusted. Fluffle's host Git calls and the runner override the settings that make Git start a
+  program: `core.fsmonitor`, hooks, the pager, askpass and credential helpers, transports, and
+  automatic maintenance. They also disable filter drivers and textconv commands defined in the
+  checkout's own config. The runner refuses a checkout whose own config sets an external diff
+  command (`diff.external` or `diff.<driver>.command`). Git LFS and other drivers from your global
+  config still run inside the runner when CodeRabbit runs Git there.
 - Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/profiles.conf`. Fluffle does not
   discover a `profiles.conf` in the current directory.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state

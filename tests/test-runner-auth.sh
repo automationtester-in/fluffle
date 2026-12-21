@@ -28,6 +28,12 @@ case "$1" in
     if [[ -n "${TEST_REVIEW_LOG:-}" ]]; then
       printf 'review\n' >> "$TEST_REVIEW_LOG"
     fi
+    if [[ "${TEST_GIT_PROBE:-0}" == 1 ]]; then
+      # Stand in for the Git commands CodeRabbit runs in the checkout.
+      git -C /repo status --porcelain >/dev/null </dev/null
+      git -C /repo diff >/dev/null </dev/null
+      git -C /repo add --all </dev/null
+    fi
     shift
     case "$*" in
       "--api-key synthetic-value"|"--api-key=synthetic-value") echo "inline key received" ;;
@@ -163,3 +169,41 @@ test "$rc" -eq 77
 grep -Fx 'The checkout moved after Fluffle pinned the local review base. No review was started; retry the review.' <<<"$output"
 test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
 test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
+
+# Programs named by the checkout's own Git config never run in the runner.
+marker=/tmp/hostile-git-config.log
+hostile="$stub_dir/hostile"
+mkdir "$hostile"
+printf '#!/bin/sh\necho "fsmonitor" >> %s\nexit 1\n' "$marker" > "$hostile/fsmonitor"
+printf '#!/bin/sh\necho "filter" >> %s\ncat\n' "$marker" > "$hostile/filter"
+# shellcheck disable=SC2016 # $1 belongs to the generated script.
+printf '#!/bin/sh\necho "textconv" >> %s\ncat "$1"\n' "$marker" > "$hostile/textconv"
+printf '#!/bin/sh\necho "hook" >> %s\n' "$marker" > "$hostile/hook"
+chmod 0755 "$hostile"/*
+mkdir "$hostile/hooks"
+ln -s "$hostile/hook" "$hostile/hooks/post-index-change"
+printf '*.txt filter=hostile diff=hostile\n' > /repo/.gitattributes
+hostile_config() { git -c safe.directory=/repo -C /repo config "$@"; }
+hostile_config core.fsmonitor "$hostile/fsmonitor"
+hostile_config core.hooksPath "$hostile/hooks"
+hostile_config filter.hostile.clean "$hostile/filter"
+hostile_config filter.hostile.required true
+hostile_config diff.hostile.textconv "$hostile/textconv"
+printf 'hostile edit\n' >> /repo/fixture.txt
+git -c safe.directory=/repo -C /repo status --porcelain >/dev/null </dev/null
+test -s "$marker"
+rm "$marker"
+output=$(TEST_GIT_PROBE=1 REQUEST_ID=hostile-config "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+test ! -e "$marker"
+
+hostile_config diff.external "$hostile/hook"
+ledger_count=$(wc -l < /reviews/.ledger)
+review_count=$(wc -l < "$TEST_REVIEW_LOG")
+rc=0
+output=$(REQUEST_ID=external-diff "$runner" review 2>&1) || rc=$?
+test "$rc" -eq 64
+grep -F "sets an external diff command (diff.external)" <<<"$output"
+test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
+test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
+test ! -e "$marker"

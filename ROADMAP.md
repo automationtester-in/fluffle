@@ -211,7 +211,7 @@ In order.
    `docker inspect`).
    AC: a canary-key test finds the key nowhere in captured argv, `docker inspect` output, or the
    state folder.
-10. **Git config from the reviewed checkout.** Decide and document the trust model: repo-local
+10. [x] **Git config from the reviewed checkout.** Decide and document the trust model: repo-local
     Git settings (for example `core.fsmonitor`) can run commands when Git runs on that
     checkout. Harden Fluffle's own host Git calls and the runner's Git environment.
     AC: a test checkout with a hostile `core.fsmonitor` runs nothing during review or capture.
