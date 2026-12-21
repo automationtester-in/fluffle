@@ -78,7 +78,7 @@ class MarkdownLinkGateTests(unittest.TestCase):
             status, output = self._gate(root, "full")
             self.assertEqual(status, 1)
             self.assertIn(f"broken relative link: {repo}blob/main/docs/absent.md", output)
-            self.assertIn("broken heading anchor #absent in docs/guide.md", output)
+            self.assertIn(f"broken heading anchor #absent in {Path('docs', 'guide.md')}", output)
 
     def test_configured_gate_accepts_relative_root_duplicate_unicode_and_code_links(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
