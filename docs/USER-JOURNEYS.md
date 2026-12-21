@@ -8,20 +8,32 @@ journeys are not built yet. The full command list is in [Features](FEATURES.md).
 
 ### 1. Set up the machine
 
-Run `fluffle` to find setup, profile, and review commands before you have a settings file.
+One path from install to the first review: `uv tool install fluffle` (or `pipx install fluffle`),
+`fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`. Until the first PyPI release,
+install from a source checkout with `uv tool install .` (see the [README](../README.md#install)).
+Run `fluffle` to see the same
+order under **Get started** before you have a settings file.
 
 1. Run `fluffle setup --check` to see what is missing, then `fluffle setup`.
 2. Fluffle creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers the install or
    start command for your system, and builds the runner image.
-3. `fluffle doctor` confirms Python, Docker, settings, and permissions.
+3. Setup ends with `Fluffle is ready. Next step: fluffle add <repo>` (or `fluffle review <repo>`
+   once a repository is mapped).
+4. `fluffle doctor` confirms Python, Docker, settings, and permissions.
 
-On Linux after an apt or dnf install, start the Docker daemon and add yourself to the
-`docker` group yourself ([roadmap 0.1 item 12](../ROADMAP.md#milestone-01-reliability-and-everyday-use)).
+On Linux, when the apt-installed Docker daemon is not running, setup offers
+`sudo systemctl enable --now docker`. When the daemon refuses your user, setup explains the
+`docker` group: `sudo usermod -aG docker $USER`, then log out and back in (or `newgrp docker`)
+and run `fluffle setup` again. After a dnf install, Podman needs no group; setup offers
+`systemctl --user enable --now podman.socket` if needed and never `podman machine start`.
 
 ### 2. First run in the dashboard
 
 1. Run `fluffle dash --serve --open`. Keep the printed URL private. Anyone with the URL can
    use the dashboard until you stop it. Each launch creates a new URL.
+   Until a profile exists, **Provider setup** opens first and names the terminal path:
+   `fluffle setup`, then `fluffle add <repo>`. The forms replace `fluffle add`;
+   `fluffle setup` still prepares Docker and the runner image.
 2. In **Provider setup**, choose the repository root, create a CodeRabbit profile, run the
    displayed sign-in command in a terminal, and select **Check CodeRabbit sign-in**.
 3. Map a local checkout to its default profile.

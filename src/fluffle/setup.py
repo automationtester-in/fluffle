@@ -13,6 +13,29 @@ from fluffle import docker
 Which = Callable[[str], str | None]
 Ask = Callable[[str], bool]
 
+# The one onboarding path. README, `fluffle setup`, the `fluffle` home screen and the dashboard's first-run
+# screen all name these commands; tests/test_onboarding_path.py keeps them in sync.
+INSTALL_COMMAND = "uv tool install fluffle"
+SETUP_COMMAND = "fluffle setup"
+NEXT_STEP_COMMAND = "fluffle add <repo>"
+REVIEW_COMMAND = "fluffle review <repo>"
+DASHBOARD_COMMAND = "fluffle dash --serve --open"
+ONBOARDING_STEPS = (INSTALL_COMMAND, SETUP_COMMAND, NEXT_STEP_COMMAND, REVIEW_COMMAND)
+
+# Linux: docker.io from apt ships a systemd service; Podman from dnf needs no daemon, only its API socket.
+DOCKER_SERVICE_START = ["sudo", "systemctl", "enable", "--now", "docker"]
+DOCKER_UNIT_PATHS = (
+    Path("/etc/systemd/system/docker.service"),
+    Path("/usr/lib/systemd/system/docker.service"),
+    Path("/lib/systemd/system/docker.service"),
+)
+PODMAN_SOCKET_START = ["systemctl", "--user", "enable", "--now", "podman.socket"]
+DOCKER_GROUP_HINT = (
+    "[INFO] On Linux, using Docker without sudo needs your user in the docker group: "
+    "run `sudo usermod -aG docker $USER`, then log out and back in (or run `newgrp docker`) "
+    "and run fluffle setup again. Members of the docker group have root-level access to this machine."
+)
+
 
 def git_install_command(platform: str = sys.platform, which: Which = shutil.which) -> list[str] | None:
     """The package-manager command that installs Git here, or None when there is no known one."""
@@ -42,13 +65,32 @@ def runtime_install_command(platform: str = sys.platform, which: Which = shutil.
     return None
 
 
-def runtime_start_command(which: Which = shutil.which) -> list[str] | None:
+def docker_service_installed() -> bool:
+    """True when a system docker.service unit exists. Docker Desktop for Linux has none; it runs per user."""
+    return any(path.is_file() for path in DOCKER_UNIT_PATHS)
+
+
+def runtime_start_command(platform: str = sys.platform, which: Which = shutil.which) -> list[str] | None:
     """The command that starts an installed runtime whose daemon is not running, or None."""
     if which("colima"):
         return ["colima", "start"]
+    if platform.startswith("linux"):
+        # Podman runs natively on Linux; `podman machine` exists only for macOS and Windows.
+        if which("podman"):
+            return list(PODMAN_SOCKET_START)
+        if which("systemctl") and docker_service_installed():
+            return list(DOCKER_SERVICE_START)
+        return None
     if which("podman"):
         return ["podman", "machine", "start"]
     return None
+
+
+def linux_start_after_install(install: list[str] | None) -> list[str] | None:
+    """On Linux, the start command to show for an apt or dnf runtime install that has not run yet, or None."""
+    if install is None:
+        return None
+    return list(DOCKER_SERVICE_START if "apt-get" in install else PODMAN_SOCKET_START)
 
 
 def run_setup(
@@ -116,24 +158,33 @@ def run_setup(
             )
             ready = False
 
+    linux = platform.startswith("linux")
     if which("docker"):
         out("[PASS] docker command")
-    elif offer(
-        "No docker command was found",
-        runtime_install_command(platform, which),
-        "Install Docker Desktop, Colima, or Podman with its docker command.",
-    ):
-        out("[PASS] container runtime installed")
-        if not which("docker"):
-            out("[FAIL] docker is still not on PATH. Open a new terminal, then run: fluffle setup")
-            return False
+    else:
+        install = runtime_install_command(platform, which)
+        if offer(
+            "No docker command was found", install, "Install Docker Desktop, Colima, or Podman with its docker command."
+        ):
+            out("[PASS] container runtime installed")
+            if not which("docker"):
+                out("[FAIL] docker is still not on PATH. Open a new terminal, then run: fluffle setup")
+                return False
+        elif linux and (start := linux_start_after_install(install)):
+            out(f"[INFO] After installing, start it: {' '.join(start)}")
+            if start == DOCKER_SERVICE_START:
+                out(DOCKER_GROUP_HINT)
 
     if not which("docker"):
         return False
     running, detail = docker.check_daemon(context)
-    if not running and offer(
+    # Permission denied on Linux means the daemon is up but this user is not in the docker group yet.
+    denied = linux and "permission denied" in detail.lower()
+    if not running and denied:
+        out(f"[FAIL] The Docker daemon refused this user ({detail}).")
+    elif not running and offer(
         f"The Docker daemon is not reachable ({detail})",
-        runtime_start_command(which),
+        runtime_start_command(platform, which),
         "Start Docker Desktop, Colima, or Podman, then run fluffle setup again.",
     ):
         running, detail = docker.check_daemon(context)
@@ -142,11 +193,14 @@ def run_setup(
             ready = False
     if running:
         out(f"[PASS] Docker daemon {detail}")
+    if linux and not running and not which("podman"):
+        # Podman runs rootless and needs no group; Docker needs one for a user who is not root.
+        out(DOCKER_GROUP_HINT)
 
     if settings.is_file():
         out(f"[PASS] settings file: {settings}")
     else:
-        out("[INFO] No profiles.conf yet. Run `fluffle add <repository>` to create it and add your first repository.")
+        out(f"[INFO] No profiles.conf yet. Run `{NEXT_STEP_COMMAND}` to create it and add your first repository.")
 
     if running and not check_only:
         docker.build_image(context, image, source_dir)

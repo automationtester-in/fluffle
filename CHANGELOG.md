@@ -8,6 +8,15 @@
   `upstream`: absolute as given, otherwise from the current directory if the folder exists
   there, otherwise from `root`. Root-relative paths now work for `review` and `batch` from
   outside the root.
+- `fluffle setup` on Linux offers `sudo systemctl enable --now docker` after an apt install
+  and `systemctl --user enable --now podman.socket` for Podman, never `podman machine start`.
+  When the daemon refuses the user, it explains the `docker` group
+  (`sudo usermod -aG docker $USER`, then log out and back in or `newgrp docker`) instead of
+  offering a start command.
+- One onboarding path: the README quick start (`uv tool install fluffle` or
+  `pipx install fluffle`, `fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`),
+  `fluffle setup`'s new `Next step:` line, the `fluffle` home screen's **Get started** group,
+  and the dashboard's first-run note all name the same commands. A test keeps them in sync.
 - Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]] [--remove-fences]`.
   It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
   packs, and pinned Docker targets older than the cutoff (30 days by default), and old

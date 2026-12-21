@@ -10,10 +10,13 @@ image. A *profile* is one CodeRabbit account with its own sign-in and hourly tar
 
 With no arguments, `fluffle` groups common commands by task, including `setup`, `list`,
 `usage PROFILE`, and `batch FILE`. Below 72 columns, descriptions move under their commands.
+**Get started** lists the onboarding path in order: `fluffle setup`, `fluffle add <repo>`,
+`fluffle review <repo>`, then the dashboard. `fluffle setup`'s last line and the dashboard's
+first-run screen name the same next step, `fluffle add <repo>`.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. `--check` changes nothing. |
+| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. On Linux it offers `sudo systemctl enable --now docker` (Docker, when a `docker.service` unit exists) or `systemctl --user enable --now podman.socket` (Podman), never `podman machine start`, and explains the `docker` group when the daemon refuses the user. Ends with the next step: `fluffle add <repo>`, or `fluffle review <repo>` once a repository is mapped. `--check` changes nothing. |
 | Check the environment | `fluffle doctor` | Python, Docker, settings, and permissions. |
 | Validate settings | `fluffle check-config` (`check`) | Parses `profiles.conf` and prints mappings. Warns when a profile's target exceeds the plan CodeRabbit reports. |
 | Runner version | `fluffle coderabbit-version` | The CodeRabbit CLI version in the runner image (pinned in `image/Dockerfile`). |

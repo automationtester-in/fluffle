@@ -10,40 +10,36 @@ Status: preparing the first release (0.0.1). It is not on PyPI yet. See [Feature
 for what works today, including [known issues](docs/FEATURES.md#known-issues), and the
 [roadmap](ROADMAP.md) for what is next.
 
-## Automatic checks
+## Quick start
 
-[Set up offline checks once](docs/SCANNERS.md) to scan every repository reviewed
-with the same Fluffle state: Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep,
-Semgrep CE, Trivy and OSV-Scanner. Choose individual tools, cap concurrency and wait for
-available CPU and memory. Review summaries show actual time, resource use and any
-reported tokens and cost. The policy is optional. You can also try local PR-Agent
-and Aider checks on a frozen diff using your own model images. CodeRabbit remains the primary reviewer.
+You need Git, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+or [pipx](https://pipx.pypa.io/). Fluffle runs on macOS, Linux, and Windows and needs a
+Docker engine for Linux containers; `fluffle setup` offers to install and start one.
+
+```bash
+uv tool install fluffle                      # or: pipx install fluffle
+fluffle setup                                # check Git and Docker, build the runner image
+fluffle add ~/code/projects/service-one      # map the repository and sign in to CodeRabbit
+fluffle review ~/code/projects/service-one   # run a review
+```
+
+Fluffle is not on PyPI yet. Until the first release, run `uv tool install .` from a source
+checkout instead of the first line. Every later step is the same.
+
+`fluffle setup`, the `fluffle` home screen, and the dashboard's first-run screen all point to
+`fluffle add <repo>` as the next step. `fluffle add` asks before it writes any settings and offers
+CodeRabbit sign-in for a new profile. It picks the profile from the repository's GitHub owner
+through `gh`; without a signed-in GitHub CLI or a GitHub `origin`, add `--profile NAME`.
+Prefer a browser? After `fluffle setup`, run
+`fluffle dash --serve --open` and use **Provider setup**; it writes the same `profiles.conf`.
 
 ## Install
 
-You need Git and a running Docker engine that can use Linux containers. Fluffle requires Python
-3.11 or newer and supports macOS, Linux, and Windows. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
-for an isolated CLI installation. Install [GitHub CLI](https://cli.github.com/) and run
-`gh auth login` if you want Fluffle to infer a profile from a repository's GitHub owner.
-
-From a source checkout:
-
-```bash
-uv tool install .
-fluffle --version
-```
-
-After the first PyPI release, install or upgrade without cloning the repository:
-
-```bash
-uv tool install fluffle
-uv tool upgrade fluffle
-```
-
 If your shell cannot find the command, run `uv tool update-shell` and open a new terminal.
+Upgrade with `uv tool upgrade fluffle` or `pipx upgrade fluffle`.
 From a development checkout, run `uv run --locked fluffle --help`.
-
-Then prepare the machine:
+Install [GitHub CLI](https://cli.github.com/) and run `gh auth login` if you want Fluffle to infer
+a profile from a repository's GitHub owner.
 
 ```bash
 fluffle setup --check   # report what is missing
@@ -54,34 +50,34 @@ fluffle setup           # create ~/.fluffle, offer to install or start a runtime
 missing it shows the install or start command for your system (Homebrew with Colima on macOS,
 apt or dnf on Linux, winget on Windows) and asks before running it. `--yes` runs them without
 asking. The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
+When everything passes, setup ends with `Fluffle is ready. Next step: fluffle add <repo>`, or
+`fluffle review <repo>` once a repository is mapped.
 
-## Quick start
+On Linux, when the daemon installed by apt is not running, setup offers
+`sudo systemctl enable --now docker`. Using Docker without sudo needs your user in the `docker` group: run
+`sudo usermod -aG docker $USER`, then log out and back in (or run `newgrp docker`) and run
+`fluffle setup` again. Members of that group have root-level access to the machine. After a dnf
+install, Podman needs no daemon or group; if its `docker` command cannot reach Podman, setup
+offers `systemctl --user enable --now podman.socket`.
 
-There are two ways to start; both write the same `profiles.conf`.
+## Automatic checks
 
-**Dashboard:**
+[Set up offline checks once](docs/SCANNERS.md) to scan every repository reviewed
+with the same Fluffle state: Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep,
+Semgrep CE, Trivy and OSV-Scanner. Choose individual tools, cap concurrency and wait for
+available CPU and memory. Review summaries show actual time, resource use and any
+reported tokens and cost. The policy is optional. You can also try local PR-Agent
+and Aider checks on a frozen diff using your own model images. CodeRabbit remains the primary reviewer.
+
+## Everyday use
 
 ```bash
-fluffle setup
-fluffle dash --serve --open
-```
-
-In **Provider setup**, choose your repository root, create a CodeRabbit profile,
-and sign in using the displayed terminal command. Check a local Git checkout and
-map it to its default reviewer. Select reviewers explicitly when you start a
-saved review request. Open the request to read the original reports as they arrive.
-
-**Terminal:**
-
-```bash
-fluffle add ~/code/projects/service-one
 fluffle doctor
 fluffle review ~/code/projects/service-one --uncommitted --dry-run
 fluffle review ~/code/projects/service-one --uncommitted
 fluffle runs --last 5
 ```
 
-Fluffle prompts before creating settings and offers CodeRabbit sign-in for a new profile.
 Use `fluffle add <repo> --profile <name>` to choose a profile explicitly, for example when the
 repository has no GitHub `origin`. The dry run
 prints the container command without starting the review. Use the run ID with
@@ -91,6 +87,11 @@ was cancelled or its report is missing, it prints the retained log when availabl
 `fluffle prune` removed both, it says so and when.
 For a grouped attempt, the output distinguishes the recorded stop request, Docker
 confirmation, and the attempt's saved status. The worker records the final outcome.
+
+In the dashboard's **Provider setup**, choose your repository root, create a CodeRabbit
+profile, and sign in using the displayed terminal command. Check a local Git checkout and
+map it to its default reviewer. Select reviewers explicitly when you start a
+saved review request. Open the request to read the original reports as they arrive.
 
 With Colima, make sure the VM shares both the repository and the state directory.
 Use `fluffle --docker-context <context> doctor` to check a particular context.

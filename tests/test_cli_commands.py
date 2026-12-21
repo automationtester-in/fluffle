@@ -1756,6 +1756,25 @@ class SetupCommandTests(unittest.TestCase):
             found = cli._config_path(argparse.Namespace(config=None))
         self.assertNotEqual(found, Path("profiles.conf"))
 
+    def test_first_run_names_fluffle_add_as_the_next_step(self) -> None:
+        with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"Fluffle is ready. Next step: {cli.setup.NEXT_STEP_COMMAND}", cap.text)
+
+    def test_settings_without_a_mapped_repository_still_name_fluffle_add(self) -> None:
+        # The dashboard's "Save repository root" writes a settings file with no profiles or mappings.
+        root_only = self.ws.base / "root-only.conf"
+        root_only.write_text(f"root {self.ws.base}\n", encoding="utf-8")
+        rc, cap = run(["--config", str(root_only), "setup"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"Fluffle is ready. Next step: {cli.setup.NEXT_STEP_COMMAND}", cap.text)
+
+    def test_configured_machine_names_a_review_as_the_next_step(self) -> None:
+        rc, cap = run(self.ws.argv("setup"))
+        self.assertEqual(rc, 0)
+        self.assertIn(f"Fluffle is ready. Next step: {cli.setup.REVIEW_COMMAND}", cap.text)
+
     def test_not_ready_exits_one_and_says_what_to_do(self) -> None:
         self.run_setup.return_value = False
         rc, cap = run(self.ws.argv("setup", "--check"))

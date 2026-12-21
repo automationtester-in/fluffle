@@ -95,17 +95,71 @@ class RuntimeInstallCommandTests(unittest.TestCase):
 
 
 class RuntimeStartCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch("fluffle.setup.docker_service_installed", return_value=True)
+        self.service_installed = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_colima_is_started_when_present(self) -> None:
-        self.assertEqual(setup.runtime_start_command(tools("colima")), ["colima", "start"])
+        self.assertEqual(setup.runtime_start_command("darwin", tools("colima")), ["colima", "start"])
 
     def test_colima_is_preferred_over_podman(self) -> None:
-        self.assertEqual(setup.runtime_start_command(tools("colima", "podman")), ["colima", "start"])
+        self.assertEqual(setup.runtime_start_command("darwin", tools("colima", "podman")), ["colima", "start"])
 
     def test_podman_machine_is_started_when_colima_is_missing(self) -> None:
-        self.assertEqual(setup.runtime_start_command(tools("podman")), ["podman", "machine", "start"])
+        self.assertEqual(setup.runtime_start_command("darwin", tools("podman")), ["podman", "machine", "start"])
 
     def test_no_runtime_gives_none(self) -> None:
-        self.assertIsNone(setup.runtime_start_command(tools()))
+        self.assertIsNone(setup.runtime_start_command("darwin", tools()))
+
+    def test_linux_docker_is_started_with_systemd(self) -> None:
+        self.assertEqual(
+            setup.runtime_start_command("linux", tools("systemctl")),
+            ["sudo", "systemctl", "enable", "--now", "docker"],
+        )
+
+    def test_linux_podman_starts_its_socket_and_never_a_machine(self) -> None:
+        command = setup.runtime_start_command("linux", tools("podman", "systemctl"))
+        self.assertEqual(command, ["systemctl", "--user", "enable", "--now", "podman.socket"])
+        self.assertNotIn("machine", command)
+
+    def test_linux_without_a_docker_service_unit_gives_none(self) -> None:
+        # Docker Desktop for Linux runs as a user service; `sudo systemctl ... docker` would fail there.
+        self.service_installed.return_value = False
+        self.assertIsNone(setup.runtime_start_command("linux", tools("systemctl")))
+
+    def test_linux_without_systemd_gives_none(self) -> None:
+        self.assertIsNone(setup.runtime_start_command("linux", tools()))
+
+    def test_returned_commands_are_copies(self) -> None:
+        setup.runtime_start_command("linux", tools("systemctl")).append("changed")
+        self.assertEqual(setup.DOCKER_SERVICE_START, ["sudo", "systemctl", "enable", "--now", "docker"])
+
+
+class DockerServiceInstalledTests(unittest.TestCase):
+    def test_finds_a_unit_file_in_any_known_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp) / "docker.service"
+            missing = Path(tmp) / "missing.service"
+            with mock.patch.object(setup, "DOCKER_UNIT_PATHS", (missing, unit)):
+                self.assertFalse(setup.docker_service_installed())
+                unit.write_text("[Unit]\n", encoding="utf-8")
+                self.assertTrue(setup.docker_service_installed())
+
+
+class LinuxStartAfterInstallTests(unittest.TestCase):
+    def test_apt_docker_io_is_started_with_systemd(self) -> None:
+        install = setup.runtime_install_command("linux", tools("apt-get"))
+        self.assertEqual(setup.linux_start_after_install(install), ["sudo", "systemctl", "enable", "--now", "docker"])
+
+    def test_dnf_podman_docker_starts_the_podman_socket(self) -> None:
+        install = setup.runtime_install_command("linux", tools("dnf"))
+        self.assertEqual(
+            setup.linux_start_after_install(install), ["systemctl", "--user", "enable", "--now", "podman.socket"]
+        )
+
+    def test_no_install_command_gives_none(self) -> None:
+        self.assertIsNone(setup.linux_start_after_install(None))
 
 
 class RunSetupTests(unittest.TestCase):
@@ -125,6 +179,7 @@ class RunSetupTests(unittest.TestCase):
         self.subprocess_run = self._patch("fluffle.setup.subprocess.run", return_value=_done(0))
         self.check_daemon = self._patch("fluffle.setup.docker.check_daemon", return_value=(True, "29.0"))
         self.build_image = self._patch("fluffle.setup.docker.build_image", return_value=None)
+        self.service_installed = self._patch("fluffle.setup.docker_service_installed", return_value=True)
 
     def _patch(self, target: str, **kwargs: object) -> mock.MagicMock:
         patcher = mock.patch(target, **kwargs)
@@ -327,7 +382,7 @@ class RunSetupTests(unittest.TestCase):
 
     def test_daemon_still_down_after_start_fails(self) -> None:
         self.check_daemon.side_effect = [(False, "down"), (False, "still down")]
-        self.assertFalse(self.run_setup(which=tools("git", "docker", "podman")))
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "podman"), platform="darwin"))
         self.subprocess_run.assert_called_once_with(["podman", "machine", "start"], check=False)
         self.assertLine("[FAIL] The Docker daemon is still not reachable: still down")
         self.assertNotIn("[PASS] Docker daemon 29.0", self.lines)
@@ -368,6 +423,112 @@ class RunSetupTests(unittest.TestCase):
         self.assertLine("[FAIL] The Docker daemon is not reachable (down). Run: colima start")
         self.build_image.assert_not_called()
 
+    # Linux runtime: start the daemon after apt or dnf, explain the docker group, never `podman machine`
+
+    def _after_install(self, *found: str) -> Callable[[str], str | None]:
+        """A which() where docker (and anything in found) appears once the install command has run."""
+        before = tools("git", *[name for name in found if name in {"apt-get", "dnf", "systemctl"}])
+        after = tools("git", "docker", *found)
+        return lambda name: (after if self.subprocess_run.called else before)(name)
+
+    def test_apt_install_then_starts_the_docker_service(self) -> None:
+        self.check_daemon.side_effect = [(False, "Cannot connect to the Docker daemon"), (True, "29.0")]
+        self.assertTrue(self.run_setup(which=self._after_install("apt-get", "systemctl")))
+        self.assertEqual(
+            self.asked,
+            [
+                "No docker command was found. Run `sudo apt-get install -y docker.io` now?",
+                "The Docker daemon is not reachable (Cannot connect to the Docker daemon). "
+                "Run `sudo systemctl enable --now docker` now?",
+            ],
+        )
+        self.assertEqual(
+            self.subprocess_run.call_args_list,
+            [
+                mock.call(["sudo", "apt-get", "install", "-y", "docker.io"], check=False),
+                mock.call(["sudo", "systemctl", "enable", "--now", "docker"], check=False),
+            ],
+        )
+        self.assertLine("[PASS] Docker daemon 29.0")
+        self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
+
+    def test_apt_install_with_permission_denied_explains_the_docker_group(self) -> None:
+        denied = "permission denied while trying to connect to the Docker daemon socket"
+        self.check_daemon.return_value = (False, denied)
+        self.assertFalse(self.run_setup(which=self._after_install("apt-get", "systemctl")))
+        self.subprocess_run.assert_called_once_with(["sudo", "apt-get", "install", "-y", "docker.io"], check=False)
+        self.assertEqual(len(self.asked), 1)
+        self.assertLine(f"[FAIL] The Docker daemon refused this user ({denied}).")
+        self.assertLine(setup.DOCKER_GROUP_HINT)
+        self.assertIn("sudo usermod -aG docker $USER", setup.DOCKER_GROUP_HINT)
+        self.assertIn("newgrp docker", setup.DOCKER_GROUP_HINT)
+        self.assertIn("log out and back in", setup.DOCKER_GROUP_HINT)
+        self.build_image.assert_not_called()
+
+    def test_linux_without_a_docker_service_unit_gives_manual_steps(self) -> None:
+        self.service_installed.return_value = False
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "systemctl")))
+        self.assertEqual(self.asked, [])
+        self.subprocess_run.assert_not_called()
+        self.assertLine(
+            "[FAIL] The Docker daemon is not reachable (down). "
+            "Start Docker Desktop, Colima, or Podman, then run fluffle setup again."
+        )
+
+    def test_linux_daemon_still_down_after_start_explains_the_docker_group(self) -> None:
+        self.check_daemon.side_effect = [(False, "down"), (False, "still down")]
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "systemctl")))
+        self.subprocess_run.assert_called_once_with(["sudo", "systemctl", "enable", "--now", "docker"], check=False)
+        self.assertEqual(self.lines.count(setup.DOCKER_GROUP_HINT), 1)
+
+    def test_dnf_install_then_starts_the_podman_socket_without_a_machine_or_group(self) -> None:
+        self.check_daemon.side_effect = [(False, "down"), (True, "5.0")]
+        self.assertTrue(self.run_setup(which=self._after_install("dnf", "podman", "systemctl")))
+        self.assertEqual(
+            self.subprocess_run.call_args_list,
+            [
+                mock.call(["sudo", "dnf", "install", "-y", "podman-docker"], check=False),
+                mock.call(["systemctl", "--user", "enable", "--now", "podman.socket"], check=False),
+            ],
+        )
+        self.assertFalse(any("podman machine" in line for line in [*self.asked, *self.lines]))
+        self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
+
+    def test_linux_podman_still_down_gives_no_docker_group_hint(self) -> None:
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "podman"), check_only=True))
+        self.assertLine(
+            "[FAIL] The Docker daemon is not reachable (down). Run: systemctl --user enable --now podman.socket"
+        )
+        self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
+
+    def test_declined_apt_install_prints_the_start_command_and_the_docker_group(self) -> None:
+        self.answer = False
+        self.assertFalse(self.run_setup(which=tools("git", "apt-get")))
+        self.assertLine("[INFO] After installing, start it: sudo systemctl enable --now docker")
+        self.assertLine(setup.DOCKER_GROUP_HINT)
+
+    def test_dnf_check_mode_prints_the_podman_socket_and_no_docker_group(self) -> None:
+        self.assertFalse(self.run_setup(which=tools("git", "dnf"), check_only=True))
+        self.assertLine("[INFO] After installing, start it: systemctl --user enable --now podman.socket")
+        self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
+
+    def test_declined_install_off_linux_has_no_linux_steps(self) -> None:
+        self.answer = False
+        self.assertFalse(self.run_setup(which=tools("git", "brew"), platform="darwin"))
+        self.assertFalse(any(line.startswith("[INFO] After installing") for line in self.lines))
+        self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
+
+    def test_permission_denied_off_linux_offers_the_start_command(self) -> None:
+        self.check_daemon.side_effect = [(False, "permission denied"), (True, "29.0")]
+        self.assertTrue(self.run_setup(which=tools("git", "docker", "colima"), platform="darwin"))
+        self.subprocess_run.assert_called_once_with(["colima", "start"], check=False)
+
+    def test_running_linux_daemon_gives_no_docker_group_hint(self) -> None:
+        self.assertTrue(self.run_setup())
+        self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
+
     # profiles.conf
 
     def test_present_settings_file_is_reported(self) -> None:
@@ -382,7 +543,9 @@ class RunSetupTests(unittest.TestCase):
 
     def test_absent_settings_file_is_information_not_a_failure(self) -> None:
         self.assertTrue(self.run_setup())
-        self.assertTrue(any(line.startswith("[INFO] No profiles.conf yet.") for line in self.lines))
+        self.assertLine(
+            "[INFO] No profiles.conf yet. Run `fluffle add <repo>` to create it and add your first repository."
+        )
 
     # Runner image
 

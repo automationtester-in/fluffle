@@ -51,6 +51,11 @@ requests and their available controls.
 
 ## Provider and repository setup
 
+Until a profile exists, Provider setup opens above the overview with a note naming the
+terminal path, `fluffle setup` then `fluffle add <repo>`, the same next step `fluffle setup`
+prints. The forms below it replace the `fluffle add` step; `fluffle setup` still prepares
+Docker and the runner image.
+
 Open **Profiles** (Provider setup) to add a named CodeRabbit profile and set its local
 hourly target. If this is your first live dashboard, choose the folder that
 contains your Git checkouts. Fluffle writes the settings when you save the root.
