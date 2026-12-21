@@ -80,7 +80,7 @@ def linux_start_after_install(install: list[str] | None) -> list[str] | None:
     """On Linux, the start command to show for an apt or dnf runtime install that has not run yet, or None."""
     if install is None:
         return None
-    return list(DOCKER_SERVICE_START if "docker.io" in install else PODMAN_SOCKET_START)
+    return list(DOCKER_SERVICE_START if "apt-get" in install else PODMAN_SOCKET_START)
 
 
 def run_setup(
