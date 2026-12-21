@@ -16,7 +16,7 @@ from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import NamedTuple
 
-from fluffle import __version__, docker, policy
+from fluffle import __version__, docker, onboard, policy
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
@@ -49,7 +49,8 @@ class Selection:
 
 
 def select_repo(config: Config, repo_arg: str, profile_override: str | None = None) -> Selection:
-    repo = Path(repo_arg).expanduser()
+    # The shared lookup: absolute as-is, else from the current directory if it exists there, else from the root.
+    repo = onboard.locate_repo(config.root, repo_arg, Path.cwd())
     if not repo.is_dir():
         raise ConfigError(f"repository path does not exist: {repo_arg}")
     repo = repo.resolve()

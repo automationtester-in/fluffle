@@ -2224,5 +2224,69 @@ class PruneCommandTests(unittest.TestCase):
         self.assertIn("fluffle prune --dry-run", output.text)
 
 
+class PathLookupTests(unittest.TestCase):
+    """Every repository argument is taken as-is if absolute, else from here if it exists, else from the root."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.repo = self.ws.root / "projects/app"
+        self.mount = f"type=bind,source={self.repo},target=/repo"
+        # The workspace's base folder holds the root, so running from there is running from outside it.
+        self.enterContext(contextlib.chdir(self.ws.base))
+
+    def test_review_takes_a_root_relative_path_from_outside_the_root(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as launch,
+        ):
+            rc, cap = run(self.ws.argv("review", "projects/app"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertTrue(any(part.startswith(self.mount) for part in launch.call_args.args[0]))
+
+    def test_batch_takes_root_relative_job_paths_from_outside_the_root(self) -> None:
+        jobs = self.ws.base / "jobs.txt"
+        jobs.write_text("projects/app\n", encoding="utf-8")
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as launch,
+        ):
+            rc, cap = run(self.ws.argv("batch", str(jobs)))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertTrue(any(part.startswith(self.mount) for part in launch.call_args.args[0]))
+
+    def test_request_start_takes_a_root_relative_path_from_outside_the_root(self) -> None:
+        with (
+            mock.patch.object(cli.docker, "active_context", return_value="active-ctx"),
+            mock.patch.object(cli.grouped, "GroupedReviews") as factory,
+        ):
+            factory.return_value.create.return_value = ({"id": "req-saved"}, [])
+            factory.return_value.execute.return_value = 0
+            rc, cap = run(self.ws.argv("request", "start", "projects/app", "--base", "HEAD", "--profile", "team-a"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertEqual(factory.return_value.create.call_args.args[0], str(self.repo))
+
+    def test_add_takes_a_root_relative_path_from_outside_the_root(self) -> None:
+        rc, cap = run(self.ws.argv("add", "projects/app"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertIn("Already onboarded", cap.text)
+
+    def test_upstream_takes_a_root_relative_path_from_outside_the_root(self) -> None:
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as launch,
+        ):
+            rc, cap = run(self.ws.argv("upstream", "--repo", "projects/app", "team-a", "--", "code", "show"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertTrue(any(part.startswith(self.mount) for part in launch.call_args.args[0]))
+
+    def test_a_folder_here_wins_over_the_root_and_must_still_be_inside_it(self) -> None:
+        self.ws.add_repo("../projects/app")  # the same relative path, but under the current directory
+        for argv in (("review", "projects/app"), ("add", "projects/app")):
+            with self.subTest(command=argv[0]):
+                rc, cap = run(self.ws.argv(*argv))
+                self.assertEqual(rc, 2)
+                self.assertIn("root", cap.errtext)
+
+
 if __name__ == "__main__":
     unittest.main()

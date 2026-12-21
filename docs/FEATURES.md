@@ -32,6 +32,11 @@ With no arguments, `fluffle` groups common commands by task, including `setup`, 
 
 Owner detection works for GitHub remotes only. For any other remote, pass `--profile`.
 
+A repository path means the same thing to `add`, `review`, `batch` jobs, `request start`, and
+`upstream --repo`: an absolute path is used as given; a relative path is taken from the current
+directory when that folder exists there, and otherwise from the configured `root`. The result
+must be inside `root`.
+
 Profile names are case-insensitively reserved when they would share Fluffle's internal state
 folders. In particular, `evidence` is reserved for structured review evidence.
 
@@ -144,8 +149,6 @@ and runner evidence keep the underlying result for each attempt.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- Root-relative paths work for `request start` and `add` but not for `review` and `batch`
-  run from outside the root. Use absolute paths.
 - CodeRabbit containers have no CPU, memory, or process limits. The limits in the
   [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
 

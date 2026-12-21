@@ -108,6 +108,11 @@ The `root` record in `profiles.conf` is the parent directory for the repositorie
 If you move that directory, update `root` and keep each `repo` path relative to it. You can
 move the Fluffle source checkout independently of this setting.
 
+Commands that take a repository path (`add`, `review`, `batch` jobs, `request start`, and
+`upstream --repo`) look it up the same way. An absolute path is used as given. A relative path
+is taken from the current directory if that folder exists there, otherwise from `root`, so
+`fluffle review projects/app` works from any directory. The repository must be inside `root`.
+
 ### Onboarding with GitHub
 
 `fluffle add <repo>` reads the repository's `origin` remote and your GitHub accounts from `gh`.
@@ -325,7 +330,7 @@ Put the jobs in a file (outside the repository if it names your repositories), o
 fluffle batch jobs.txt --jobs 4
 ```
 
-Each non-empty, non-comment line has the form `<repository-path> [--profile NAME] [CodeRabbit options...]`. The profile override, when present, must immediately follow the repository path. Quote paths or option values containing spaces with single or double quotes. On Windows, the jobs file preserves backslashes in drive and UNC paths. Fluffle sends each submitted job to its selected profile. Pass `--wait` to hold jobs at the local hourly target. Use a positive worker count with `--jobs`. Use `fluffle review` for Fluffle options such as `--dry-run` and `--preflight`. Ctrl+C cancels waiting jobs and asks Docker to stop active reviews. The batch summary includes completed results and per-job exit codes.
+Each non-empty, non-comment line has the form `<repository-path> [--profile NAME] [CodeRabbit options...]`. The profile override, when present, must immediately follow the repository path. A relative repository path is taken from the current directory if it exists there, otherwise from `root`. Quote paths or option values containing spaces with single or double quotes. On Windows, the jobs file preserves backslashes in drive and UNC paths. Fluffle sends each submitted job to its selected profile. Pass `--wait` to hold jobs at the local hourly target. Use a positive worker count with `--jobs`. Use `fluffle review` for Fluffle options such as `--dry-run` and `--preflight`. Ctrl+C cancels waiting jobs and asks Docker to stop active reviews. The batch summary includes completed results and per-job exit codes.
 
 Linked git worktrees are supported. The runner mounts the shared `.git` directory read-only at its own path, so a worktree reviews like any repository.
 
