@@ -210,11 +210,13 @@ In order.
    entrypoint reads, not as a container environment variable (Docker keeps those in
    `docker inspect`).
    AC: a canary-key test finds the key nowhere in captured argv, `docker inspect` output, or the
-   state folder.
+   state folder. `login` and `upstream` refuse `--api-key`, whose value would reach `docker` argv.
 10. [x] **Git config from the reviewed checkout.** Decide and document the trust model: repo-local
     Git settings (for example `core.fsmonitor`) can run commands when Git runs on that
     checkout. Harden Fluffle's own host Git calls and the runner's Git environment.
     AC: a test checkout with a hostile `core.fsmonitor` runs nothing during review or capture.
+    The model covers every populated submodule's config and signature programs; host and runner
+    tests use hostile nested and embedded submodules and a signed HEAD.
 11. [ ] **Dashboard scale.** Paginate history and evidence instead of rereading everything every
     4 seconds. The browser renders 25 finished standalone runs per page, but each live
     refresh still reads and transfers the full history and evidence. Server-side pagination

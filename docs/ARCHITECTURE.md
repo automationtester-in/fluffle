@@ -172,18 +172,31 @@ Removal records are written even when a later prune stage fails.
   which is its job.
 - Git config trust model. Fluffle trusts your Git installation, your system and global Git config,
   and the environment you start it with. It does not trust config that lives in a reviewed
-  checkout: `.git/config`, `config.worktree`, and every file they include. Such settings can name
-  programs that Git starts on its own, so neither host Git calls nor the runner run them.
+  checkout: `.git/config`, `config.worktree`, every file they include, and the same files of each
+  populated submodule at any depth (`.git/modules/<name>/config`, nested `modules/` folders, or a
+  submodule's own `.git` folder). Such settings can name programs that Git starts on its own, so
+  neither host Git calls nor the runner run them.
   - Every host Git call takes its environment from `gitenv.git_checkout_environment()`, which adds
     `GIT_CONFIG_COUNT` overrides (they win over every config file): `core.fsmonitor=false`,
     `core.hooksPath` set to the null device, `core.pager=cat`, empty `core.askPass` and
-    `credential.helper`, `protocol.allow=never`, `gc.auto=0`, and `maintenance.auto=false`, plus
+    `credential.helper`, `protocol.allow=never`, `gc.auto=0`, `maintenance.auto=false`,
+    `log.showSignature=false`, `gpg.program`, `gpg.ssh.program`, and `gpg.x509.program` set to
+    `false`, `commit.gpgSign=false`, `tag.gpgSign=false`, and `submodule.recurse=false`, plus
     `GIT_TERMINAL_PROMPT=0` and `GIT_NO_LAZY_FETCH=1`. A unit test checks that every `git`
     subprocess in `src/fluffle` passes an explicit environment.
   - Commands that read working files (`status` in capture and the file-count warning, `add` in
     the private capture index) also empty `clean`, `smudge`, and `process`, and clear `required`,
-    for each filter driver defined in the checkout's local or worktree config. Drivers from your
-    global config, such as Git LFS, are left alone; LFS content is still refused for saved requests.
+    for each filter driver defined in the checkout's local or worktree config. `status` and `add`
+    start Git inside each submodule, where that submodule's own config applies, so
+    `gitenv.untrusted_filter_drivers` also reads it: for every gitlink in the index whose `.git`
+    resolves (`git rev-parse --resolve-git-dir`, the check Git uses before entering), it reads the
+    submodule's local and worktree config with `git -C <submodule> --git-dir=.git config`, as Git's
+    own child process would, and follows that submodule's gitlinks in turn. Nothing in a submodule
+    is run (no `git submodule foreach`), and each folder is read once. Git passes `GIT_CONFIG_COUNT`
+    to the Git processes it starts in submodules, so the same overrides disable those drivers there.
+    The file-count warning also passes `--ignore-submodules=dirty`, so it never enters a submodule.
+    Drivers from your global config, such as Git LFS, are left alone; LFS content is still refused
+    for saved requests.
     The lookup uses `git config --show-scope`, and the overrides travel in `GIT_CONFIG_COUNT`, so Fluffle
     needs Git 2.31 or newer (`fluffle setup` checks the
     version). If it fails, saving a request stops with an error and the file-count warning skips
@@ -193,11 +206,15 @@ Removal records are written even when a later prune stage fails.
     config, an empty template, and no global or system config.
   - The runner entrypoint applies the same overrides inside the container before admission, so
     the CodeRabbit CLI's Git commands inherit them. Filter drivers from the checkout's config are
-    disabled, and its `diff.<driver>.textconv` commands are replaced with `cat`. Git cannot switch
-    off an external diff command through config, so a checkout whose own config sets
-    `diff.external` or `diff.<driver>.command` is refused with exit code 64 before it uses a slot.
+    disabled, and its `diff.<driver>.textconv` commands are replaced with `cat`. It walks populated
+    submodules the same way as the host and handles each one's config alike. Git cannot switch
+    off an external diff command through config, so a checkout whose own config, or a submodule's,
+    sets `diff.external` or `diff.<driver>.command` is refused with exit code 64 before it uses a slot.
     A saved request (`fluffle request start`) reviews a restored copy without that config. If the
-    runner cannot read the checkout's config, it also refuses with exit code 64.
+    runner cannot read the config or index of the checkout or of a submodule it would enter, it
+    also refuses with exit code 64.
+  - `review` (`review.reject_state_inside_checkout`), `upstream --repo`, and grouped requests refuse
+    a checkout that contains the state folder, which holds every profile's sign-in and API key files.
 - The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a random
   per-launch token on every endpoint. The initial URL carries the token; the page sends it in a
   request header to APIs, reports, and logs. POST requests also require an exact same-origin
@@ -222,7 +239,9 @@ Removal records are written even when a later prune stage fails.
   review first calls `State.sweep_api_keys`, which removes folders older than an hour whose
   process is gone (left by a hard kill). The entrypoint reads the file and passes `--api-key` to
   CodeRabbit inside the container. The key is never in the `docker` argv, `docker inspect`,
-  evidence, the run index, or logs, and no state file holds it after the review.
+  evidence, the run index, or logs, and no state file holds it after the review. `login` and
+  `upstream` pass their arguments to `docker run`, so `cli.reject_api_key_args` refuses
+  `--api-key` there.
 - State directories and files are created with owner-only modes (0700/0600) on first use,
   including `fluffle request start` and `fluffle dash`. The `dashboard.html` snapshot is written
   atomically and replaced with a private file if an older permissive copy exists.

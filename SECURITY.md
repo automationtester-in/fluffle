@@ -29,15 +29,22 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   temporary folder private. The browser can retain the dashboard URL in its history.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
   sends to CodeRabbit, and they have network access.
-- Git config inside a reviewed checkout (`.git/config`, `config.worktree`, and the files they
-  include) is untrusted. Your Git installation, system and global config, and environment are
-  trusted. Fluffle's host Git calls and the runner override the settings that make Git start a
-  program: `core.fsmonitor`, hooks, the pager, askpass and credential helpers, transports, and
-  automatic maintenance. They also disable filter drivers and textconv commands defined in the
-  checkout's own config. The runner refuses a checkout whose own config sets an external diff
-  command (`diff.external` or `diff.<driver>.command`) or whose config it cannot read. Fluffle
-  needs Git 2.31 or newer for this. Git LFS and other drivers from your global
-  config still run inside the runner when CodeRabbit runs Git there.
+- Git config inside a reviewed checkout is untrusted: `.git/config`, `config.worktree`, the files
+  they include, and the same files of every populated submodule at any depth, whether its Git
+  directory is under `.git/modules/` or is the submodule's own `.git` folder. Your Git installation,
+  system and global config, and environment are trusted. Fluffle's host Git calls and the runner
+  override the settings that make Git start a program: `core.fsmonitor`, hooks, the pager, askpass
+  and credential helpers, transports, signature programs (`gpg.program`, `gpg.ssh.program`,
+  `gpg.x509.program`, with `log.showSignature` off), and automatic maintenance. They also disable
+  filter drivers and textconv commands defined in the checkout's or a submodule's own config. The
+  overrides are environment settings, so Git applies them to the Git commands it starts inside
+  submodules too. Fluffle reads submodule config files; it never runs `git submodule foreach`.
+  The runner refuses a checkout whose own config, or a submodule's, sets an external diff command
+  (`diff.external` or `diff.<driver>.command`) or cannot be read. Fluffle needs Git 2.31 or newer
+  for this. Git LFS and other drivers from your global config still run inside the runner when
+  CodeRabbit runs Git there.
+- `fluffle review`, `fluffle upstream --repo`, and grouped requests refuse a checkout that contains
+  the state folder, because the runner would mount every profile's sign-in and API key files with it.
 - Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/profiles.conf`. Fluffle does not
   discover a `profiles.conf` in the current directory.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state
@@ -55,7 +62,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   CodeRabbit receives the key as `--api-key`, so on a Linux host other local processes can see it in
   the container process's command line while the review runs. The deprecated `--api-key VALUE`
   also stays in shell history and Fluffle's own process list. The browser sign-in flow avoids these
-  exposures.
+  exposures. `fluffle login` and `fluffle upstream` refuse `--api-key`, because their arguments go
+  to the `docker` command line.
 
 If a credential leaks, revoke it with the provider, sign in again, and remove the exposed
 material from any shared Git history or copies.

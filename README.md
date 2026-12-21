@@ -237,6 +237,8 @@ When using a key, keep these limits in mind.
 3. `--api-key VALUE` still works but is deprecated: the key stays in your shell history and in
    Fluffle's own process list. Fluffle prints a warning and delivers the key through the private
    file. A `batch` jobs file that contains `--api-key` contains the key; keep such files private.
+4. `fluffle login` and `fluffle upstream` refuse `--api-key`, because their arguments go to the
+   `docker` command line. Give a review its key as shown above, or sign the profile in through the browser.
 
 If a login stops working, `fluffle status <profile>` shows it as not signed in. Sign in again, or pass a current API key.
 
@@ -432,9 +434,10 @@ Fluffle mounts the repository and the chosen profile's credentials read-only dur
 and the profile's report folder read-write. The container has a read-only root filesystem, drops
 Linux capabilities, and uses no Docker socket. It has network access, because CodeRabbit needs it,
 and no CPU or memory limits. This protects your machine from the container; it does not limit what
-CodeRabbit receives. Fluffle and the runner ignore programs named by the checkout's own Git config
-(fsmonitor, hooks, filters, textconv) and refuse a checkout whose config sets an external diff
-command. CodeRabbit receives review input, and reports can contain source excerpts. Treat
+CodeRabbit receives. Fluffle and the runner ignore programs named by the Git config of the checkout
+or any of its submodules (fsmonitor, hooks, filters, textconv, signature programs) and refuse a
+checkout whose config sets an external diff command. They refuse a checkout that contains the state
+folder. CodeRabbit receives review input, and reports can contain source excerpts. Treat
 `~/.fluffle/state`, logs, and dashboard screenshots as private.
 
 The dashboard listens on loopback. Use the live dashboard from the machine running Fluffle.

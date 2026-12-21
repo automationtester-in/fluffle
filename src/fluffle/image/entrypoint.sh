@@ -5,42 +5,33 @@
 set -euo pipefail
 umask 077
 
-# Repository config is untrusted: settings in the mounted checkout's .git/config (and the files it includes)
-# can name programs that Git, or CodeRabbit through Git, would run. GIT_CONFIG_COUNT entries win over every
-# config file, so pin the settings that start programs and disable the checkout's own filter and diff drivers.
+# Repository config is untrusted: settings in the mounted checkout's .git/config (and the files it includes), and in
+# every populated submodule's Git dir, can name programs that Git, or CodeRabbit through Git, would run.
+# GIT_CONFIG_COUNT entries win over every config file, and Git passes them on to the Git processes it starts inside
+# submodules, so pin the settings that start programs and disable the checkout's own filter and diff drivers.
 git_config_count=0
 add_git_config() {
   export "GIT_CONFIG_KEY_${git_config_count}=$1" "GIT_CONFIG_VALUE_${git_config_count}=$2"
   git_config_count=$((git_config_count + 1))
   export GIT_CONFIG_COUNT="$git_config_count"
 }
-harden_git() {
+refuse_unreadable_checkout() {
+  echo "Could not read this checkout's Git config (git exit $1), so its filter and diff programs cannot be" \
+    "disabled. Fix the repository's Git config, then retry." >&2
+  exit 64
+}
+# Disable the filter and diff drivers that one repository's own config defines. Arguments select the repository.
+disable_checkout_drivers() {
   local scope name driver listing entry status=0 index
   local -a entries
-  add_git_config safe.directory /repo
-  add_git_config core.fsmonitor false
-  add_git_config core.hooksPath /dev/null
-  add_git_config core.pager cat
-  add_git_config core.askPass ''
-  add_git_config core.sshCommand ssh
-  add_git_config credential.helper ''
-  add_git_config gc.auto 0
-  add_git_config maintenance.auto false
-  export GIT_TERMINAL_PROMPT=0
-  # Without a /repo folder there is no checkout config to read.
-  [[ -d /repo ]] || return 0
   listing=$(mktemp /tmp/git-config-scopes.XXXXXX)
-  timeout 60 git -C /repo config -z --show-scope --name-only --get-regexp '^(diff|filter)\.' > "$listing" 2>/dev/null ||
+  timeout 60 git "$@" config -z --show-scope --name-only --get-regexp '^(diff|filter)\.' > "$listing" 2>/dev/null ||
     status=$?
   # Exit status 1 means no matching settings. Anything else means the checkout's own drivers are unknown, so fail closed.
   entries=()
   while IFS= read -r -d '' entry; do entries+=("$entry"); done < "$listing"
   rm -f "$listing"
-  if (( status != 0 && status != 1 )); then
-    echo "Could not read this checkout's Git config (git exit $status), so its filter and diff programs cannot be" \
-      "disabled. Fix the repository's Git config, then retry." >&2
-    exit 64
-  fi
+  if (( status != 0 && status != 1 )); then refuse_unreadable_checkout "$status"; fi
   for ((index = 0; index + 1 < ${#entries[@]}; index += 2)); do
     scope="${entries[index]}"
     name="${entries[index + 1]}"
@@ -59,6 +50,64 @@ harden_git() {
         add_git_config "filter.${driver}.process" ''
         add_git_config "filter.${driver}.required" false ;;
     esac
+  done
+}
+# Print, NUL-separated, the working folders of the submodules Git would enter from one repository: gitlinks in its
+# index whose .git resolves to a repository. Git runs there with GIT_DIR=.git. Arguments select the repository.
+populated_submodules() {
+  local top listing entry folder status=0
+  top=$(timeout 60 git "$@" rev-parse --show-toplevel 2>/dev/null) || refuse_unreadable_checkout "$?"
+  listing=$(mktemp /tmp/git-gitlinks.XXXXXX)
+  timeout 60 git "$@" ls-files --stage -z --full-name -- :/ > "$listing" 2>/dev/null || status=$?
+  if (( status != 0 )); then rm -f "$listing"; refuse_unreadable_checkout "$status"; fi
+  while IFS= read -r -d '' entry; do
+    [[ "$entry" == "160000 "* ]] || continue
+    folder="$top/${entry#*$'\t'}"
+    if git rev-parse --resolve-git-dir "$folder/.git" >/dev/null 2>&1; then printf '%s\0' "$folder"; fi
+  done < "$listing"
+  rm -f "$listing"
+}
+harden_git() {
+  local folder key found entry
+  local -a pending
+  local -A seen=()
+  add_git_config safe.directory /repo
+  add_git_config core.fsmonitor false
+  add_git_config core.hooksPath /dev/null
+  add_git_config core.pager cat
+  add_git_config core.askPass ''
+  add_git_config core.sshCommand ssh
+  add_git_config credential.helper ''
+  add_git_config gc.auto 0
+  add_git_config maintenance.auto false
+  # Nothing here signs or checks signatures, so a signature in `git log` starts no program.
+  add_git_config log.showSignature false
+  add_git_config gpg.program false
+  add_git_config gpg.ssh.program false
+  add_git_config gpg.x509.program false
+  add_git_config commit.gpgSign false
+  add_git_config tag.gpgSign false
+  add_git_config submodule.recurse false
+  export GIT_TERMINAL_PROMPT=0
+  # Without a /repo folder there is no checkout config to read.
+  [[ -d /repo ]] || return 0
+  disable_checkout_drivers -C /repo
+  # An empty or non-Git /repo has no index, so no submodule to enter.
+  [[ "$(git -C /repo rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 0
+  # Each submodule's own config applies inside it, at any depth. Each folder is read once, so a loop stops.
+  pending=("/repo")
+  while (( ${#pending[@]} > 0 )); do
+    folder="${pending[-1]}"
+    unset 'pending[-1]'
+    key=$(realpath -- "$folder")
+    [[ -z "${seen[$key]+set}" ]] || continue
+    seen[$key]=1
+    if [[ "$folder" != /repo ]]; then disable_checkout_drivers -C "$folder" --git-dir=.git; fi
+    found=$(mktemp /tmp/git-submodules.XXXXXX)
+    if [[ "$folder" == /repo ]]; then populated_submodules -C /repo > "$found"
+    else populated_submodules -C "$folder" --git-dir=.git > "$found"; fi
+    while IFS= read -r -d '' entry; do pending+=("$entry"); done < "$found"
+    rm -f "$found"
   done
 }
 
