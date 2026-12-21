@@ -481,7 +481,7 @@ for building and verifying distributions before publishing.
 - **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`.
 - **`bind source path does not exist`:** the state directory or repository is not under a path the Docker engine shares. Move them under a shared folder, or change the Colima mount.
 - **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current key with `--api-key-file`.
-- **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait, or use another profile with `--profile`.
+- **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait for the reset; CodeRabbit's limit applies to the account.
 - **Local hourly target reached:** Fluffle warns and submits anyway. Add `--wait` to wait for a slot instead.
 - **HEAD moved (exit 77):** the checkout changed after the review started. Run it again.
 - **`has no profile mapping`:** add one `repo <path> <profile>` line to `profiles.conf`.

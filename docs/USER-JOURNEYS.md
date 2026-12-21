@@ -66,8 +66,7 @@ Result: one run ID, a live log while it runs, the report, and evidence in
   recorded as `rate_limited` with the reset time, and the local slot is refunded. A plain-text
   refusal keeps the local slot and may have no reset time.
 - **`--wait`:** the host waits for a free slot; the dashboard shows the approximate position.
-- **Another account for one run:** `fluffle review ~/code/app --profile other`. The mapping
-  does not change, and Fluffle never switches profiles on its own.
+- Fluffle never switches profiles on its own. CodeRabbit's limit applies to the account.
 
 ### 6. A repository with no matching CodeRabbit account
 

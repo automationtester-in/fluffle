@@ -51,10 +51,10 @@ candidate checks start, including a docs change, restarts them.
 Workflows pin every action to a full commit SHA and check out code without persisting the
 workflow token. Keep both when you update a workflow; Dependabot updates the pins.
 
-CodeQL runs analysis on private and public repositories. Public repositories
-upload results to GitHub code scanning. Set the repository variable
-`FLUFFLE_CODEQL_UPLOAD` to `true` on a private repository with code scanning
-enabled to upload its results. Dependency review runs only when the repository
+CodeQL runs in the Security workflow and is free for public repositories, which upload
+results to GitHub code scanning. Analysing a private repository needs a GitHub Code Security
+or Advanced Security licence; with one, set the repository variable `FLUFFLE_CODEQL_UPLOAD`
+to `true` to upload its results. Dependency review runs only when the repository
 variable `FLUFFLE_DEPENDENCY_REVIEW` is `true`, on public and private repositories
 alike. Set it on a repository whose dependency graph is enabled. A private
 repository also needs GitHub Code Security or GitHub Advanced Security for the
