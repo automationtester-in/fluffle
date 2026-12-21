@@ -30,6 +30,10 @@ from fluffle.state import DASHBOARD_REQUEST_ID_ENV, file_lock, utc_iso
 from tests.support import Workspace
 from tests.test_request_store import git
 
+# Node runs the dashboard JavaScript in a subprocess. Hosted Windows runners can take several seconds
+# just to start it under load, so the limit only catches a hang.
+NODE_TIMEOUT = 60
+
 
 class Server:
     """A dashboard on a free port, served in a thread for the length of one test."""
@@ -349,7 +353,7 @@ assert.equal(stop.dataset.stop, "run-1");
             input=harness + "function renderLive(attempts)" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -384,7 +388,7 @@ function updateMappingControls() {}
             'assert.equal($("setup-first-run").hidden, true);\n',
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -421,7 +425,7 @@ assert.equal($("setup-first-run").hidden, true);
             input=harness + "function renderSetup() {" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1950,7 +1954,7 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
 """
         )
         result = subprocess.run(
-            ["node", "-"], input=harness + assertions, text=True, capture_output=True, timeout=10, check=False
+            ["node", "-"], input=harness + assertions, text=True, capture_output=True, timeout=NODE_TIMEOUT, check=False
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -4091,7 +4095,7 @@ assert.equal(nodes["request-settings-error"].hidden, true);
             input=harness + "function syncSettingsErrors" + helper + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4111,7 +4115,7 @@ assert.equal(nodes["request-settings-error"].hidden, true);
             ),
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4400,7 +4404,7 @@ saveSetup(event, "mapping", {}, status, () => {
             input="function reconcileCheckedMapping" + code + "async function saveSetup" + save_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4462,7 +4466,7 @@ globalThis.fetch = async (url) => {
             input=harness + "async function rerunReview(" + rerun_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4522,7 +4526,7 @@ const status = {textContent: ""};
             input=harness + "async function saveSetup(" + save_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4592,7 +4596,7 @@ const event = {preventDefault() {}, currentTarget: {querySelector() { return sub
             + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4622,7 +4626,7 @@ assert.equal(navigationGeneration, returned, "polling without navigation keeps t
             input=harness + "let navigationGeneration = 0;" + navigation + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -4657,7 +4661,7 @@ assert.match(data.reason, /Check it again/);
             input=harness + "function reconcileRepositoryObservation" + helper + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -4763,7 +4767,7 @@ assert.match(checkoutMessage, /Check the checkout again/);
             input=harness + "function fillRepos()" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -4809,7 +4813,7 @@ async function fetch() {
             input=harness + "const reportReaders = new Map();" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4861,7 +4865,7 @@ async function fetch() {
             input=harness + "const reportReaders = new Map();" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4924,7 +4928,7 @@ function fetch(url, {signal}) {
             input=harness + "async function inspectRepository(repo)" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -4978,7 +4982,7 @@ function fetch() {
             input=harness + function_head + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5105,7 +5109,7 @@ async function inspectOwnerSuggestion() { return new Promise((_resolve, reject) 
             input=harness + "async function suggestProfile(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5170,7 +5174,7 @@ async function inspectOwnerSuggestion(path) {
             input=harness + "async function suggestProfile(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5219,7 +5223,7 @@ async function inspectOwnerSuggestion() {
             input=harness + "async function suggestProfile(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5277,7 +5281,7 @@ async function inspectOwnerSuggestion() {
             input=harness + "async function suggestProfile(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5329,7 +5333,7 @@ async function inspectOwnerSuggestion() {
             input=harness + "async function suggestProfile(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5395,7 +5399,7 @@ async function inspectOwnerSuggestion() { return new Promise((resolve) => { reso
             input=harness + "async function suggestProfile(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5437,7 +5441,7 @@ assert(buttons.some((button) => button.textContent === "Cancel pending attempt")
             input=harness + "function renderAttempt(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5467,7 +5471,7 @@ assert.deepEqual([...selected], ["team-a"], "recovery restores still-available r
             input=harness + "function reviewerDraftSelection()" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5491,7 +5495,7 @@ assert.equal(buttons[1].disabled, false, "other saved requests are unchanged");
             input=harness + "function restoreLatestButtons(group)" + code + "\n}" + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5523,7 +5527,7 @@ function showStatus(value) { message = value; }
             input=harness + "async function reportGroupActionError(err, showStatus)" + code + "\n}" + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5559,7 +5563,7 @@ function showStatus(value) { message = value; }
             input=harness + "async function reportGroupActionError(err, showStatus)" + code + "\n}" + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5604,7 +5608,7 @@ function saveSetup(_event, _action, _body, _status, onSaved) { onSaved(); }
             input=harness + '$("setup-profile-form").addEventListener' + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5658,7 +5662,9 @@ assert.equal(started.repo, "projects/other ", "Start preserves the exact checked
 """
         program = harness + 'function startRepositoryInput() { $("start-repo").addEventListener("input",' + input_code
         program += '\n}\n$("start-btn").addEventListener' + click_code + assertions
-        result = subprocess.run(["node", "-"], input=program, text=True, capture_output=True, timeout=10, check=False)
+        result = subprocess.run(
+            ["node", "-"], input=program, text=True, capture_output=True, timeout=NODE_TIMEOUT, check=False
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
@@ -5766,7 +5772,7 @@ async function fetch(path, init) {
             input=harness + "async function api(" + api_code + '$("start-btn").addEventListener' + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5817,7 +5823,7 @@ function refresh() { refreshes++; }
             input=harness + "async function startReview(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5865,7 +5871,7 @@ function refresh() {}
             input=harness + "async function startReview(" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5892,7 +5898,7 @@ function openReport() {}
             'assert.deepEqual(started, ["projects/app", "team-a", ["--base", "X", "--dir", "Y", "--agent"], true]);\n',
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5926,7 +5932,7 @@ assert.equal(legacy.dataset.hasSavedScope, "false");
 """,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -5950,7 +5956,7 @@ assert.equal(focusIdentity(target), "#rerun-run-1");
 """,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -6024,7 +6030,7 @@ completed = true;
             input=harness + '  if (action === "latest") {' + branch + "\n}\n" + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -6120,7 +6126,7 @@ listeners.submit({preventDefault() {}}).then(async () => {
             input=harness + prefix + handler + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6134,7 +6140,7 @@ listeners.submit({preventDefault() {}}).then(async () => {
             input=script,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6143,7 +6149,7 @@ listeners.submit({preventDefault() {}}).then(async () => {
             input="function (",
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertNotEqual(invalid.returncode, 0)
@@ -6194,7 +6200,7 @@ assert.equal(revisions({...record, local: false}), "Saved base old-base · Saved
             text=True,
             encoding="utf-8",
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6279,7 +6285,7 @@ pending.then(() => {
             + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6335,7 +6341,7 @@ const form = elements["group-form"];
             input=harness + "function invalidateGroupDraft(event)" + submit_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -6407,7 +6413,7 @@ assert.strictEqual(reportReaders.get(run.id), restoredReader);
             input=harness + "function updateAttemptRow" + update_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6456,7 +6462,7 @@ setImmediate(() => (async () => {
             input=harness + "let refreshInFlight = null;" + refresh_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6554,7 +6560,7 @@ startReview("projects/example").then(() => {
             input=harness + "async function launchOutcome" + launch_code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6617,7 +6623,7 @@ assert.equal(groupDraftRoot, "/root-b", "typing a repository under the new root 
 """
         )
         result = subprocess.run(
-            ["node", "-"], input=harness + assertions, text=True, capture_output=True, timeout=10, check=False
+            ["node", "-"], input=harness + assertions, text=True, capture_output=True, timeout=NODE_TIMEOUT, check=False
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -6640,7 +6646,7 @@ const $ = () => select;
             'assert.equal(select.value, "");\nassert.equal(filters.profile, ""); assert.equal(runPage, 0);\n',
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -6707,7 +6713,7 @@ assert.equal(confirmations, 4, "an empty draft does not require confirmation");
             input=harness + "function newRequestDraftHasContent()" + code + assertions,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -6770,7 +6776,7 @@ assert.deepEqual(dashboardRequests({ live: [], runs: [] }), []);
             input="const ATTENTION_STATUSES" + overview_code + assertions + search_binding,
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -6809,7 +6815,9 @@ class OverviewLayoutTests(unittest.TestCase):
     """The redesigned overview: rail navigation, quota meters, list states, and truncation."""
 
     def node(self, script: str) -> None:
-        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True, timeout=10, check=False)
+        result = subprocess.run(
+            ["node", "-"], input=script, text=True, capture_output=True, timeout=NODE_TIMEOUT, check=False
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def section(self, start: str, end: str) -> str:
@@ -7272,7 +7280,9 @@ async function refresh() {}
     "Run run-3. Current status is failure.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
-        result = subprocess.run(["node", "-"], input=script, text=True, capture_output=True, timeout=10, check=False)
+        result = subprocess.run(
+            ["node", "-"], input=script, text=True, capture_output=True, timeout=NODE_TIMEOUT, check=False
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
@@ -7395,7 +7405,7 @@ assert(unsaved.some((el) => el.textContent === "No original report saved."));
             text=True,
             encoding="utf-8",
             capture_output=True,
-            timeout=10,
+            timeout=NODE_TIMEOUT,
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
