@@ -134,6 +134,23 @@ class PruneTests(unittest.TestCase):
         self.assertEqual(result.tallies["launch logs"].removed, 1)
         self.assertEqual(self.state.pruned_runs(), {})
 
+    def test_launch_logs_stay_while_any_review_is_active(self) -> None:
+        # A launch log is named by launch, not by run, so prune cannot tell which one a waiting worker owns.
+        old = write(self.state.root / "launches" / "20260101T000000Z-1-abc.log")
+        write(self.state.running_dir() / "run-live.json", "{}")
+        result = self.prune()
+        self.assertTrue(old.exists())
+        self.assertEqual(dict(result.tallies["launch logs"].kept), {retention.IN_USE: 1})
+
+    def test_removals_are_recorded_even_when_a_later_stage_fails(self) -> None:
+        write(self.state.review_dir("team-a") / "run-old.txt")
+        with (
+            mock.patch.object(retention.Pruner, "_packs", side_effect=OSError("unreadable cache")),
+            self.assertRaises(OSError),
+        ):
+            self.prune()
+        self.assertIn("report", self.state.pruned_runs()["run-old"])
+
     def test_dry_run_removes_nothing_and_records_nothing(self) -> None:
         report = write(self.state.review_dir("team-a") / "run-old.txt")
         pack = write(self.state.data_dir / ".fluffle-requests" / "packs" / "key.pack")
@@ -143,7 +160,7 @@ class PruneTests(unittest.TestCase):
         fence = docker.FenceContainer("abc", "fluffle-run-gone", OLD)
         self.fences.return_value = [fence]
         with mock.patch.object(retention.docker, "remove_fence_container") as remove:
-            result = self.prune(dry_run=True)
+            result = self.prune(dry_run=True, remove_fences=True)
         remove.assert_not_called()
         self.assertTrue(report.exists() and pack.exists() and target.exists())
         self.assertEqual(
@@ -218,6 +235,25 @@ class SavedInputTests(unittest.TestCase):
             self.store.materialize(request_id).__enter__()
         # A second prune does not count expired input again.
         self.assertEqual(self.prune().tallies["saved inputs"].found, 0)
+
+    def test_expired_input_left_by_a_failed_removal_is_removed_later(self) -> None:
+        request_id = make_old_request(self.store, self.repo)
+        record = self.store.records / request_id
+        real_unlink = Path.unlink
+
+        def refuse_pack(path: Path, *args, **kwargs) -> None:
+            if path.name == "objects.pack":
+                raise PermissionError("denied")
+            real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", refuse_pack):
+            self.assertEqual(self.prune().failures, 1)
+        self.assertIn("input_expired_at", self.store.read(request_id))
+        self.assertTrue((record / "objects.pack").exists())
+        # The leftover input is removed by the next prune once the permission is fixed.
+        result = self.prune()
+        self.assertEqual(result.tallies["saved inputs"].removed, 1)
+        self.assertFalse((record / "objects.pack").exists())
 
     def test_dry_run_keeps_old_input(self) -> None:
         request_id = make_old_request(self.store, self.repo)
@@ -430,6 +466,16 @@ class FenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.ws = Workspace(self)
 
+    def test_old_fences_stay_without_confirmation(self) -> None:
+        old = docker.FenceContainer("id-old", "fluffle-run-old", OLD)
+        with (
+            mock.patch.object(retention.docker, "list_fence_containers", return_value=[old]),
+            mock.patch.object(retention.docker, "remove_fence_container") as rm,
+        ):
+            result = retention.prune(self.ws.state, older_than=30 * DAY)
+        rm.assert_not_called()
+        self.assertEqual(dict(result.tallies["create fences"].kept), {retention.NOT_CONFIRMED: 1})
+
     def test_old_fences_are_removed_on_the_selected_context(self) -> None:
         old = docker.FenceContainer("id-old", "fluffle-run-old", OLD)
         new = docker.FenceContainer("id-new", "fluffle-run-new", time.time())
@@ -442,7 +488,9 @@ class FenceTests(unittest.TestCase):
                 retention.docker, "remove_fence_container", side_effect=lambda _ctx, fence: fence is old
             ) as rm,
         ):
-            result = retention.prune(self.ws.state, older_than=30 * DAY, docker_context="ctx-example")
+            result = retention.prune(
+                self.ws.state, older_than=30 * DAY, docker_context="ctx-example", remove_fences=True
+            )
         ls.assert_called_once_with("ctx-example")
         self.assertEqual([call.args[1] for call in rm.call_args_list], [old, stuck])
         tally = result.tallies["create fences"]

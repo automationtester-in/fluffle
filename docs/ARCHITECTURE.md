@@ -134,8 +134,11 @@ so `request add`, `request retry`, the dashboard API and a worker refuse that re
 
 Create-fence containers are never-started placeholders that reserve an attempt's container name
 after an uncertain `docker create`. `docker.list_fence_containers` lists them by label on the
-selected Docker context, and prune removes those older than the cutoff by exact ID, without
-`--force`. When the context cannot be read, prune reports the row as skipped.
+selected Docker context. Because a fence must stay until the daemon restarted or an administrator
+confirmed the old create is gone, prune removes old fences only with `--remove-fences`, by exact ID
+and without `--force`. When the context cannot be read, prune reports the row as skipped. Launch logs
+are named by launch rather than by run, so prune keeps all of them while any review is active.
+Removal records are written even when a later prune stage fails.
 
 ## Quota
 

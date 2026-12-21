@@ -2148,6 +2148,18 @@ class PruneCommandTests(unittest.TestCase):
         rc, output = run(self.ws.argv("runs", "--json"))
         self.assertEqual([row["request_id"] for row in json.loads(output.text)], ["run-old"])
 
+    def test_remove_fences_confirms_removal_of_old_fences(self) -> None:
+        fence = cli.retention.docker.FenceContainer("id-old", "fluffle-run-old", time.time() - 40 * 24 * 3600)
+        self.fences.return_value = [fence]
+        with mock.patch.object(cli.retention.docker, "remove_fence_container", return_value=True) as rm:
+            rc, output = run(self.ws.argv("prune"))
+            self.assertEqual(rc, 0, output.errtext)
+            rm.assert_not_called()
+            self.assertIn("needs --remove-fences", " ".join(output.text.split()))
+            rc, output = run(self.ws.argv("prune", "--remove-fences"))
+        self.assertEqual(rc, 0, output.errtext)
+        self.assertEqual(rm.call_args.args[1], fence)
+
     def test_options_are_checked_before_anything_is_removed(self) -> None:
         report = self.old_report()
         rc, output = run(self.ws.argv("prune", "--older-than", "soon"))

@@ -177,7 +177,7 @@ fluffle prune --archive /path/to/reviews.tar.age --identity-file /path/to/identi
 ```
 
 `prune` deletes reports, evidence, retained logs, dashboard launch logs, saved request inputs
-(Git packs and patches), cached Git packs, pinned `docker-targets/` folders, and create-fence
+(Git packs and patches), cached Git packs, pinned `docker-targets/` folders, and (with `--remove-fences`) create-fence
 containers older than the cutoff. It prints how many it found, removed, and kept, with the reason
 for each kept item. It never touches a queued or running review, a request with an unfinished
 attempt or pending Docker cleanup, or anything reached through a symbolic link. Run history rows
@@ -187,7 +187,10 @@ With `--archive`, Fluffle first verifies the [archive](docs/ARCHIVE.md) (pass `-
 for an encrypted one) and deletes a saved input only when the archive holds that request's input
 with matching checksums; otherwise the input is kept as "not in archive". Without `--archive`,
 saved inputs past the cutoff are deleted without a backup check. Create-fence containers are
-listed on the selected Docker context; if Docker cannot be reached, that row is skipped.
+listed on the selected Docker context and kept unless you pass `--remove-fences`. Pass it only after
+the Docker daemon has restarted, or when you are sure no old container create can still arrive. If
+Docker cannot be reached, that row is skipped. Dashboard launch logs are kept while any review or
+grouped attempt is active, because a launch log is not tied to a run ID.
 
 For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
 ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.

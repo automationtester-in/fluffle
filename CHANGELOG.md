@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]]`.
+- Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]] [--remove-fences]`.
   It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
-  packs, pinned Docker targets, and create-fence containers older than the cutoff (30 days by
-  default) and prints a table of what it found, removed, and kept. It skips queued and running
+  packs, and pinned Docker targets older than the cutoff (30 days by default), and old
+  create-fence containers when `--remove-fences` confirms the daemon restarted, and prints a table of what it found, removed, and kept. It skips queued and running
   reviews, requests with unfinished attempts, and symbolic links. Run history and request records
   stay. `fluffle logs`, the dashboard, and report links say when an artifact was pruned. A request
   whose saved input was pruned records `input_expired_at`; the dashboard shows "Input expired",

@@ -50,6 +50,7 @@ NOT_ARCHIVED = "not in archive"
 NOT_REGULAR = "not a regular file or folder"
 UNREADABLE = "unreadable request"
 FAILED = "could not remove"
+NOT_CONFIRMED = "needs --remove-fences"
 
 
 def parse_duration(text: str) -> int:
@@ -115,6 +116,7 @@ class Pruner:
         dry_run: bool,
         archive_files: dict[str, dict] | None,
         docker_context: docker.DockerContext,
+        remove_fences: bool = False,
         now: float | None = None,
     ) -> None:
         self.state = state
@@ -124,6 +126,7 @@ class Pruner:
         self.dry_run = dry_run
         self.archive_files = archive_files
         self.context = docker_context
+        self.remove_fences = remove_fences
         self.store = RequestStore(state)
         self.result = Result({name: Tally() for name in ARTIFACTS}, dry_run)
         self.pruned_runs: dict[str, list[str]] = {}
@@ -151,23 +154,38 @@ class Pruner:
     def run(self) -> Result:
         # Inputs are hashed before any lock is held, because a large pack can take a while to read.
         archived = self._archived_requests()
-        with ExitStack() as locks:
-            # The same order the review runner uses: transition first, then the request store lock.
-            locks.enter_context(self.state.transition())
-            if self._real_dir(self.store.root):
-                locks.enter_context(file_lock(self.store.lock))
-            protected_runs, protected_requests, unreadable = self._activity()
-            self._files("reports", self._report_files(), protected_runs, "report")
-            self._files("evidence", self._listed(self.state.data_dir / "evidence", ".json"), protected_runs, "evidence")
-            self._files("logs", self._listed(self.state.logs_dir(), ".log"), protected_runs, "log")
-            self._files("launch logs", self._listed(self.state.root / "launches", ".log"), protected_runs, None)
-            self._inputs(protected_requests, unreadable, archived)
-            self._targets(protected_requests, unreadable)
-        self._packs()
-        self._fences(protected_runs)
-        if self.pruned_runs and not self.dry_run:
-            self.state.record_pruned(self.pruned_runs, self.stamp)
+        try:
+            with ExitStack() as locks:
+                # The same order the review runner uses: transition first, then the request store lock.
+                locks.enter_context(self.state.transition())
+                if self._real_dir(self.store.root):
+                    locks.enter_context(file_lock(self.store.lock))
+                protected_runs, protected_requests, unreadable = self._activity()
+                self._files("reports", self._report_files(), protected_runs, "report")
+                evidence = self._listed(self.state.data_dir / "evidence", ".json")
+                self._files("evidence", evidence, protected_runs, "evidence")
+                self._files("logs", self._listed(self.state.logs_dir(), ".log"), protected_runs, "log")
+                self._launch_logs(bool(protected_runs))
+                self._inputs(protected_requests, unreadable, archived)
+                self._targets(protected_requests, unreadable)
+            self._packs()
+            self._fences(protected_runs)
+        finally:
+            # Record what is already gone even when a later stage fails, so views still say "pruned".
+            if self.pruned_runs and not self.dry_run:
+                self.state.record_pruned(self.pruned_runs, self.stamp)
         return self.result
+
+    def _launch_logs(self, active: bool) -> None:
+        """Dashboard launch logs are named by launch, not by run, so none is removed while any review is active."""
+        files = self._listed(self.state.root / "launches", ".log")
+        if not active:
+            self._files("launch logs", files, set(), None)
+            return
+        tally = self.result.tallies["launch logs"]
+        for _path, _run_id in files:
+            tally.found += 1
+            self._keep(tally, IN_USE)
 
     def _activity(self) -> tuple[set[str], set[str], set[str]]:
         """Runs and requests prune must not touch, and request folders whose records cannot be read."""
@@ -281,8 +299,7 @@ class Pruner:
             if not request_id.startswith("req-") or not _is_dir(_lstat(record)):
                 continue
             request = by_id.get(request_id)
-            if request is not None and request.get("input_expired_at") is not None:
-                continue
+            # An expired request with input left over (an earlier removal failed) is tried again.
             if not self._input_files(request_id):
                 continue
             tally.found += 1
@@ -290,7 +307,7 @@ class Pruner:
                 self._keep(tally, UNREADABLE)
             elif request_id in protected:
                 self._keep(tally, UNFINISHED)
-            elif self._last_activity(request) >= self.cutoff:
+            elif request.get("input_expired_at") is None and self._last_activity(request) >= self.cutoff:
                 self._keep(tally, NEWER)
             elif self.archive_files is not None and request_id not in archived:
                 self._keep(tally, NOT_ARCHIVED)
@@ -384,6 +401,9 @@ class Pruner:
                 self._keep(tally, UNFINISHED)
             elif fence.created >= self.cutoff:
                 self._keep(tally, NEWER)
+            elif not self.remove_fences:
+                # A fence must stay until the daemon restarted or an administrator confirms the old create is gone.
+                self._keep(tally, NOT_CONFIRMED)
             elif self.dry_run or docker.remove_fence_container(self.context, fence):
                 tally.removed += 1
             else:
@@ -397,6 +417,7 @@ def prune(
     dry_run: bool = False,
     archive_files: dict[str, dict] | None = None,
     docker_context: docker.DockerContext = None,
+    remove_fences: bool = False,
     now: float | None = None,
 ) -> Result:
     return Pruner(
@@ -405,5 +426,6 @@ def prune(
         dry_run=dry_run,
         archive_files=archive_files,
         docker_context=docker_context,
+        remove_fences=remove_fences,
         now=now,
     ).run()

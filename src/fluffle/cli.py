@@ -191,6 +191,7 @@ Put global options before the command. Use fluffle completion --help to enable t
   fluffle prune --dry-run
   fluffle prune --older-than 2w
   fluffle prune --archive /path/to/reviews.tar.age --identity-file /path/to/identity.txt
+  fluffle prune --remove-fences    # only after the Docker daemon has restarted
 
 With --archive, a saved input is deleted only when the verified archive holds it with
 matching checksums. Without --archive, saved inputs past the cutoff are deleted.""",
@@ -204,6 +205,12 @@ matching checksums. Without --archive, saved inputs past the cutoff are deleted.
     p.add_argument("--dry-run", action="store_true", help="show what would be removed and remove nothing")
     p.add_argument("--archive", type=Path, metavar="ARCHIVE", help="keep saved inputs this verified archive lacks")
     p.add_argument("--identity-file", type=Path, help="decrypt an encrypted --archive with this age identity file")
+    p.add_argument(
+        "--remove-fences",
+        action="store_true",
+        help="also remove old create-fence containers; confirms the Docker daemon restarted since, "
+        "or that no old container create can still arrive",
+    )
 
     workers = sub.add_parser("worker", help="run frozen reviews on an enrolled OpenSSH worker")
     worker_sub = workers.add_subparsers(dest="worker_action", required=True)
@@ -771,7 +778,12 @@ def cmd_prune(args: argparse.Namespace, config: Config, state: State, context: s
         raise ConfigError("--identity-file needs --archive. Name the archive to verify before pruning.")
     files = None if args.archive is None else retention.archived_files(args.archive, args.identity_file)
     result = retention.prune(
-        state, older_than=older_than, dry_run=args.dry_run, archive_files=files, docker_context=context
+        state,
+        older_than=older_than,
+        dry_run=args.dry_run,
+        archive_files=files,
+        docker_context=context,
+        remove_fences=args.remove_fences,
     )
     verb = "Would remove" if result.dry_run else "Removed"
     table = Table(title=f"Prune older than {args.older_than}", title_justify="left", header_style="bold")
