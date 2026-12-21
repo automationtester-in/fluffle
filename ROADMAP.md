@@ -195,7 +195,7 @@ In order.
 3. **Pack integrity.** Completed under item 2.3a.
 4. [x] **`fluffle logs` falls back to the retained log** when no report exists.
    AC: a cancelled run with only a log prints it.
-5. **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
+5. [x] **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
    `upstream` resolve a root-relative path the same way. AC: one test per command.
 6. **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
    `profile set-limit`, and `root set`, using the existing lock, backup, and rollback.

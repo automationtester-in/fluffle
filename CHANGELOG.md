@@ -4,6 +4,10 @@
 
 - Pin every GitHub Action in CI, Security, and Publish to a full commit SHA (with the release
   in a comment for Dependabot), and stop checkouts from persisting the workflow token.
+- Resolve repository paths the same way in `review`, `batch`, `request start`, `add`, and
+  `upstream`: absolute as given, otherwise from the current directory if the folder exists
+  there, otherwise from `root`. Root-relative paths now work for `review` and `batch` from
+  outside the root.
 - Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]] [--remove-fences]`.
   It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
   packs, and pinned Docker targets older than the cutoff (30 days by default), and old

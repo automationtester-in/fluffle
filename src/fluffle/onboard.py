@@ -201,16 +201,22 @@ def cached_identity() -> GhIdentity:
     return _IDENTITY_CACHE["value"]  # type: ignore[return-value]
 
 
-def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
-    """A repository folder inside root. A relative path is taken from cwd first (if given), then from root."""
+def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
+    """Where a repository argument points, unchecked: absolute as-is, else from cwd (if given and a folder), else root.
+
+    Every command that takes a repository path uses this lookup, so a root-relative path means the same everywhere.
+    """
     raw = repository_path(arg)
     if raw.is_absolute():
-        candidate = raw
-    elif cwd is not None and (cwd / raw).is_dir():
-        candidate = cwd / raw
-    else:
-        candidate = root / raw
-    candidate = candidate.resolve()
+        return raw
+    if cwd is not None and (cwd / raw).is_dir():
+        return cwd / raw
+    return root / raw
+
+
+def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
+    """A repository folder inside root. A relative path is taken from cwd first (if given), then from root."""
+    candidate = locate_repo(root, arg, cwd).resolve()
     if not candidate.is_dir():
         raise ConfigError(f"not a folder: {candidate}")
     if not (candidate / ".git").exists():
