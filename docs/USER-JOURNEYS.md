@@ -32,7 +32,8 @@ and run `fluffle setup` again. After a dnf install, Podman needs no group; setup
 1. Run `fluffle dash --serve --open`. Keep the printed URL private. Anyone with the URL can
    use the dashboard until you stop it. Each launch creates a new URL.
    Until a profile exists, **Provider setup** opens first and names the terminal path:
-   `fluffle setup`, then `fluffle add <repo>`. The forms do the same.
+   `fluffle setup`, then `fluffle add <repo>`. The forms replace `fluffle add`;
+   `fluffle setup` still prepares Docker and the runner image.
 2. In **Provider setup**, choose the repository root, create a CodeRabbit profile, run the
    displayed sign-in command in a terminal, and select **Check CodeRabbit sign-in**.
 3. Map a local checkout to its default profile.

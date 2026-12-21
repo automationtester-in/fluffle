@@ -1968,7 +1968,8 @@ __PCT_CSS__
     <div class="section-head"><h2 id="setup-heading" tabindex="-1">Provider and repository setup</h2></div>
     <p class="muted small" id="setup-first-run" hidden>New to Fluffle? In a terminal, run
       <code>__SETUP_COMMAND__</code>, then <code>__NEXT_STEP__</code> to map a repository and sign in.
-      The forms below do the same.</p>
+      The forms below do the <code>__NEXT_STEP__</code> part; <code>__SETUP_COMMAND__</code> still
+      prepares Docker and the runner image.</p>
     <form id="setup-root-form" hidden>
       <label class="request-field" for="setup-root">Folder that contains your repositories</label>
       <div class="row-actions">
