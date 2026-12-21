@@ -164,7 +164,7 @@ Submodule contents are not included. Commit or stash those edits, or use
 Each profile uses its own allowance. A quota refusal on one profile leaves the
 other runs available. Pass `--wait` to `start`, `add`, or `retry` to wait for an available slot;
 the dashboard's Add and Retry never wait. Grouped attempts use the profile's saved sign-in and run
-CodeRabbit in agent mode; `--api-key` applies only to `fluffle review` and `batch`. To stop an
+CodeRabbit in agent mode; an API key applies only to `fluffle review` and `batch`. To stop an
 individual attempt, pass its run ID after the request ID. After a Docker create
 timeout, Retry checks the original daemon before it starts a new attempt. `fluffle stop RUN_ID`
 also stops a grouped attempt through its saved Docker target. If that run ID is unknown,
@@ -208,20 +208,35 @@ Each profile needs one of these. Neither stores credentials in the repository or
 
 **Browser login (default).** Run `fluffle login <profile>`. It starts CodeRabbit's sign-in flow inside a disposable container and saves the login in that profile's private credential directory. Check it with `fluffle status <profile>`. If the saved session needs to be replaced, run `fluffle login <profile> --relogin`; Fluffle signs out the saved session first, verifies it was cleared, then starts a new browser login.
 
-**API key.** If you hold a CodeRabbit API key for the account, pass it with the review.
+**API key.** If you hold a CodeRabbit API key for the account, give it to Fluffle from a file,
+standard input, or the `FLUFFLE_CODERABBIT_API_KEY` environment variable.
 
 ```bash
-fluffle review /path/to/repo --uncommitted --api-key "$CODERABBIT_API_KEY"
+fluffle review /path/to/repo --uncommitted --api-key-file ~/.config/coderabbit/key
+secret-tool lookup service coderabbit | fluffle review /path/to/repo --api-key-file -
+FLUFFLE_CODERABBIT_API_KEY="$(cat ~/.config/coderabbit/key)" fluffle batch jobs.txt
 ```
 
-Fluffle forwards `--api-key` and `--region` to CodeRabbit. Dry-run output shows `--api-key <redacted>`. Treat CodeRabbit output and reports as private.
+`batch` takes the same `--api-key-file`. Without one, the environment variable is used if set, and
+otherwise the profile's saved sign-in. The file must hold only the key; surrounding whitespace is
+ignored. Fluffle writes the key to a private file (mode 0600, in a new owner-only folder under
+`secrets/.api-keys/` in the state folder, beside the profile logins), mounts it read-only into the
+review container, and removes it when the review ends, fails, or is interrupted with Ctrl+C or
+SIGTERM. A folder left by a hard kill is removed by a later review once it is an hour old and its
+process is gone. Any Docker setup that can mount the profile logins can mount the key. Only the
+file's path reaches the container's environment. The key is not on the `docker` command line, in
+`docker inspect`, in dry-run output, or in the run index, evidence, or logs. `--region` is
+forwarded to CodeRabbit.
 
 When using a key, keep these limits in mind.
 
 1. Make sure the key belongs to the account the profile is mapped to. The runner cannot check this for you.
-2. Keep it out of shell history. Load it from a file or a secret manager into an environment variable rather than typing it on the command line.
-3. The key is passed on the `docker` command line, so it is visible to other programs running as the same user and in `docker inspect` while the review runs. It is not written to Fluffle's evidence. On a shared machine, prefer the browser login.
-4. A `batch` jobs file that contains `--api-key` contains the key. Keep such files private.
+2. Inside the container the runner hands the key to CodeRabbit as `--api-key`. On a Linux host,
+   other local processes can see the command lines of container processes while the review runs.
+   On a shared machine, prefer the browser login.
+3. `--api-key VALUE` still works but is deprecated: the key stays in your shell history and in
+   Fluffle's own process list. Fluffle prints a warning and delivers the key through the private
+   file. A `batch` jobs file that contains `--api-key` contains the key; keep such files private.
 
 If a login stops working, `fluffle status <profile>` shows it as not signed in. Sign in again, or pass a current API key.
 
@@ -331,7 +346,7 @@ Put the jobs in a file (outside the repository if it names your repositories), o
 fluffle batch jobs.txt --jobs 4
 ```
 
-Each non-empty, non-comment line has the form `<repository-path> [--profile NAME] [CodeRabbit options...]`. The profile override, when present, must immediately follow the repository path. A relative repository path is taken from the current directory if it exists there, otherwise from `root`. Quote paths or option values containing spaces with single or double quotes. On Windows, the jobs file preserves backslashes in drive and UNC paths. Fluffle sends each submitted job to its selected profile. Pass `--wait` to hold jobs at the local hourly target. Use a positive worker count with `--jobs`. Use `fluffle review` for Fluffle options such as `--dry-run` and `--preflight`. Ctrl+C cancels waiting jobs and asks Docker to stop active reviews. The batch summary includes completed results and per-job exit codes.
+Each non-empty, non-comment line has the form `<repository-path> [--profile NAME] [CodeRabbit options...]`. The profile override, when present, must immediately follow the repository path. A relative repository path is taken from the current directory if it exists there, otherwise from `root`. Quote paths or option values containing spaces with single or double quotes. On Windows, the jobs file preserves backslashes in drive and UNC paths. Fluffle sends each submitted job to its selected profile. Pass `--wait` to hold jobs at the local hourly target. Use a positive worker count with `--jobs`. Pass `--api-key-file` to the batch command to use one [API key](#authentication) for every job. Use `fluffle review` for Fluffle options such as `--dry-run` and `--preflight`. Ctrl+C cancels waiting jobs and asks Docker to stop active reviews. The batch summary includes completed results and per-job exit codes.
 
 Linked git worktrees are supported. The runner mounts the shared `.git` directory read-only at its own path, so a worktree reviews like any repository.
 
@@ -438,7 +453,7 @@ for building and verifying distributions before publishing.
 
 - **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`.
 - **`bind source path does not exist`:** the state directory or repository is not under a path the Docker engine shares. Move them under a shared folder, or change the Colima mount.
-- **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current `--api-key`.
+- **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current key with `--api-key-file`.
 - **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait, or use another profile with `--profile`.
 - **Local hourly target reached:** Fluffle warns and submits anyway. Add `--wait` to wait for a slot instead.
 - **HEAD moved (exit 77):** the checkout changed after the review started. Run it again.

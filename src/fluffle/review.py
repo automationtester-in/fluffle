@@ -14,7 +14,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from threading import Event
-from typing import NamedTuple
+from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
 from fluffle.config import Config, ConfigError
@@ -29,6 +29,11 @@ EXIT_RATE_LIMITED = 76  # CodeRabbit's own plan limit refused the review; no Flu
 
 _WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 DEFAULT_MAX_FILES = 150  # CodeRabbit rejects larger reviews
+API_KEY_ENV = "FLUFFLE_CODERABBIT_API_KEY"
+API_KEY_DEPRECATION = (
+    "warning: --api-key is deprecated because the key stays in shell history and the process list. "
+    f"Use --api-key-file PATH, --api-key-file - (standard input), or {API_KEY_ENV} instead."
+)
 
 
 def aggregate_exit_codes(codes: Iterable[int], *, default: int = EXIT_OK) -> int:
@@ -309,6 +314,63 @@ def base_problem(repo: Path, review_args: list[str]) -> str | None:
             "--uncommitted. Add a remote and fetch it, or pass --base-commit <sha>."
         )
     return None
+
+
+def _checked_key(text: str, source: str) -> str:
+    key = text.strip()
+    if not key:
+        raise ConfigError(f"{source} is empty. Put the CodeRabbit API key in it, or omit it to use the saved sign-in.")
+    if any(ch.isspace() or not ch.isprintable() for ch in key):
+        raise ConfigError(f"{source} must hold one CodeRabbit API key on a single line. Fix it and run again.")
+    return key
+
+
+def read_api_key(path: str | None, stdin: TextIO | None = None) -> str | None:
+    """Read the review API key from a file, standard input (``-``), or the environment.
+
+    Returns None when no key is configured, so the profile's saved sign-in is used.
+    """
+    if path == "-":
+        return _checked_key((stdin or sys.stdin).read(), "The API key on standard input")
+    if path is not None:
+        try:
+            text = Path(path).expanduser().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise ConfigError(
+                f"API key file '{path}' does not exist. Check the path, or pass --api-key-file - to read the key "
+                "from standard input."
+            ) from None
+        except (OSError, UnicodeError) as exc:
+            reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else "it is not readable text"
+            raise ConfigError(
+                f"Could not read API key file '{path}': {reason}. "
+                "Make it a readable UTF-8 file that holds only the key."
+            ) from None
+        return _checked_key(text, f"API key file '{path}'")
+    value = os.environ.get(API_KEY_ENV)
+    return None if value is None else _checked_key(value, API_KEY_ENV)
+
+
+def extract_api_key(args: list[str]) -> tuple[list[str], str | None]:
+    """Take CodeRabbit's ``--api-key`` option out of review arguments so the key never reaches Docker's argv."""
+    remaining: list[str] = []
+    keys: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--api-key":
+            if index + 1 >= len(args):
+                raise ConfigError("--api-key needs a value. Prefer --api-key-file PATH.")
+            keys.append(args[index + 1])
+            index += 1
+        elif arg.startswith("--api-key="):
+            keys.append(arg.split("=", 1)[1])
+        else:
+            remaining.append(arg)
+        index += 1
+    if len(keys) > 1:
+        raise ConfigError("Pass the API key once. Prefer --api-key-file PATH.")
+    return remaining, (_checked_key(keys[0], "--api-key") if keys else None)
 
 
 def redact_command(cmd: list[str]) -> list[str]:
@@ -647,6 +709,33 @@ def run_review(
     config: Config,
     state: State,
     *,
+    review_args: list[str],
+    dry_run: bool,
+    api_key: str | None = None,
+    **options: Any,
+) -> int:
+    """Run one review. A key reaches the runner only as a private, read-only file removed afterwards.
+
+    A deprecated ``--api-key VALUE`` in ``review_args`` is taken out and delivered the same way; it
+    overrides ``api_key``.
+    """
+    review_args, inline_key = extract_api_key(review_args)
+    if inline_key is not None:
+        print(API_KEY_DEPRECATION, file=sys.stderr)
+        api_key = inline_key
+    if not dry_run:
+        state.sweep_api_keys()
+    if api_key is None or dry_run:
+        key_file = docker.API_KEY_DRY_RUN_SOURCE if api_key is not None else None
+        return _run_review(config, state, review_args=review_args, dry_run=dry_run, api_key_file=key_file, **options)
+    with state.api_key_file(api_key) as key_file:
+        return _run_review(config, state, review_args=review_args, dry_run=dry_run, api_key_file=key_file, **options)
+
+
+def _run_review(
+    config: Config,
+    state: State,
+    *,
     repo_arg: str,
     profile_override: str | None,
     wait: bool,
@@ -668,6 +757,7 @@ def run_review(
     start_guard: Callable[[], AbstractContextManager[bool]] | None = None,
     worker_runtime: bool = False,
     check_set: policy.CheckSet | None = None,
+    api_key_file: Path | None = None,
 ) -> int:
     if request_id is not None and not REQUEST_ID_RE.fullmatch(request_id):
         raise ConfigError("Invalid dashboard request ID. Start the review again from the dashboard.")
@@ -719,6 +809,7 @@ def run_review(
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
+            api_key_file=api_key_file,
         )
         print(format_command(cmd))
         return EXIT_OK
@@ -808,6 +899,7 @@ def run_review(
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
+            api_key_file=api_key_file,
             **({"rootless": True} if worker_runtime else {}),
         )
         requested_scope, base_commit = _review_scope(sel.repo, review_args)

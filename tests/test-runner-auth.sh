@@ -170,6 +170,23 @@ grep -Fx 'The checkout moved after Fluffle pinned the local review base. No revi
 test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
 test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
 
+# Fluffle mounts the key as a read-only file; the runner hands it to CodeRabbit without a stored login.
+unset TEST_SIGNED_IN
+printf 'synthetic-value\n' > "$stub_dir/api-key"
+output=$(CODERABBIT_API_KEY_FILE="$stub_dir/api-key" REQUEST_ID=key-file "$runner" review 2>&1)
+grep -Fx "inline key received" <<<"$output"
+test ! -e /reviews/.key-file.account
+: > "$stub_dir/empty-key"
+ledger_before_key=$(wc -l < /reviews/.ledger)
+for broken in "$stub_dir/missing-key" "$stub_dir/empty-key"; do
+  rc=0
+  output=$(CODERABBIT_API_KEY_FILE="$broken" "$runner" review 2>&1) || rc=$?
+  test "$rc" -eq 78
+  grep -Fx "The runner could not read the API key file. Check the key source and start the review again." <<<"$output"
+done
+test "$(wc -l < /reviews/.ledger)" -eq "$ledger_before_key"
+export TEST_SIGNED_IN=1
+
 # Programs named by the checkout's own Git config never run in the runner.
 marker=/tmp/hostile-git-config.log
 hostile="$stub_dir/hostile"

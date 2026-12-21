@@ -692,6 +692,12 @@ def login_command(
     ]
 
 
+# The runner reads a review API key from this read-only file. Only the path is in the container's environment.
+API_KEY_TARGET = "/run/secrets/coderabbit-api-key"
+# Dry runs show where the key would be mounted without creating a file.
+API_KEY_DRY_RUN_SOURCE = Path("<temporary-key-file>")
+
+
 def review_command(
     *,
     context: DockerContext,
@@ -709,7 +715,13 @@ def review_command(
     name: str | None = None,
     extra_mounts: list[Path] | None = None,
     rootless: bool = False,
+    api_key_file: Path | None = None,
 ) -> list[str]:
+    key = (
+        ["-e", f"CODERABBIT_API_KEY_FILE={API_KEY_TARGET}", *mount_args(api_key_file, API_KEY_TARGET, readonly=True)]
+        if api_key_file is not None
+        else []
+    )
     return [
         *_base(context),
         "run",
@@ -731,6 +743,7 @@ def review_command(
         *mount_args(repo, "/repo", readonly=True),
         *mount_args(review_dir, "/reviews", readonly=False),
         *[arg for p in (extra_mounts or []) for arg in mount_args(p, str(p), readonly=True)],
+        *key,
         image,
         "review",
         *review_args,

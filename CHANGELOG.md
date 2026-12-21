@@ -23,6 +23,12 @@
   refuses a checkout whose own config sets `diff.external` or `diff.<driver>.command` (exit 64).
   When the checkout's config cannot be read, saving a request and the runner refuse instead of
   leaving filters enabled. Fluffle now needs Git 2.31 or newer, and `fluffle setup` checks it.
+- Take the CodeRabbit API key from `--api-key-file PATH`, `--api-key-file -` (standard input), or
+  `FLUFFLE_CODERABBIT_API_KEY` for `fluffle review` and `batch`. The key reaches the container as a
+  private read-only file under the state folder's `secrets/.api-keys/` that is removed afterwards
+  (a later review sweeps folders left by a hard kill), so it is no longer in the `docker` command
+  line or `docker inspect`. `--api-key VALUE` still works but prints a deprecation warning and uses
+  the same file. Missing, empty, or multi-line key sources are refused before any container starts.
 - Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]] [--remove-fences]`.
   It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
   packs, and pinned Docker targets older than the cutoff (30 days by default), and old
