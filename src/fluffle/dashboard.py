@@ -28,11 +28,12 @@ from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, tzinfo
+from html import escape as escape_html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from fluffle import docker, onboard, policy, review
+from fluffle import docker, onboard, policy, review, setup
 from fluffle.config import Config, ConfigError, parse_config, safe_repository_key
 from fluffle.grouped import (
     GroupedReviews,
@@ -269,6 +270,8 @@ def render_html(
 ) -> str:
     return (
         _TEMPLATE.replace("__PCT_CSS__", _PCT_CSS)
+        .replace("__SETUP_COMMAND__", escape_html(setup.SETUP_COMMAND))
+        .replace("__NEXT_STEP__", escape_html(setup.NEXT_STEP_COMMAND))
         .replace("__NONCE__", nonce)
         .replace("__SERVED__", "true" if served else "false")
         .replace("__GROUPED_ACTIONS__", "true" if grouped_actions else "false")
@@ -1963,6 +1966,9 @@ __PCT_CSS__
   <section class="panel" id="setup-panel" aria-labelledby="setup-heading" hidden>
     <p class="muted small" id="review-policy"></p>
     <div class="section-head"><h2 id="setup-heading" tabindex="-1">Provider and repository setup</h2></div>
+    <p class="muted small" id="setup-first-run" hidden>New to Fluffle? In a terminal, run
+      <code>__SETUP_COMMAND__</code>, then <code>__NEXT_STEP__</code> to map a repository and sign in.
+      The forms below do the same.</p>
     <form id="setup-root-form" hidden>
       <label class="request-field" for="setup-root">Folder that contains your repositories</label>
       <div class="row-actions">
@@ -3591,6 +3597,7 @@ function renderSetup() {
   $("setup-root-form").hidden = DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-configured").hidden = !DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-sign-in").hidden = !Object.keys(DATA.setup.profiles).length;
+  $("setup-first-run").hidden = DATA.profiles.length > 0 || Boolean(DATA.settings_error);
   $("setup-root-display").textContent = "Repository root " + DATA.setup.root;
   const setup = $("setup-panel"), overview = $("overview");
   if (!DATA.profiles.length && setup.nextElementSibling !== overview) overview.before(setup);

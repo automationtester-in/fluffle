@@ -1113,8 +1113,13 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
         check_only=args.check,
         ask=lambda question: args.yes or Confirm.ask(question, default=True, console=console),
     )
-    print("Fluffle is ready." if ready and settings_valid else "Fix the items above, then run `fluffle setup` again.")
-    return EXIT_OK if ready and settings_valid else EXIT_FAIL
+    if not (ready and settings_valid):
+        print("Fix the items above, then run `fluffle setup` again.")
+        return EXIT_FAIL
+    # A first run continues with one repository; a configured machine goes straight to a review.
+    next_step = setup.REVIEW_COMMAND if settings.is_file() else setup.NEXT_STEP_COMMAND
+    print(f"Fluffle is ready. Next step: {next_step}")
+    return EXIT_OK
 
 
 def cmd_check_config(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
@@ -1295,9 +1300,10 @@ def cmd_home(context: str | None) -> int:
     console.print(Panel.fit("[bold]fluffle[/]  CodeRabbit reviews for your local repositories", border_style="cyan"))
     groups = {
         "Get started": [
-            ("fluffle setup", "Prepare Git, Docker and the runner"),
-            ("fluffle add <repo>", "Map a repository to a profile"),
-            ("fluffle dash --serve --open", "Open the live dashboard"),
+            (setup.SETUP_COMMAND, "Prepare Git, Docker and the runner"),
+            (setup.NEXT_STEP_COMMAND, "Map a repository and sign in"),
+            (setup.REVIEW_COMMAND, "Review a repository"),
+            (setup.DASHBOARD_COMMAND, "Open the live dashboard"),
         ],
         "Profiles and usage": [
             ("fluffle list", "Show profiles and repositories"),
@@ -1306,7 +1312,6 @@ def cmd_home(context: str | None) -> int:
             ("fluffle upstream PROFILE -- help", "List CodeRabbit commands"),
         ],
         "Run reviews": [
-            ("fluffle review <repo>", "Review a repository"),
             ("fluffle request --help", "Review a change with several profiles"),
             ("fluffle batch FILE", "Run reviews from a jobs file"),
             ("fluffle worker --help", "Run reviews on an enrolled worker"),

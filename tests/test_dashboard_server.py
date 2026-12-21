@@ -360,7 +360,7 @@ assert.equal(stop.dataset.stop, "run-1");
         harness = r"""
 const assert = require("node:assert/strict");
 const elements = Object.fromEntries(["review-policy",
-  "setup-root-form", "setup-configured", "setup-sign-in", "setup-root-display",
+  "setup-root-form", "setup-configured", "setup-sign-in", "setup-first-run", "setup-root-display",
   "setup-panel", "overview", "setup-auth-profile", "setup-profile-status", "setup-map-profile",
   "setup-map-form", "setup-auth-status", "setup-login-command", "setup-login-copy", "setup-auth-check"]
   .map((id) => [id, {hidden: false, disabled: false, value: "", textContent: "", dataset: {},
@@ -380,7 +380,45 @@ function updateMappingControls() {}
             input=harness + "function renderSetup() {" + code + "renderSetup();\n"
             'assert.equal($("review-policy").textContent, "2 slots");\n'
             'assert.equal($("setup-root-form").hidden, true);\n'
-            'assert.equal($("setup-configured").hidden, true);\n',
+            'assert.equal($("setup-configured").hidden, true);\n'
+            'assert.equal($("setup-first-run").hidden, true);\n',
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_first_run_hint_shows_only_until_a_profile_exists(self) -> None:
+        code = dashboard._TEMPLATE.split("function renderSetup() {", 1)[1].split("function showSignIn()", 1)[0]
+        harness = r"""
+const assert = require("node:assert/strict");
+const elements = Object.fromEntries(["review-policy",
+  "setup-root-form", "setup-configured", "setup-sign-in", "setup-first-run", "setup-root-display",
+  "setup-panel", "overview", "setup-auth-profile", "setup-profile-status", "setup-map-profile",
+  "setup-map-form", "setup-auth-status", "setup-login-command", "setup-login-copy", "setup-auth-check"]
+  .map((id) => [id, {hidden: false, disabled: false, value: "", textContent: "", dataset: {},
+    nextElementSibling: null, before() {}}]));
+elements["setup-panel"].nextElementSibling = elements.overview;
+const $ = (id) => elements[id];
+let DATA = {setup: {ready: false, root: "/repos", profiles: {}}, profiles: []};
+let repoCheck = null, pendingProfileSelection = "";
+function fillSetupProfiles() {}
+function showSignIn() {}
+function updateMappingControls() {}
+"""
+        assertions = r"""
+renderSetup();
+assert.equal($("setup-first-run").hidden, false);
+DATA = {setup: {ready: true, root: "/repos", profiles: {"team-a": "login"}},
+  profiles: [{name: "team-a", repos: []}]};
+renderSetup();
+assert.equal($("setup-first-run").hidden, true);
+"""
+        result = subprocess.run(
+            ["node", "-"],
+            input=harness + "function renderSetup() {" + code + assertions,
             text=True,
             capture_output=True,
             timeout=10,

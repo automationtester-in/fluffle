@@ -219,9 +219,9 @@ In order.
     4 seconds. The browser renders 25 finished standalone runs per page, but each live
     refresh still reads and transfers the full history and evidence. Server-side pagination
     remains open. AC: a 5,000-run fixture stays under a stated response time.
-12. **Linux setup.** After installing Docker with apt or dnf, start the daemon and explain the
+12. [x] **Linux setup.** After installing Docker with apt or dnf, start the daemon and explain the
     `docker` group; do not suggest `podman machine start` on Linux.
-13. **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the
+13. [x] **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the
     dashboard's first-run screen point to the same next step.
 14. **Non-GitHub remotes.** Document today's GitHub-only owner detection; then support
     GitLab and Bitbucket owner inference or a clear manual path.
