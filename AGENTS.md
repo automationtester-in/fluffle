@@ -13,7 +13,10 @@ request* saves one change (Git objects plus an optional patch) and sends it to s
 one request ID, with one run ID per attempt. A local dashboard shows live logs, reports, and evidence,
 and lets a person set up profiles, start, stop, retry, and re-run reviews. `fluffle setup` prepares
 Git, Docker, and the runner image; `fluffle upstream` forwards allowlisted CodeRabbit commands.
-Onboarding reads the GitHub account from `gh`.
+Onboarding reads the GitHub account from `gh`. An optional private review policy
+(`reviewers.toml`) adds advisory offline checks (Ruff, Bandit, ShellCheck, zizmor, Gitleaks,
+OpenGrep, Semgrep CE, Trivy, OSV-Scanner) and experimental local PR-Agent and Aider reviewers,
+each in its own isolated container. CodeRabbit stays the primary reviewer and sets the exit code.
 
 What exists today: [docs/FEATURES.md](docs/FEATURES.md). What to build next, in order:
 [ROADMAP.md](ROADMAP.md).
@@ -35,8 +38,14 @@ Only change the product name, package, or command when the owner explicitly asks
 | `src/fluffle/state.py` | Files on disk: ledger, run index, live state, locks. |
 | `src/fluffle/config.py` | `profiles.conf` parsing and validation. |
 | `src/fluffle/onboard.py` | GitHub identity from `gh`, remote parsing, the `profiles.conf` write. |
+| `src/fluffle/policy.py` | The private review policy (`reviewers.toml`): which optional checks run, shared snapshots and diffs, result reuse, measurements. |
+| `src/fluffle/scanners.py` | Fixed command lines and output parsers for each optional scanner. |
+| `src/fluffle/admission.py` | Cross-process admission: waits for CPU and free memory before starting heavy work. |
+| `src/fluffle/archive.py` | `fluffle archive`: checksummed (optionally `age`-encrypted) export, verify, show, restore. |
+| `src/fluffle/worker.py`, `worker_client.py`, `worker_ssh.py` | Remote Docker worker pilot: worker-side state, client submission, restricted SSH transport. |
 | `src/fluffle/dashboard.py` | The dashboard server and the page (HTML, CSS and JavaScript in one template). |
 | `src/fluffle/image/` | The runner image: `Dockerfile` and `entrypoint.sh`. Shipped inside the package. |
+| `tools/` | Optional reviewer images (offline, pattern, dependency checks; local PR-Agent and Aider) and `smoke_checks.py`. |
 | `tests/` | Unit tests. `tests/support.py` builds a temporary workspace. |
 | `tests/test-runner-auth.sh` | Runner image behavior tests. Need Docker; run in the CI image job. |
 | `.github/workflows/` | CI, Security, and the manual Publish workflow. |
@@ -48,6 +57,7 @@ Only change the product name, package, or command when the owner explicitly asks
 | `docs/USER-JOURNEYS.md` | What a user does and sees, shipped and planned. |
 | `docs/DASHBOARD.md`, `docs/CODERABBIT.md` | Dashboard behavior; CodeRabbit command routing and evidence. |
 | `docs/RELEASING.md` | Building, checking, and publishing a release. |
+| `docs/SCANNERS.md`, `docs/ARCHIVE.md` | Review policy and optional reviewers; private archives. |
 | `docs/PR-AGENT.md`, `docs/REVIEWER-RESEARCH.md`, `docs/REMOTE-EXECUTION.md` | Research and pilots for future work. |
 | `ROADMAP.md` | The ordered plan. Work items in order; each has acceptance checks. |
 

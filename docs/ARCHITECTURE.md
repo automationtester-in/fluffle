@@ -67,6 +67,11 @@ Only `--write-repo` makes the selected repository writable.
 | `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
 | `onboard.py` | GitHub identity, remote parsing, `profiles.conf` writes | `gh` is the only source of identity. Writes keep a `.bak` and roll back if the result does not parse. |
+| `policy.py` | private review policy (`reviewers.toml`), snapshots, frozen diffs, `CheckSet` | Optional and advisory. Images must be pinned by ID; repository-supplied commands are rejected. |
+| `scanners.py` | fixed arguments and output parsers per optional scanner | Findings are normalized to path, line and rule; unparseable output is a failed check, not a pass. |
+| `admission.py` | cross-process admission against CPU and free memory | Explains each wait and resumes when capacity returns. |
+| `archive.py` | `fluffle archive` export, verify, show, restore | Manifest with size and SHA-256 per file; optional `age` encryption; no credentials or live state. |
+| `worker.py`, `worker_client.py`, `worker_ssh.py` | remote Docker worker pilot | The SSH transport passes one bounded JSON envelope; the worker chooses every command and mount. |
 | `dashboard.py` | HTTP server on 127.0.0.1 and the page template | Per-launch token, Host and POST origin checks, action header, and a strict CSP. The page has no external resources. |
 | `image/entrypoint.sh` | in-container sign-in, HEAD and quota checks, then `coderabbit review` | Runs as the host user's UID on POSIX (the image default user elsewhere). Exits: 64 bad input, 75 slot taken with `--wait`, 76 CodeRabbit plan limit, 77 HEAD moved after pinning, 78 not signed in, 143 on TERM. |
 
