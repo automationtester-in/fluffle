@@ -216,7 +216,9 @@ In order.
     checkout. Harden Fluffle's own host Git calls and the runner's Git environment.
     AC: a test checkout with a hostile `core.fsmonitor` runs nothing during review or capture.
 11. **Dashboard scale.** Paginate history and evidence instead of rereading everything every
-    4 seconds. AC: a 5,000-run fixture stays under a stated response time.
+    4 seconds. The browser renders 25 finished standalone runs per page, but each live
+    refresh still reads and transfers the full history and evidence. Server-side pagination
+    remains open. AC: a 5,000-run fixture stays under a stated response time.
 12. **Linux setup.** After installing Docker with apt or dnf, start the daemon and explain the
     `docker` group; do not suggest `podman machine start` on Linux.
 13. **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the
