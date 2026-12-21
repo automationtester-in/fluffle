@@ -17,6 +17,12 @@
   `pipx install fluffle`, `fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`),
   `fluffle setup`'s new `Next step:` line, the `fluffle` home screen's **Get started** group,
   and the dashboard's first-run note all name the same commands. A test keeps them in sync.
+- Stop running programs named by a reviewed checkout's own Git config. Host Git calls and the
+  runner override `core.fsmonitor`, hooks, the pager, credential and askpass helpers, transports,
+  and automatic maintenance, and disable the checkout's filter and textconv drivers. The runner
+  refuses a checkout whose own config sets `diff.external` or `diff.<driver>.command` (exit 64).
+  When the checkout's config cannot be read, saving a request and the runner refuse instead of
+  leaving filters enabled. Fluffle now needs Git 2.31 or newer, and `fluffle setup` checks it.
 - Add `fluffle prune [--older-than AGE] [--dry-run] [--archive PATH [--identity-file FILE]] [--remove-fences]`.
   It deletes reports, evidence, retained logs, launch logs, saved request inputs, cached Git
   packs, and pinned Docker targets older than the cutoff (30 days by default), and old

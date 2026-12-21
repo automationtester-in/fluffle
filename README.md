@@ -12,7 +12,7 @@ for what works today, including [known issues](docs/FEATURES.md#known-issues), a
 
 ## Quick start
 
-You need Git, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/getting-started/installation/)
+You need Git 2.31 or newer, Python 3.11 or newer, and [uv](https://docs.astral.sh/uv/getting-started/installation/)
 or [pipx](https://pipx.pypa.io/). Fluffle runs on macOS, Linux, and Windows and needs a
 Docker engine for Linux containers; `fluffle setup` offers to install and start one.
 
@@ -294,7 +294,7 @@ and runner evidence keep the underlying result for each attempt.
 | 0 | Completed, skipped, or dry run where supported. |
 | 1 | Review execution failure, including Docker, image build, or daemon failure. |
 | 2 | Usage or settings error. |
-| 64 | Runner input is invalid. |
+| 64 | Runner input is invalid, including a checkout whose own Git config sets an external diff command. |
 | 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
 | 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
 | 77 | HEAD moved after Fluffle pinned it. |
@@ -416,8 +416,9 @@ Fluffle mounts the repository and the chosen profile's credentials read-only dur
 and the profile's report folder read-write. The container has a read-only root filesystem, drops
 Linux capabilities, and uses no Docker socket. It has network access, because CodeRabbit needs it,
 and no CPU or memory limits. This protects your machine from the container; it does not limit what
-CodeRabbit receives. Git runs inside the container on your checkout, so review only checkouts you
-trust. CodeRabbit receives review input, and reports can contain source excerpts. Treat
+CodeRabbit receives. Fluffle and the runner ignore programs named by the checkout's own Git config
+(fsmonitor, hooks, filters, textconv) and refuse a checkout whose config sets an external diff
+command. CodeRabbit receives review input, and reports can contain source excerpts. Treat
 `~/.fluffle/state`, logs, and dashboard screenshots as private.
 
 The dashboard listens on loopback. Use the live dashboard from the machine running Fluffle.

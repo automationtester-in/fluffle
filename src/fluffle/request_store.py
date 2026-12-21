@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fluffle import onboard
 from fluffle.config import ConfigError
-from fluffle.gitenv import git_checkout_environment
+from fluffle.gitenv import MINIMUM_GIT_TEXT, git_checkout_environment, harden
 from fluffle.state import State, ensure_private_dir, file_lock, process_started, restrict, utc_iso
 
 T = TypeVar("T")
@@ -83,6 +83,17 @@ def _git(repo: Path, *args: str, check: bool = True, environment: dict[str, str]
     return result.stdout
 
 
+def _working_file_environment(repo: Path) -> dict[str, str]:
+    """Hardened environment for Git commands that read working files, without the checkout's filter commands."""
+    try:
+        return git_checkout_environment(repo)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ConfigError(
+            f"could not read the repository's Git configuration, so its filter commands cannot be disabled. "
+            f"Fluffle needs Git {MINIMUM_GIT_TEXT} or later; check `git config --list` in the checkout: {exc}"
+        ) from None
+
+
 # A line that sets an attribute, not a comment, mentioning the LFS filter.
 LFS_ATTRIBUTE_LINE = r"^[[:space:]]*[^#[:space:]].*filter=lfs"
 
@@ -103,6 +114,7 @@ def _reject_uncapturable_content(
         raise ConfigError("Review requests cannot save Git LFS files yet. Review this checkout with `fluffle review`.")
     if not local:
         return
+    # Status rereads working files, so the checkout's own filter commands are disabled as well.
     status = _git(
         repo,
         "--no-optional-locks",
@@ -111,6 +123,7 @@ def _reject_uncapturable_content(
         "-z",
         "--ignore-submodules=none",
         "--untracked-files=" + ("all" if include_untracked else "no"),
+        environment=_working_file_environment(repo),
     )
     for entry in status.split("\0"):
         fields = entry.split(" ")
@@ -449,7 +462,8 @@ class RequestStore:
             source_objects = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip("\r\n")
             (info / "alternates").write_bytes(f"{source_objects}\n".encode())
             env = {
-                **git_checkout_environment(),
+                # `add` rereads working files; disable the checkout's own filter commands.
+                **_working_file_environment(repo),
                 "GIT_INDEX_FILE": str(index),
                 "GIT_OBJECT_DIRECTORY": str(objects),
             }
@@ -582,10 +596,9 @@ class RequestStore:
             raise ConfigError(expired_input_message(request_id))
         saved = self.records / request_id
         patch = b""
-        environment = {key: value for key, value in git_checkout_environment().items() if not key.startswith("GIT_")}
-        environment.update(
-            GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1"
-        )
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        environment.update(GIT_ATTR_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        environment = harden(environment)
         frozen_git = functools.partial(_git, environment=environment)
         with tempfile.TemporaryDirectory(prefix="checkout-", dir=self.checkout_root) as temp:
             try:

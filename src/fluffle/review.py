@@ -162,7 +162,8 @@ def linked_metadata_is_broken(repo: Path) -> bool:
     return (repo / ".git").is_file() and not admit_metadata(repo).usable
 
 
-def _git(repo: Path, *args: str) -> str | None:
+def _git(repo: Path, *args: str, working_files: bool = False) -> str | None:
+    """Run Git with hardened config; `working_files` also disables the checkout's filter commands."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), *args],
@@ -170,7 +171,7 @@ def _git(repo: Path, *args: str) -> str | None:
             text=True,
             check=True,
             timeout=60,
-            env=git_checkout_environment(),
+            env=git_checkout_environment(repo if working_files else None),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -192,7 +193,7 @@ def strip_separator(args: list[str]) -> list[str]:
 def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
     """Best-effort count of files in the scope, used only for a warning."""
     if "--uncommitted" in review_args:
-        out = _git(repo, "status", "--porcelain=v1", "--untracked-files=all")
+        out = _git(repo, "status", "--porcelain=v1", "--untracked-files=all", working_files=True)
         return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
     for index, arg in enumerate(review_args):
         base: str | None = None
@@ -206,7 +207,7 @@ def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
                 commit = _resolve_base_commit(repo, f"origin/{base}")
             if commit is None:
                 return None
-            out = _git(repo, "diff", "--name-only", commit, "HEAD")
+            out = _git(repo, "diff", "--name-only", "--no-ext-diff", "--no-textconv", commit, "HEAD")
             return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
     return None
 

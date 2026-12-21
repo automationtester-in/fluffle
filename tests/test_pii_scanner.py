@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fluffle.gitenv import git_checkout_environment
+from fluffle.gitenv import clean_git_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("check_pii", ROOT / "scripts" / "check_pii.py")
@@ -107,7 +107,7 @@ class ScannerTests(unittest.TestCase):
 
     @unittest.skipUnless(subprocess.run(["git", "--version"], capture_output=True).returncode == 0, "Git is required")
     def test_history_scan_reads_export_ignored_blobs_removed_from_the_current_tree(self) -> None:
-        clean = git_checkout_environment()
+        clean = clean_git_environment()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
@@ -146,7 +146,7 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(len(reads), 2)  # the shared attributes and README blobs are read once each
 
     def test_history_identity_is_checked_against_the_denylist(self) -> None:
-        clean = git_checkout_environment()
+        clean = clean_git_environment()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
@@ -170,7 +170,7 @@ class ScannerTests(unittest.TestCase):
 
     def test_history_identity_email_is_flagged_unless_the_owner_approved_it(self) -> None:
         # Drop inherited GIT_DIR, GIT_WORK_TREE and similar so every Git call targets the temporary repository.
-        clean = git_checkout_environment()
+        clean = clean_git_environment()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)
@@ -194,7 +194,7 @@ class ScannerTests(unittest.TestCase):
         )
 
     def test_history_identity_email_passes_only_when_the_owner_listed_it(self) -> None:
-        clean = git_checkout_environment()
+        clean = clean_git_environment()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clean, clear=True):
             root = Path(tmp)
             subprocess.run(["git", "init", str(root)], check=True, capture_output=True)

@@ -63,7 +63,7 @@ Only `--write-repo` makes the selected repository writable.
 | `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per profile. |
 | `request_store.py` | saved inputs: Git packs, patches, request and attempt records | Captures and restores frozen input; refuses LFS, submodule edits, and replace refs. |
 | `setup.py` | `fluffle setup`: Git and Docker checks, install and start commands, image build | Runs fixed package-manager and runtime commands only after confirmation or `--yes`. |
-| `gitenv.py` | environment for Git commands in checkouts Fluffle does not own | Removes `GIT_DIR`, `GIT_WORK_TREE`, and similar variables. Does not neutralize repo-local Git config. |
+| `gitenv.py` | environment for Git commands in checkouts Fluffle does not own | Removes `GIT_DIR`, `GIT_WORK_TREE`, and similar variables, and pins Git settings that start programs (see [Security model](#security-model)). |
 | `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
 | `onboard.py` | GitHub identity, remote parsing, `profiles.conf` writes | `gh` is the only source of identity. Writes keep a `.bak` and roll back if the result does not parse. |
@@ -169,8 +169,34 @@ Removal records are written even when a later prune stage fails.
   needs, and no CPU, memory, or process limits (roadmap 0.1 item 8). The hardening protects the
   host from the container; it does not stop the CodeRabbit CLI from sending source to CodeRabbit,
   which is its job.
-- Git runs inside the container on your checkout, so repo-local Git settings apply. Review only
-  checkouts you trust (roadmap 0.1 item 10).
+- Git config trust model. Fluffle trusts your Git installation, your system and global Git config,
+  and the environment you start it with. It does not trust config that lives in a reviewed
+  checkout: `.git/config`, `config.worktree`, and every file they include. Such settings can name
+  programs that Git starts on its own, so neither host Git calls nor the runner run them.
+  - Every host Git call takes its environment from `gitenv.git_checkout_environment()`, which adds
+    `GIT_CONFIG_COUNT` overrides (they win over every config file): `core.fsmonitor=false`,
+    `core.hooksPath` set to the null device, `core.pager=cat`, empty `core.askPass` and
+    `credential.helper`, `protocol.allow=never`, `gc.auto=0`, and `maintenance.auto=false`, plus
+    `GIT_TERMINAL_PROMPT=0` and `GIT_NO_LAZY_FETCH=1`. A unit test checks that every `git`
+    subprocess in `src/fluffle` passes an explicit environment.
+  - Commands that read working files (`status` in capture and the file-count warning, `add` in
+    the private capture index) also empty `clean`, `smudge`, and `process`, and clear `required`,
+    for each filter driver defined in the checkout's local or worktree config. Drivers from your
+    global config, such as Git LFS, are left alone; LFS content is still refused for saved requests.
+    The lookup uses `git config --show-scope`, and the overrides travel in `GIT_CONFIG_COUNT`, so Fluffle
+    needs Git 2.31 or newer (`fluffle setup` checks the
+    version). If it fails, saving a request stops with an error and the file-count warning skips
+    `status`, so no filter runs. The overrides include empty values, so they are passed as `env=`
+    and never copied into `os.environ`, where Windows would drop them.
+  - Fluffle's own diffs pass `--no-ext-diff --no-textconv`. Restored request checkouts use a fresh
+    config, an empty template, and no global or system config.
+  - The runner entrypoint applies the same overrides inside the container before admission, so
+    the CodeRabbit CLI's Git commands inherit them. Filter drivers from the checkout's config are
+    disabled, and its `diff.<driver>.textconv` commands are replaced with `cat`. Git cannot switch
+    off an external diff command through config, so a checkout whose own config sets
+    `diff.external` or `diff.<driver>.command` is refused with exit code 64 before it uses a slot.
+    A saved request (`fluffle request start`) reviews a restored copy without that config. If the
+    runner cannot read the checkout's config, it also refuses with exit code 64.
 - The dashboard listens on 127.0.0.1 only, refuses foreign `Host` headers, and requires a random
   per-launch token on every endpoint. The initial URL carries the token; the page sends it in a
   request header to APIs, reports, and logs. POST requests also require an exact same-origin
@@ -204,7 +230,7 @@ and runner evidence keep the underlying result for each attempt.
 | 0 | Completed, skipped, or dry run where supported. |
 | 1 | Review execution failure, including Docker, image build, or daemon failure. |
 | 2 | Usage or settings error. |
-| 64 | Runner input is invalid. |
+| 64 | Runner input is invalid, including a checkout whose own Git config sets an external diff command. |
 | 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
 | 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
 | 77 | HEAD moved after Fluffle pinned it. |

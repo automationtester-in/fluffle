@@ -20,7 +20,7 @@ from threading import Event, Lock
 
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
-from fluffle.gitenv import git_checkout_environment
+from fluffle.gitenv import git_checkout_environment, harden
 from fluffle.state import State
 
 _LIMITS = {
@@ -179,7 +179,7 @@ def frozen_diff(
     if not base or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError("A resolved base commit is required")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1")
+    env = harden({**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 
     def git(cwd, *args, stdin=None):
         return subprocess.run(

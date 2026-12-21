@@ -16,7 +16,7 @@ first-run screen name the same next step, `fluffle add <repo>`.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. On Linux it offers `sudo systemctl enable --now docker` (Docker, when a `docker.service` unit exists) or `systemctl --user enable --now podman.socket` (Podman), never `podman machine start`, and explains the `docker` group when the daemon refuses the user. Ends with the next step: `fluffle add <repo>`, or `fluffle review <repo>` once a repository is mapped. `--check` changes nothing. |
+| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git (2.31 or newer), `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. On Linux it offers `sudo systemctl enable --now docker` (Docker, when a `docker.service` unit exists) or `systemctl --user enable --now podman.socket` (Podman), never `podman machine start`, and explains the `docker` group when the daemon refuses the user. Ends with the next step: `fluffle add <repo>`, or `fluffle review <repo>` once a repository is mapped. `--check` changes nothing. |
 | Check the environment | `fluffle doctor` | Python, Docker, settings, and permissions. |
 | Validate settings | `fluffle check-config` (`check`) | Parses `profiles.conf` and prints mappings. Warns when a profile's target exceeds the plan CodeRabbit reports. |
 | Runner version | `fluffle coderabbit-version` | The CodeRabbit CLI version in the runner image (pinned in `image/Dockerfile`). |
@@ -141,7 +141,7 @@ and runner evidence keep the underlying result for each attempt.
 | 0 | Completed, skipped, or dry run where supported. |
 | 1 | Review execution failure, including Docker, image build, or daemon failure. |
 | 2 | Usage or settings error. |
-| 64 | Runner input is invalid. |
+| 64 | Runner input is invalid, including a checkout whose own Git config sets an external diff command. |
 | 75 | The runner refused a local slot. With `--wait`, the host waits again and returns the final outcome. The local target is advisory by default. |
 | 76 | CodeRabbit refused under its plan limit and Fluffle refunded the local slot. |
 | 77 | HEAD moved after Fluffle pinned it. |

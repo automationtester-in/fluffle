@@ -584,7 +584,16 @@ class RequestStoreTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8", newline="\n")
             git(self.repo, "commit", "-qam", content)
         shallow = self.root / "shallow"
-        git(self.root, "clone", "-q", "--depth=2", self.repo.resolve().as_uri(), str(shallow))
+        git(
+            self.root,
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--depth=2",
+            self.repo.resolve().as_uri(),
+            str(shallow),
+        )
         request = self.store.create(shallow, "shallow", base="HEAD^")
         with self.store.materialize(request["id"]) as restored:
             self.assertEqual(git(restored, "rev-parse", "--is-shallow-repository"), "true")
@@ -597,7 +606,16 @@ class RequestStoreTests(unittest.TestCase):
             path.write_text(content, encoding="utf-8", newline="\n")
             git(self.repo, "commit", "-qam", content)
         shallow = self.root / "shallow"
-        git(self.root, "clone", "-q", "--depth=3", self.repo.resolve().as_uri(), str(shallow))
+        git(
+            self.root,
+            "-c",
+            "protocol.file.allow=always",
+            "clone",
+            "-q",
+            "--depth=3",
+            self.repo.resolve().as_uri(),
+            str(shallow),
+        )
         boundary = shallow / ".git" / "shallow"
         captured = boundary.read_bytes()
         newer = (git(shallow, "rev-parse", "HEAD^") + "\n").encode("ascii")
@@ -755,7 +773,7 @@ class RequestStoreTests(unittest.TestCase):
         with patch.dict("os.environ", {"GIT_CONFIG_GLOBAL": str(config)}):
             with self.store.materialize(request["id"]) as restored:
                 self.assertEqual(git(restored, "rev-parse", "HEAD"), request["head"])
-                self.assertEqual(Path(git(restored, "config", "core.hooksPath")).name, "disabled-hooks")
+                self.assertEqual(Path(git(restored, "config", "--local", "core.hooksPath")).name, "disabled-hooks")
 
     def test_restore_ignores_repository_local_git_environment(self) -> None:
         request = self.store.create(self.repo, "example/repo", base="HEAD")

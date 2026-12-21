@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from fluffle import docker
+from fluffle import docker, gitenv
 
 Which = Callable[[str], str | None]
 Ask = Callable[[str], bool]
@@ -155,6 +155,16 @@ def run_setup(
             out(
                 "[FAIL] Git was installed, but this terminal cannot find it yet. "
                 "Open a new terminal and run: fluffle setup"
+            )
+            ready = False
+
+    if which("git"):
+        version = gitenv.git_version()
+        if version is None or version < gitenv.MINIMUM_GIT_VERSION:
+            found = "an unknown version" if version is None else ".".join(map(str, version))
+            out(
+                f"[FAIL] Git is {found}; Fluffle needs Git {gitenv.MINIMUM_GIT_TEXT} or later to ignore "
+                "programs named by a checkout's Git config. Update Git, then run: fluffle setup"
             )
             ready = False
 
