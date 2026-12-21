@@ -47,9 +47,16 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 - The runner downloads CodeRabbit's installer when building the image. The installer verifies
   the pinned CLI release's signed checksums. The download still relies on the vendor's
   installer URL, and the Debian base image uses a version tag.
-- A review API key passed with `--api-key` is on the `docker` command line, so it is visible to
-  processes running as the same user and in `docker inspect` while the review runs. The browser
-  sign-in flow avoids this.
+- A review API key from `--api-key-file` or `FLUFFLE_CODERABBIT_API_KEY` reaches the container as a
+  private (0600) file in an owner-only folder under the state folder's `secrets/.api-keys/`, mounted
+  read-only and removed when the review ends, fails, or is interrupted. It is not in the `docker`
+  command line, `docker inspect`, the run index, evidence, or logs. A hard kill (SIGKILL) can leave
+  the folder behind; the next review removes leftover key folders older than an hour whose process
+  is gone. Inside the container,
+  CodeRabbit receives the key as `--api-key`, so on a Linux host other local processes can see it in
+  the container process's command line while the review runs. The deprecated `--api-key VALUE`
+  also stays in shell history and Fluffle's own process list. The browser sign-in flow avoids these
+  exposures.
 
 If a credential leaks, revoke it with the provider, sign in again, and remove the exposed
 material from any shared Git history or copies.

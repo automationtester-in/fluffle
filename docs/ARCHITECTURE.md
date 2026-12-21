@@ -211,9 +211,17 @@ Removal records are written even when a later prune stage fails.
   Profile creation and mapping use the onboarding settings lock and backup. Sign-in verification
   returns a boolean for the selected profile. Any login challenge or credential goes through the terminal.
 - The browser login runs in a container with only that profile's credential folder mounted.
-- `--api-key` is passed through and redacted in dry-run output. It is not written to evidence, but it
-  is in the `docker` command line and `docker inspect` output while the review runs (roadmap 0.1
-  item 9).
+- A review API key comes from `--api-key-file PATH`, `--api-key-file -`, or
+  `FLUFFLE_CODERABBIT_API_KEY`; a deprecated `--api-key VALUE` is taken out of the review arguments
+  with a warning. `review.run_review` writes it through `State.api_key_file` to a 0600 file in a
+  new 0700 folder `secrets/.api-keys/<pid>-<random>/` (beside the profile logins, so any Docker
+  setup that mounts credentials can mount it), mounts it read-only at
+  `/run/secrets/coderabbit-api-key`, and sets only `CODERABBIT_API_KEY_FILE` to that path. The
+  folder is removed on success, failure, Ctrl+C, and SIGTERM in the main thread. Each non-dry-run
+  review first calls `State.sweep_api_keys`, which removes folders older than an hour whose
+  process is gone (left by a hard kill). The entrypoint reads the file and passes `--api-key` to
+  CodeRabbit inside the container. The key is never in the `docker` argv, `docker inspect`,
+  evidence, the run index, or logs, and no state file holds it after the review.
 - State directories and files are created with owner-only modes (0700/0600) on first use,
   including `fluffle request start` and `fluffle dash`. The `dashboard.html` snapshot is written
   atomically and replaced with a private file if an older permissive copy exists.

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from fluffle.config import ConfigError
 from fluffle.review import EXIT_FAIL, EXIT_INTERRUPTED
 
-RUNNER_FLAGS = {"--dry-run", "--preflight", "--wait", "--profile", "--max-files", "--jobs"}
+RUNNER_FLAGS = {"--dry-run", "--preflight", "--wait", "--profile", "--max-files", "--jobs", "--api-key-file"}
 
 
 @dataclass(frozen=True)
@@ -51,7 +51,8 @@ def parse_jobs(text: str) -> list[Job]:
             if flag in RUNNER_FLAGS:
                 raise ConfigError(
                     f"jobs line {lineno}: {flag} is a Fluffle option. "
-                    "Use --profile directly after the repository and --jobs or --wait on the batch command. "
+                    "Use --profile directly after the repository, and --jobs, --wait, or --api-key-file "
+                    "on the batch command. "
                     "For other Fluffle options, use fluffle review."
                 )
         jobs.append(Job(repo=repo, profile_override=profile, review_args=tuple(rest)))

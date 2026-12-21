@@ -3,6 +3,8 @@
 Layout under the state directory (default: ``~/.fluffle/state``):
 
     secrets/<profile>/home/   CodeRabbit login for one profile (never printed or logged)
+    secrets/.api-keys/<pid>-<random>/api-key
+                              a review API key, only while that review runs (mounted read-only)
     data/<profile>/.ledger    epoch-seconds stamp and reservation ID per review, written by the container
     data/<profile>/<id>.txt   plain-text output of one review
     data/runs.csv             run index: one row per container run
@@ -18,9 +20,12 @@ import json
 import os
 import re
 import secrets
+import shutil
+import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import Iterator
@@ -225,6 +230,14 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
         os.close(fd)
 
 
+# A key folder older than this whose review process is gone was left by a hard kill.
+STALE_API_KEY_SECONDS = 60 * 60
+
+
+def _interrupt_on_term(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
+
+
 # How long a finished review's live log is kept for the dashboard: seven days.
 RETAINED_LOG_SECONDS = 7 * 24 * 60 * 60
 
@@ -246,6 +259,63 @@ class State:
 
     def auth_home(self, profile: str) -> Path:
         return self.secrets_dir / profile / "home"
+
+    @property
+    def api_keys_dir(self) -> Path:
+        # Profile names cannot start with a dot, so this never collides with a profile's folder.
+        return self.secrets_dir / ".api-keys"
+
+    @contextmanager
+    def api_key_file(self, key: str) -> Iterator[Path]:
+        """Hold ``key`` in a 0600 file in a new 0700 folder beside the profile credentials, then remove it.
+
+        The credentials area is already mounted into review containers, so any Docker setup that can
+        mount a profile's login can mount the key. The folder is removed on success, failure, Ctrl+C,
+        and (in the main thread) SIGTERM, which is raised as KeyboardInterrupt so the review stops its
+        container and records the interruption. A hard kill leaves it for ``sweep_api_keys``.
+        """
+        ensure_private_dir(self.api_keys_dir)
+        folder = self.api_keys_dir / f"{os.getpid()}-{secrets.token_hex(16)}"
+        folder.mkdir(mode=0o700)
+        restrict(folder, 0o700)
+        handler_installed = False
+        previous: object = None
+        try:
+            if threading.current_thread() is threading.main_thread():
+                previous = signal.signal(signal.SIGTERM, _interrupt_on_term)
+                handler_installed = True
+            path = folder / "api-key"
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(key + "\n")
+            yield path
+        finally:
+            if handler_installed:
+                signal.signal(signal.SIGTERM, previous)  # type: ignore[arg-type]
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def sweep_api_keys(self, max_age: float = STALE_API_KEY_SECONDS) -> None:
+        """Remove key folders left by a review that was killed before it could clean up.
+
+        A folder is removed only when it is older than ``max_age`` and its review process is gone,
+        so a long --wait review keeps its key.
+        """
+        try:
+            entries = list(self.api_keys_dir.iterdir())
+        except OSError:
+            return
+        cutoff = time.time() - max_age
+        for entry in entries:
+            owner, _, _ = entry.name.partition("-")
+            try:
+                if entry.lstat().st_mtime > cutoff or (owner.isdigit() and pid_alive(int(owner))):
+                    continue
+                if entry.is_dir() and not entry.is_symlink():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            except OSError as exc:
+                print(f"warning: could not remove a leftover API key folder: {exc}", file=sys.stderr)
 
     def review_dir(self, profile: str) -> Path:
         return self.data_dir / profile

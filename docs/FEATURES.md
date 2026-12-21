@@ -47,11 +47,12 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| One review | `fluffle review REPO [--profile NAME] [--wait] [--preflight] [--dry-run] [--max-files N] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, `--agent`, and `--api-key` pass through. |
-| Dry run | `--dry-run` | Prints the container command with `--api-key` redacted. |
+| One review | `fluffle review REPO [--profile NAME] [--wait] [--preflight] [--dry-run] [--max-files N] [--api-key-file PATH] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, and `--agent` pass through. |
+| API key | `--api-key-file PATH`, `--api-key-file -` (standard input), or `FLUFFLE_CODERABBIT_API_KEY` | Mounted read-only into the container from a private file under `secrets/.api-keys/` in the state folder, removed when the review ends (a later review sweeps folders left by a hard kill after an hour); only its path is in the container's environment. Never in the `docker` command line, `docker inspect`, the run index, evidence, or logs. The deprecated `--api-key VALUE` warns and uses the same file. |
+| Dry run | `--dry-run` | Prints the container command. A key shows only as the `<temporary-key-file>` mount. |
 | Scope checks | automatic | Refuses broken worktree metadata and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
-| Many reviews | `fluffle batch FILE [--jobs N] [--wait]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
+| Many reviews | `fluffle batch FILE [--jobs N] [--wait] [--api-key-file PATH]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
 | Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
 
 ## Hourly target and provider limits
@@ -81,7 +82,7 @@ the attempt requires no Docker call.
 - Any configured profile can review a request, mapped to the checkout or not.
 - One active attempt per profile per request.
 - Grouped attempts run CodeRabbit in agent mode and use the profile's saved sign-in
-  (`--api-key` is not supported here).
+  (API keys are not supported here).
 - Each attempt is pinned to the Docker daemon it started on. Recovery checks the worker's
   process identity and confirms container cleanup on that daemon before Retry.
 - Refused inputs: Git LFS (any tracked LFS attribute), edits inside a submodule, replace refs.

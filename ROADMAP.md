@@ -205,7 +205,7 @@ In order.
 8. **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
    with safe defaults. AC: the flags appear in the review command; docs explain sizing for
    Colima.
-9. **API key off the command line.** Accept the key from a file, stdin, or environment and
+9. [x] **API key off the command line.** Accept the key from a file, stdin, or environment and
    deliver it to the container as a private file on a tmpfs or read-only mount that the
    entrypoint reads, not as a container environment variable (Docker keeps those in
    `docker inspect`).

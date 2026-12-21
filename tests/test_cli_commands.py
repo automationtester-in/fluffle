@@ -1092,7 +1092,15 @@ class BatchTests(unittest.TestCase):
         self.assertIn("exit 1", cap.text)
 
     def test_invalid_batch_flags_are_rejected_before_reviews_start(self) -> None:
-        for flag in ("--dry-run", "--wait", "--profile=team-b", "--max-files=5", "--preflight", "--jobs"):
+        for flag in (
+            "--dry-run",
+            "--wait",
+            "--profile=team-b",
+            "--max-files=5",
+            "--preflight",
+            "--jobs",
+            "--api-key-file=k",
+        ):
             with self.subTest(flag=flag), mock.patch.object(review, "run_review") as run_review:
                 self.jobs.write_text(
                     f"{shlex.quote(str(self.ws.root / 'projects/app'))} --agent {flag}\n", encoding="utf-8"

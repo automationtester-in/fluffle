@@ -150,6 +150,18 @@ for arg in "$@"; do
     --api-key|--api-key=*) has_inline_key=true; break ;;
   esac
 done
+# Fluffle mounts a review API key as a read-only file, so the key is not in the container's
+# environment, `docker inspect`, or the docker command line. Only its path is in the environment.
+api_key_args=()
+if [[ -n "${CODERABBIT_API_KEY_FILE:-}" ]]; then
+  if ! api_key=$(cat -- "$CODERABBIT_API_KEY_FILE" 2>/dev/null) || [[ -z "$api_key" ]]; then
+    echo "The runner could not read the API key file. Check the key source and start the review again." >&2
+    exit 78
+  fi
+  api_key_args=(--api-key "$api_key")
+  unset api_key
+  has_inline_key=true
+fi
 
 if [[ "$has_inline_key" == false ]]; then
   cp -a /auth-home/. "$state_home/"
@@ -209,7 +221,8 @@ capture_review() {
   return "$review_status"
 }
 trap 'exit 143' TERM
-capture_review "$@" &
+capture_review ${api_key_args[@]+"${api_key_args[@]}"} "$@" &
+unset api_key_args
 status=0
 wait "$!" || status=$?
 # CodeRabbit's own plan limit refused the review: it never ran, so give the slot back.

@@ -61,6 +61,10 @@ console = Console()
 
 COMPLETION_SHELLS = ("bash", "zsh", "fish", "powershell")
 UPSTREAM_INFO_FLAGS = frozenset({"-h", "--help", "-v", "--version"})
+API_KEY_FILE_HELP = (
+    f"read a CodeRabbit API key from PATH, or from standard input with '-' (default: ${review.API_KEY_ENV} if set, "
+    "else the profile's saved sign-in)"
+)
 
 
 class _FullNameParser(argparse.ArgumentParser):
@@ -307,6 +311,7 @@ options that must go directly to CodeRabbit.""",
         help="refuse to start when the repository has no commits (default: run and record any failure)",
     )
     p.add_argument("--dry-run", action="store_true", help="print the container command and exit")
+    p.add_argument("--api-key-file", metavar="PATH", help=API_KEY_FILE_HELP)
     p.add_argument(
         "--max-files",
         type=int,
@@ -324,6 +329,7 @@ options that must go directly to CodeRabbit.""",
         action="store_true",
         help="wait for slots under the local hourly target (default: send reviews without waiting)",
     )
+    p.add_argument("--api-key-file", metavar="PATH", help=API_KEY_FILE_HELP)
 
     p = sub.add_parser("dashboard", aliases=["dash"], help="build or serve the local review dashboard")
     p.add_argument("--serve", action="store_true", help="serve on 127.0.0.1 with live refresh")
@@ -369,29 +375,33 @@ def split_review_args(args: argparse.Namespace) -> None:
         if tok == "--":
             remaining.extend(tokens[i:])
             break
-        # --api-key is passed through untouched, like any CodeRabbit option. Dry-run output redacts it.
+        # A deprecated --api-key stays here; run_review takes it out before Docker sees it.
         if tok == "--preflight":
             args.preflight = True
         elif tok == "--wait":
             args.wait = True
         elif tok == "--dry-run":
             args.dry_run = True
-        elif tok in ("--profile", "--max-files"):
+        elif tok in ("--profile", "--max-files", "--api-key-file"):
             if i + 1 >= len(tokens):
                 raise ConfigError(f"{tok} needs a value")
             value = tokens[i + 1]
             i += 1
             if tok == "--profile":
                 args.profile = value
+            elif tok == "--api-key-file":
+                args.api_key_file = value
             else:
                 try:
                     args.max_files = int(value)
                 except ValueError:
                     raise ConfigError("--max-files needs a whole number") from None
-        elif tok.startswith("--profile=") or tok.startswith("--max-files="):
+        elif tok.startswith(("--profile=", "--max-files=", "--api-key-file=")):
             key, _, value = tok.partition("=")
             if key == "--profile":
                 args.profile = value
+            elif key == "--api-key-file":
+                args.api_key_file = value
             else:
                 try:
                     args.max_files = int(value)
@@ -668,6 +678,8 @@ def _local_time(stamp: str) -> str:
 
 
 def cmd_review(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.api_key_file is not None and review.extract_api_key(args.review_args)[1] is not None:
+        raise ConfigError("Pass the API key one way. Keep --api-key-file and remove --api-key.")
     return review.run_review(
         config,
         state,
@@ -681,6 +693,7 @@ def cmd_review(args: argparse.Namespace, config: Config, state: State, context: 
         source_dir=_source_dir(),
         preflight=args.preflight,
         request_id=os.environ.get(DASHBOARD_REQUEST_ID_ENV),
+        api_key=review.read_api_key(args.api_key_file),
     )
 
 
@@ -993,6 +1006,7 @@ def cmd_batch(args: argparse.Namespace, config: Config, state: State, context: s
     # Resolve every job's profile before starting anything, so a bad line fails the whole batch early.
     profiles = {job: review.select_repo(config, job.repo, job.profile_override).profile for job in jobs}
     source = _source_dir()
+    api_key = review.read_api_key(args.api_key_file)
 
     cancellation = Event()
 
@@ -1010,6 +1024,7 @@ def cmd_batch(args: argparse.Namespace, config: Config, state: State, context: s
                 docker_context=context,
                 source_dir=source,
                 cancellation=cancellation,
+                api_key=api_key,
             )
         except Exception as exc:
             print(f"error: {job.repo}: {exc}", file=sys.stderr)
