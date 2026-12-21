@@ -68,9 +68,9 @@ populated_submodules() {
   rm -f "$listing"
 }
 harden_git() {
-  local folder key found entry
-  local -a pending
-  local -A seen=()
+  local folder key found entry known next=0
+  # Plain indexed arrays only: the unit tests run this script with macOS's bash 3.2.
+  local -a pending seen
   add_git_config safe.directory /repo
   add_git_config core.fsmonitor false
   add_git_config core.hooksPath /dev/null
@@ -96,12 +96,17 @@ harden_git() {
   [[ "$(git -C /repo rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 0
   # Each submodule's own config applies inside it, at any depth. Each folder is read once, so a loop stops.
   pending=("/repo")
-  while (( ${#pending[@]} > 0 )); do
-    folder="${pending[-1]}"
-    unset 'pending[-1]'
-    key=$(realpath -- "$folder")
-    [[ -z "${seen[$key]+set}" ]] || continue
-    seen[$key]=1
+  # The empty first entry keeps "${seen[@]}" defined under set -u on bash 3.2; no real path is empty.
+  seen=("")
+  while (( next < ${#pending[@]} )); do
+    folder="${pending[next]}"
+    next=$((next + 1))
+    # Every queued folder is absolute (/repo or $top/...), so it cannot be read as an option; BSD and busybox
+    # realpath do not all accept --.
+    key=$(realpath "$folder")
+    # Compare whole paths, so a folder name containing a newline cannot mark another folder as read.
+    for known in "${seen[@]}"; do [[ "$known" != "$key" ]] || continue 2; done
+    seen+=("$key")
     if [[ "$folder" != /repo ]]; then disable_checkout_drivers -C "$folder" --git-dir=.git; fi
     found=$(mktemp /tmp/git-submodules.XXXXXX)
     if [[ "$folder" == /repo ]]; then populated_submodules -C /repo > "$found"
