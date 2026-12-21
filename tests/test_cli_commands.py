@@ -1300,6 +1300,21 @@ class DashboardCommandTests(unittest.TestCase):
         self.assertFalse(pages[0].parent.exists())
         fake.server_close.assert_called_once()
 
+    def test_serve_prints_the_token_url_when_no_browser_opens(self) -> None:
+        """On a machine without a browser, the printed URL is the only way in."""
+        fake = mock.Mock()
+        fake.dashboard_token = "test-dashboard-token"
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with (
+            mock.patch.object(dashboard, "serve", return_value=fake),
+            mock.patch.object(cli.webbrowser, "open", return_value=False),
+        ):
+            rc, cap = run(self.ws.argv("dashboard", "--serve", "--port", "9995", "--open"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Could not open a browser", cap.text)
+        self.assertIn("http://127.0.0.1:9995/?token=test-dashboard-token", cap.text)
+        self.assertNotIn("Opened it in your browser", cap.text)
+
     def test_serve_without_open_prints_the_token_url_as_a_secret(self) -> None:
         fake = mock.Mock()
         fake.dashboard_token = "test-dashboard-token"

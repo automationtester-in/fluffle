@@ -999,14 +999,9 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
     )
     address = f"http://127.0.0.1:{args.port}/"
     url = f"{address}?token={server.dashboard_token}"
-    if args.open:
-        # The browser gets the token through the private redirect page below; keep it out of terminal scrollback.
-        print(f"Dashboard running at {address} (loopback only). Opened it in your browser. Press Ctrl+C to stop.")
-    else:
-        print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
-        print("Keep this URL secret: anyone who has it can read reports and start reviews until you stop the server.")
     try:
         with ExitStack() as stack:
+            opened = False
             if args.open:
                 # Browser launchers expose their arguments. Keep the URL in a private file
                 # until shutdown because the browser may read it after open() returns.
@@ -1015,7 +1010,17 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
                     "w", dir=folder, suffix=".html", encoding="utf-8", delete=False
                 ) as page:
                     page.write(f'<!doctype html><meta http-equiv="refresh" content="0;url={url}">')
-                webbrowser.open(Path(page.name).as_uri())
+                opened = webbrowser.open(Path(page.name).as_uri())
+                if not opened:
+                    print("Could not open a browser. Open this URL yourself.")
+            if opened:
+                # The browser has the token through the redirect page; keep it out of terminal scrollback.
+                print(
+                    f"Dashboard running at {address} (loopback only). Opened it in your browser. Press Ctrl+C to stop."
+                )
+            else:
+                print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
+                print("Keep this URL secret: anyone who has it can read reports and start reviews until you stop it.")
             server.serve_forever()
     except KeyboardInterrupt:
         pass

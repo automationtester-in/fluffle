@@ -13,7 +13,7 @@ request. POST requests also require an exact same-origin `Origin` and `Sec-Fetch
 Keep the access URL private. A user or program that obtains it can read reports and start reviews
 until the server stops; restarting creates a new token. `fluffle dash --serve` prints the URL with
 its token. With `--open`, the browser receives it through a private redirect file and the terminal
-shows only the address. A connection that sends nothing for 30 seconds is dropped; the page polls
+shows only the address, unless no browser could be opened. A connection that sends nothing for 30 seconds is dropped; the page polls
 for data and logs, so no request needs to stay open longer.
 
 ## Layout

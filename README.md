@@ -409,7 +409,7 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 `fluffle dashboard --serve` serves a live page on loopback (port 8765 by default). It prints a
 private access URL for this launch; treat it as a secret. With `--open`, a temporary local page
 redirects your browser to that URL so the token stays out of the browser launch command, and the
-terminal shows only the address without the token. Anyone with the URL can use the dashboard until
+terminal shows only the address without the token (the full URL if no browser could be opened). Anyone with the URL can use the dashboard until
 the server stops. After a restart, use the newly printed URL, or start with `--open` again.
 The server drops a connection that sends nothing for 30 seconds.
 

@@ -100,7 +100,8 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
 - History pages show 25 finished reviews at a time, with search and sorting across all of them.
 - Every endpoint requires a random per-launch token and checks `Host`. POST requests also need the
   `X-Fluffle` header and same-origin `Origin` and `Sec-Fetch-Site`. Report text is inserted as text.
-  With `--open`, the terminal shows the address without the token. A connection that sends nothing
+  With `--open`, the terminal shows the address without the token, unless no browser could be
+  opened. A connection that sends nothing
   for 30 seconds is dropped, so idle connections cannot hold server threads.
 
 ### Optional review checks
