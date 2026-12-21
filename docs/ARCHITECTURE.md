@@ -71,6 +71,7 @@ Only `--write-repo` makes the selected repository writable.
 | `scanners.py` | fixed arguments and output parsers per optional scanner | Findings are normalized to path, line and rule; unparseable output is a failed check, not a pass. |
 | `admission.py` | cross-process admission against CPU and free memory | Explains each wait and resumes when capacity returns. |
 | `archive.py` | `fluffle archive` export, verify, show, restore | Manifest with size and SHA-256 per file; optional `age` encryption; no credentials or live state. |
+| `retention.py` | `fluffle prune` | Holds the transition and request-store locks while deleting; never follows symlinks; history rows stay. |
 | `worker.py`, `worker_client.py`, `worker_ssh.py` | remote Docker worker pilot | The SSH transport passes one bounded JSON envelope; the worker chooses every command and mount. |
 | `dashboard.py` | HTTP server on 127.0.0.1 and the page template | Per-launch token, Host and POST origin checks, action header, and a strict CSP. The page has no external resources. |
 | `image/entrypoint.sh` | in-container sign-in, HEAD and quota checks, then `coderabbit review` | Runs as the host user's UID on POSIX (the image default user elsewhere). Exits: 64 bad input, 75 slot taken with `--wait`, 76 CodeRabbit plan limit, 77 HEAD moved after pinning, 78 not signed in, 143 on TERM. |
