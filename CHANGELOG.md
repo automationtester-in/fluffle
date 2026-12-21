@@ -85,6 +85,8 @@
   synthetic merge commit. Restored checkouts keep line endings exact, even
   when a user's git sets `core.autocrlf`. Windows stop commands quote each
   argument for PowerShell.
+- Show 25 finished standalone reviews per dashboard page to speed up refreshes on long histories.
+  Search and sorting still cover every matching review.
 - Redesign the dashboard. A side rail links Overview, New request, History
   and Profiles. The overview shows Active now, Needs attention and Recent
   requests beside a Quota this hour column. Status chips are coloured by
