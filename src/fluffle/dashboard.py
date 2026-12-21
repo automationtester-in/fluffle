@@ -1987,7 +1987,7 @@ __PCT_CSS__
                    pattern="[A-Za-z0-9_][A-Za-z0-9_\\-]*" required>
           </label>
           <label class="request-field">Local hourly target
-            <input id="setup-profile-limit" type="number" min="1" step="1" value="20" required>
+            <input id="setup-profile-limit" type="number" min="1" step="1" value="3" required>
           </label>
           <button type="submit">Add CodeRabbit profile</button>
           <p class="muted small" id="setup-profile-status" role="status"></p>

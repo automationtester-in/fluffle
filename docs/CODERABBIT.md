@@ -5,6 +5,20 @@ Run `fluffle --version` for the wrapper version and `fluffle coderabbit-version`
 installed in the image. The CI image jobs check the pin on Linux amd64 and ARM64. Update the pin,
 this page, and the changelog together when evaluating a new CodeRabbit CLI release.
 
+## How Fluffle uses the CodeRabbit CLI
+
+Fluffle is independent of CodeRabbit. It runs CodeRabbit's published CLI unmodified, inside a
+container built on your machine. The image build runs CodeRabbit's official installer, which
+downloads the pinned release from CodeRabbit and verifies its signed checksums. Fluffle does not
+bundle, patch, or redistribute the CLI, and it publishes no runner image. Each review is the same
+`coderabbit review` command you could run yourself, with Fluffle choosing the checkout, the
+profile's sign-in, and the arguments.
+
+Your use of the CLI and the service is governed by CodeRabbit's
+[terms of service](https://www.coderabbit.ai/legal/terms-of-service), [privacy policy](https://www.coderabbit.ai/privacy-policy), and
+[plan limits](https://docs.coderabbit.ai/management/plans). CodeRabbit's limits are the ones that
+apply.
+
 ## Choose a CodeRabbit profile for a repository
 
 GitHub ownership and CodeRabbit accounts are separate. If a GitHub owner has no
@@ -15,8 +29,8 @@ explicitly:
 fluffle add path/to/repository --profile existing-profile
 ```
 
-The mapping reuses that profile's CodeRabbit credentials and can use CodeRabbit's
-free allowance for unmatched repositories when eligible. A profile name that is
+The mapping reuses that profile's CodeRabbit credentials. Use only accounts you are
+entitled to use; CodeRabbit decides what each account may review. A profile name that is
 not configured yet creates a new profile. Fluffle never changes profiles
 automatically. To choose a different profile for one review without changing the
 mapping, pass `--profile NAME` to `fluffle review`.

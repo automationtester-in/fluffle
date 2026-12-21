@@ -127,6 +127,14 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   the default advisory limit (`FLUFFLE_ADVISORY_LIMIT=1`) or the pinned-HEAD check
   (exit 77).
   AC: the CI image job exercises both and fails if either behavior changes.
+- [x] **2.13 Release hygiene from the pre-release review.** New profiles default to CodeRabbit's
+  Free-plan CLI limit; the README states what leaves the machine and links CodeRabbit's terms;
+  the package has no maintainer address that the owner does not control; local builds exclude
+  settings, state and key files; the TruffleHog scanner image is pinned; publishing requires a
+  tag on `main`.
+  AC: a build from a tree with planted `.env`, `profiles.conf` and `state/` files ships none of
+  them; `fluffle add --help` shows the new default.
+  Docs: README, FEATURES, ARCHITECTURE, CHANGELOG, `profiles.conf.example`.
 
 ### 3. Publishing setup
 

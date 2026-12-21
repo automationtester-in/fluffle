@@ -6,6 +6,7 @@
 # root     Directory that holds your repositories. Relative paths below are resolved from it.
 #          A relative root is resolved from this file's directory.
 # profile  <name> <hourly-review-target>
+#          Set the target to the account's CodeRabbit plan limit (3 per hour on Free).
 #          Name starts with a letter, digit or '_', then letters, digits, '-' and '_'. Use the
 #          name of the CodeRabbit account the profile signs in to. Fluffle refuses two names that
 #          differ only in case. At most 64 characters. 'evidence' is reserved in any letter case.
@@ -18,8 +19,8 @@
 
 root /path/to/your/code
 
-profile team-a 20
-profile team-b 20
+profile team-a 3
+profile team-b 3
 
 repo projects/service-one team-a
 repo projects/service-two team-a

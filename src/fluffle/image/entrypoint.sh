@@ -146,7 +146,7 @@ fi
 # Before admission, so a refused checkout spends no slot.
 harden_git
 
-limit="${REVIEWS_PER_HOUR:-20}"
+limit="${REVIEWS_PER_HOUR:-3}"
 if ! [[ "$limit" =~ ^[1-9][0-9]*$ ]]; then
   echo "REVIEWS_PER_HOUR must be a positive integer." >&2
   exit 64

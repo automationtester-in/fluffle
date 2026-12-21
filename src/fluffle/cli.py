@@ -117,7 +117,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     )
     p.add_argument("repo", help="repository folder (absolute, or relative to the current folder or the root)")
     p.add_argument("--profile", help="existing or new profile to map to this repository")
-    p.add_argument("--limit", type=int, default=20, help="hourly target for a new profile (default: %(default)s)")
+    p.add_argument("--limit", type=int, default=3, help="hourly target for a new profile (default: %(default)s)")
     p.add_argument("-y", "--yes", action="store_true", help="do not ask questions")
 
     p = sub.add_parser("stop", help="stop a review in progress")

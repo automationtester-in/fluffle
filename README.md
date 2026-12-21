@@ -6,9 +6,9 @@ profile. Fluffle can also save one change and send it to several CodeRabbit acco
 request ID. It tracks a local hourly target per account, keeps review history and evidence, and
 provides a local dashboard with live logs and reports.
 
-Status: first release (0.0.1). See [Features](docs/FEATURES.md)
-for what works today, including [known issues](docs/FEATURES.md#known-issues), and the
-[roadmap](ROADMAP.md) for what is next.
+Status: first release (0.0.1). See [Features](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md)
+for what works today, including [known issues](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md#known-issues), and the
+[roadmap](https://github.com/automationtester-in/fluffle/blob/main/ROADMAP.md) for what is next.
 
 ## Quick start
 
@@ -62,7 +62,7 @@ offers `systemctl --user enable --now podman.socket`.
 
 ## Automatic checks
 
-[Set up offline checks once](docs/SCANNERS.md) to scan every repository reviewed
+[Set up offline checks once](https://github.com/automationtester-in/fluffle/blob/main/docs/SCANNERS.md) to scan every repository reviewed
 with the same Fluffle state: Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep,
 Semgrep CE, Trivy and OSV-Scanner. Choose individual tools, cap concurrency and wait for
 available CPU and memory. Review summaries show actual time, resource use and any
@@ -120,7 +120,7 @@ is taken from the current directory if that folder exists there, otherwise from 
 
 - If the owner is an account you are signed in to with `gh`, or an organization your active account belongs to, the repository is mapped to a profile named after that owner, with no further questions beyond one confirmation.
 - Remotes through SSH aliases (for example `git@github-work:team/app`) are resolved with `ssh -G`, so a second account behind an alias works. An `https://` remote is matched on its literal host only, because git does not use SSH aliases for HTTPS.
-- For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. This lets CodeRabbit apply its free allowance for unmatched repositories when eligible. A name not already configured creates a new profile instead.
+- For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. Use only accounts you are entitled to use. CodeRabbit decides what each account may review and applies its limits per developer. A name not already configured creates a new profile instead.
 - `--profile` is an explicit onboarding choice. Fluffle does not switch profiles automatically. For a one-run choice without changing the repository mapping, use `fluffle review <repo> --profile NAME`.
 - `profiles.conf` is changed only after you confirm. A `.bak` copy is kept, and the change is reverted if the new file does not parse.
 - CodeRabbit's own sign-in is separate. The browser decides which CodeRabbit account is used, so check it when the sign-in page opens.
@@ -189,7 +189,7 @@ for each kept item. It never touches a queued or running review, a request with 
 attempt or pending Docker cleanup, or anything reached through a symbolic link. Run history rows
 and request records stay; `fluffle logs` and the dashboard say when an artifact was pruned.
 
-With `--archive`, Fluffle first verifies the [archive](docs/ARCHIVE.md) (pass `--identity-file`
+With `--archive`, Fluffle first verifies the [archive](https://github.com/automationtester-in/fluffle/blob/main/docs/ARCHIVE.md) (pass `--identity-file`
 for an encrypted one) and deletes a saved input only when the archive holds that request's input
 with matching checksums; otherwise the input is kept as "not in archive". Without `--archive`,
 saved inputs past the cutoff are deleted without a backup check. Create-fence containers are
@@ -198,7 +198,7 @@ the Docker daemon has restarted, or when you are sure no old container create ca
 Docker cannot be reached, that row is skipped. Dashboard launch logs are kept while any review or
 grouped attempt is active, because a launch log is not tied to a run ID.
 
-For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
+For an [enrolled remote worker](https://github.com/automationtester-in/fluffle/blob/main/docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
 ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.
 Set `--checkout-root` on the worker to keep expanded checkouts on a separate filesystem.
 
@@ -266,7 +266,7 @@ Put global options, such as `--config` and `--docker-context`, before the comman
 | `upstream` | Forward a CodeRabbit command and return its terminal output and exit code. |
 | `completion` | Generate a tab-completion script for your shell. |
 
-See [CodeRabbit CLI compatibility](docs/CODERABBIT.md) for the runner version, supported commands, and current gaps.
+See [CodeRabbit CLI compatibility](https://github.com/automationtester-in/fluffle/blob/main/docs/CODERABBIT.md) for the runner version, supported commands, and current gaps.
 
 Pass Fluffle review options such as `--dry-run`, `--profile`, and `--wait` before or
 after the repository path. Put CodeRabbit options such as `--base`, `--dir`, and
@@ -357,7 +357,7 @@ Linked git worktrees are supported. The runner mounts the shared `.git` director
 
 Three user journeys cover a busy profile and a one-off profile choice.
 
-**Without `--wait` (the default).** Fluffle warns when the chosen profile reaches its local hourly target and still sends the review to CodeRabbit. The provider can accept it or refuse it under its own plan limit. Fluffle records the result and reports the reset time when available. New profiles default to a target of 20 per rolling hour.
+**Without `--wait` (the default).** Fluffle warns when the chosen profile reaches its local hourly target and still sends the review to CodeRabbit. The provider can accept it or refuse it under its own plan limit. Fluffle records the result and reports the reset time when available. New profiles default to a target of 3 per rolling hour, CodeRabbit's Free-plan CLI limit. Set the target to your plan's limit ([CodeRabbit plans](https://docs.coderabbit.ai/management/plans)); CodeRabbit's limit is the one that applies.
 
 **A full profile, with `--wait`.** The host waits, and the dashboard shows its position among reviews waiting for that profile. When a slot opens, the review starts. The container checks the ledger again under its lock. If another review took the last slot in between, the container refuses without running CodeRabbit, and the runner prints `Another review took the last slot. Waiting again...` and waits again. A refused attempt is not recorded, so the run index has one row for the review that actually ran.
 
@@ -423,10 +423,43 @@ the dashboard until the server stops. After a restart, use the newly printed URL
 - Opens any report in a dialog. Report text is inserted with `textContent`, never as HTML.
 - Sends a strict Content-Security-Policy with a per-page nonce, and no third-party resources.
 
-See the [dashboard guide](docs/DASHBOARD.md) and [user journeys](docs/USER-JOURNEYS.md)
+See the [dashboard guide](https://github.com/automationtester-in/fluffle/blob/main/docs/DASHBOARD.md) and [user journeys](https://github.com/automationtester-in/fluffle/blob/main/docs/USER-JOURNEYS.md)
 for setup, live review, and history workflows.
 
 Times default to your computer's time zone. Use `--tz` with an IANA name such as `Asia/Kolkata` or `UTC`.
+
+## Data flow and terms
+
+Fluffle is an independent project. It is not made by or affiliated with CodeRabbit.
+
+Fluffle runs CodeRabbit's own CLI as published. When you build the runner image on your machine,
+CodeRabbit's official installer downloads the pinned CLI release from CodeRabbit and verifies its
+signed checksums. Fluffle does not modify, bundle, or redistribute the CLI: the Python package
+contains no CodeRabbit code, and no runner image is published. Use of the CLI and the CodeRabbit
+service is governed by [CodeRabbit's terms of service](https://www.coderabbit.ai/legal/terms-of-service).
+
+| Destination | What is sent | When |
+|---|---|---|
+| CodeRabbit | The review input: committed changes, and uncommitted or untracked files with `--uncommitted`; the files the CodeRabbit CLI reads from the mounted checkout; the profile's sign-in or API key | Every review, login, and `upstream` command |
+| GitHub | Your account and organization names, read with `gh` | `fluffle add` and onboarding |
+| Docker registries, Debian, CodeRabbit's download site | Image and package downloads | `fluffle setup` and image builds |
+| PyPI | Package downloads | Install and update |
+| Your remote worker | The saved change and job data, over SSH | Only if you configure the worker pilot |
+
+Optional scanners run without network access. An optional model reviewer sends code wherever its
+model endpoint is; that provider's terms then apply.
+
+Locally, Fluffle keeps reports, logs, saved changes, the quota ledger, and sign-ins under the state
+folder (default `~/.fluffle/state`). Logs older than seven days are removed the next time a review finishes (dashboard launch logs,
+the next time the dashboard starts a review); `fluffle prune` removes
+older reports and saved inputs.
+
+Each profile signs in to its own CodeRabbit account. Use only accounts you are entitled to use, and
+follow [CodeRabbit's terms](https://www.coderabbit.ai/legal/terms-of-service), its
+[privacy policy](https://www.coderabbit.ai/privacy-policy), and its
+[plan limits](https://docs.coderabbit.ai/management/plans). Fluffle does not raise or pool
+CodeRabbit's limits. Docker Desktop requires a paid subscription for larger organizations; see
+[Docker's licence terms](https://docs.docker.com/subscription-billing/desktop-license/).
 
 ## Security and platform support
 
@@ -441,7 +474,7 @@ folder. CodeRabbit receives review input, and reports can contain source excerpt
 `~/.fluffle/state`, logs, and dashboard screenshots as private.
 
 The dashboard listens on loopback. Use the live dashboard from the machine running Fluffle.
-See [SECURITY.md](SECURITY.md) for the reporting process and [architecture](docs/ARCHITECTURE.md)
+See [SECURITY.md](https://github.com/automationtester-in/fluffle/blob/main/SECURITY.md) for the reporting process and [architecture](https://github.com/automationtester-in/fluffle/blob/main/docs/ARCHITECTURE.md)
 for container and dashboard details.
 
 The runner targets `linux/arm64` and `linux/amd64`. Use the native ARM image on Apple Silicon.
@@ -450,7 +483,7 @@ private user profile.
 
 ## Development and releases
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local checks and [the release guide](docs/RELEASING.md)
+See [CONTRIBUTING.md](https://github.com/automationtester-in/fluffle/blob/main/CONTRIBUTING.md) for local checks and [the release guide](https://github.com/automationtester-in/fluffle/blob/main/docs/RELEASING.md)
 for building and verifying distributions before publishing.
 
 ## Troubleshooting
@@ -458,7 +491,7 @@ for building and verifying distributions before publishing.
 - **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`.
 - **`bind source path does not exist`:** the state directory or repository is not under a path the Docker engine shares. Move them under a shared folder, or change the Colima mount.
 - **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current key with `--api-key-file`.
-- **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait, or use another profile with `--profile`.
+- **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait for the reset; CodeRabbit's limit applies to the account.
 - **Local hourly target reached:** Fluffle warns and submits anyway. Add `--wait` to wait for a slot instead.
 - **HEAD moved (exit 77):** the checkout changed after the review started. Run it again.
 - **`has no profile mapping`:** add one `repo <path> <profile>` line to `profiles.conf`.
@@ -468,27 +501,27 @@ for building and verifying distributions before publishing.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/automationtester-in/fluffle/blob/main/LICENSE).
 
 ## Documentation
 
 | Document | For |
 |---|---|
-| [AGENTS.md](AGENTS.md) | Repository instructions for coding agents. |
-| [CLAUDE.md](CLAUDE.md) | Claude Code notes. Points to AGENTS.md. |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the modules, files and security model fit together. |
-| [Dashboard](docs/DASHBOARD.md) | Provider setup, saved requests, history, and reports. |
-| [Features](docs/FEATURES.md) | Every command and feature in the current code, exit codes, and known issues. |
-| [User journeys](docs/USER-JOURNEYS.md) | Tasks users can complete today and planned multi-provider workflows. |
-| [CodeRabbit](docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
-| [Private review archives](docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, `show`, and `restore` to preserve, read, and replay reviews. |
-| [Automatic checks](docs/SCANNERS.md) | The optional review policy: offline scanners, local PR-Agent and Aider, limits and evidence. |
-| [PR-Agent](docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
-| [Reviewer research](docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
-| [Remote execution](docs/REMOTE-EXECUTION.md) | Enroll a rootless Docker worker over OpenSSH and submit reviews with `fluffle worker`. |
-| [Release guide](docs/RELEASING.md) | Check, package, and publish an approved candidate. |
-| [ROADMAP.md](ROADMAP.md) | The ordered plan with acceptance checks, and the decisions on record. |
-| [CHANGELOG.md](CHANGELOG.md) | What changed in each release. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | How to set up, test and send a change. |
-| [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the threat model. |
-| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | Participation standards and reporting. |
+| [AGENTS.md](https://github.com/automationtester-in/fluffle/blob/main/AGENTS.md) | Repository instructions for coding agents. |
+| [CLAUDE.md](https://github.com/automationtester-in/fluffle/blob/main/CLAUDE.md) | Claude Code notes. Points to AGENTS.md. |
+| [docs/ARCHITECTURE.md](https://github.com/automationtester-in/fluffle/blob/main/docs/ARCHITECTURE.md) | How the modules, files and security model fit together. |
+| [Dashboard](https://github.com/automationtester-in/fluffle/blob/main/docs/DASHBOARD.md) | Provider setup, saved requests, history, and reports. |
+| [Features](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md) | Every command and feature in the current code, exit codes, and known issues. |
+| [User journeys](https://github.com/automationtester-in/fluffle/blob/main/docs/USER-JOURNEYS.md) | Tasks users can complete today and planned multi-provider workflows. |
+| [CodeRabbit](https://github.com/automationtester-in/fluffle/blob/main/docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
+| [Private review archives](https://github.com/automationtester-in/fluffle/blob/main/docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, `show`, and `restore` to preserve, read, and replay reviews. |
+| [Automatic checks](https://github.com/automationtester-in/fluffle/blob/main/docs/SCANNERS.md) | The optional review policy: offline scanners, local PR-Agent and Aider, limits and evidence. |
+| [PR-Agent](https://github.com/automationtester-in/fluffle/blob/main/docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
+| [Reviewer research](https://github.com/automationtester-in/fluffle/blob/main/docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
+| [Remote execution](https://github.com/automationtester-in/fluffle/blob/main/docs/REMOTE-EXECUTION.md) | Enroll a rootless Docker worker over OpenSSH and submit reviews with `fluffle worker`. |
+| [Release guide](https://github.com/automationtester-in/fluffle/blob/main/docs/RELEASING.md) | Check, package, and publish an approved candidate. |
+| [ROADMAP.md](https://github.com/automationtester-in/fluffle/blob/main/ROADMAP.md) | The ordered plan with acceptance checks, and the decisions on record. |
+| [CHANGELOG.md](https://github.com/automationtester-in/fluffle/blob/main/CHANGELOG.md) | What changed in each release. |
+| [CONTRIBUTING.md](https://github.com/automationtester-in/fluffle/blob/main/CONTRIBUTING.md) | How to set up, test and send a change. |
+| [SECURITY.md](https://github.com/automationtester-in/fluffle/blob/main/SECURITY.md) | How to report a vulnerability, and the threat model. |
+| [CODE_OF_CONDUCT.md](https://github.com/automationtester-in/fluffle/blob/main/CODE_OF_CONDUCT.md) | Participation standards and reporting. |
