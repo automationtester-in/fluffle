@@ -57,8 +57,9 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 
 ## Hourly target and provider limits
 
-- Each profile has a local hourly target (default 20 per rolling hour), counted in a ledger
-  inside the container under a file lock.
+- Each profile has a local hourly target (default 3 per rolling hour, CodeRabbit's Free-plan CLI
+  limit), counted in a ledger inside the container under a file lock. Set it to the account's
+  plan limit; CodeRabbit's limit is the one that applies.
 - **Default is advisory.** At the target, Fluffle warns and submits anyway. CodeRabbit decides.
 - `--wait` makes the host wait for a free slot and retry if another review took it first.
 - A structured CodeRabbit plan refusal is recorded as `rate_limited`, refunds the local slot,
@@ -148,6 +149,10 @@ and runner evidence keep the underlying result for each attempt.
 | 77 | HEAD moved after Fluffle pinned it. |
 | 78 | The profile is not signed in. |
 | 130 | Interrupted. |
+
+Any other code comes from the CodeRabbit CLI or the container runtime; 137 and 143 mean the
+review container was killed or stopped without a recorded cancel. Exit 0 also covers a skipped review and a dry run. Automation that must know a review ran
+should check the run record (`fluffle runs --json`), not only the exit code.
 
 ## Known issues
 
