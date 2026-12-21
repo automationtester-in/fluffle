@@ -315,6 +315,7 @@ class ApiKeySweepTests(unittest.TestCase):
         self.assertTrue(live_old.exists(), "a long --wait review keeps its key")
         self.assertTrue(dead_recent.exists())
 
+    @unittest.skipIf(os.name == "nt", "utime cannot leave symlinks unfollowed on Windows")
     def test_symlinks_are_removed_without_following_them(self) -> None:
         target = self.ws.base / "elsewhere"
         target.mkdir()
