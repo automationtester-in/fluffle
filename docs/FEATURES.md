@@ -8,6 +8,9 @@ image. A *profile* is one CodeRabbit account with its own sign-in and hourly tar
 
 ## Machine setup and diagnostics
 
+With no arguments, `fluffle` groups common commands by task, including `setup`, `list`,
+`usage PROFILE`, and `batch FILE`. Below 72 columns, descriptions move under their commands.
+
 | Feature | Command | Notes |
 | --- | --- | --- |
 | Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. `--check` changes nothing. |

@@ -108,8 +108,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [the release guide](docs/RE
 - `ruff format` and `ruff check` clean. Line length 120.
 - Errors that a person can fix raise `ConfigError` with a sentence that says what to do next.
 - New `fluffle` commands: declare options in `build_parser` so help and completion use the same definitions. Register commands
-  that need profile state in `COMMANDS` and list common commands in `cmd_home` (it currently omits
-  `setup`, `list`, `batch`, and `usage`).
+  that need profile state in `COMMANDS` and list common commands in `cmd_home`.
   Add tests in `tests/test_cli_commands.py`.
 - Tests drive `main()` for command behaviour, and use the fixtures in `tests/support.py`.
   Patch `docker.*` and `onboard.*`; never start a real container or call `gh` in a test.
