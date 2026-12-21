@@ -15,7 +15,7 @@ add_git_config() {
   export GIT_CONFIG_COUNT="$git_config_count"
 }
 harden_git() {
-  local scope name driver listing status=0 index
+  local scope name driver listing entry status=0 index
   local -a entries
   add_git_config safe.directory /repo
   add_git_config core.fsmonitor false
@@ -33,7 +33,8 @@ harden_git() {
   timeout 60 git -C /repo config -z --show-scope --name-only --get-regexp '^(diff|filter)\.' > "$listing" 2>/dev/null ||
     status=$?
   # Exit status 1 means no matching settings. Anything else means the checkout's own drivers are unknown, so fail closed.
-  mapfile -d '' -t entries < "$listing"
+  entries=()
+  while IFS= read -r -d '' entry; do entries+=("$entry"); done < "$listing"
   rm -f "$listing"
   if (( status != 0 && status != 1 )); then
     echo "Could not read this checkout's Git config (git exit $status), so its filter and diff programs cannot be" \

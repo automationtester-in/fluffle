@@ -214,6 +214,10 @@ class RateLimitedReviewTests(unittest.TestCase):
             encoding="utf-8",
         )
         move.chmod(0o700)
+        # macOS has no coreutils timeout; the runner image does.
+        timeout = fake_bin / "timeout"
+        timeout.write_text('#!/bin/sh\nshift\nexec "$@"\n', encoding="utf-8")
+        timeout.chmod(0o700)
         invocations = root / "provider-invocations"
         env = {
             **{key: value for key, value in os.environ.items() if key != "RELEASE_FIRST"},
