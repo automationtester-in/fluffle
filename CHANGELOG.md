@@ -114,7 +114,13 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
 ### Security and packaging
 
 - State folders and files are created owner-only from the first write.
-- The runner image pins the CodeRabbit CLI and verifies its signed checksums.
+- The runner image pins the CodeRabbit CLI, the SHA-256 of that release's installer, and the
+  `debian:bookworm-slim` base by multi-architecture digest. A changed installer fails the build
+  before it runs; the installer then verifies the CLI release's signed checksums.
+- CodeRabbit review, login, upstream and usage containers run with memory, CPU and process limits
+  (4 GiB, 2 CPUs and 1,024 processes by default). The `runner-limits` record in `profiles.conf`
+  changes or turns off each limit.
+- CI builds the runner image without a shared GitHub Actions layer cache and never pushes it.
 - The wheel and source archive are built with uv and include the runner image files and the MIT
   license. Local settings, state, logs, and key files are excluded even from a build made in a
   working tree that has them. Releases are published from a tag on `main` through PyPI Trusted

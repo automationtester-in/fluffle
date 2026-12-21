@@ -395,12 +395,47 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
   profile and cannot be retried after that profile is renamed.
 - Optional records: `state <folder>` for the state folder and `context <name>` for the Docker
   context. Command-line options and environment variables override both.
+- Optional record: `runner-limits` sets the memory, CPU and process limits of CodeRabbit
+  containers. See [container resource limits](#container-resource-limits).
 
 - Each repository appears once and maps to one profile.
 - Paths must stay under `root`. `..`, absolute paths, and drive letters are rejected.
 - Fluffle writes a `root-json` record only when a configured root needs escaping, such as a path with trailing spaces or line breaks. Existing `root` values remain literal.
 - `profiles.conf` is git-ignored because it names your repositories. Only `profiles.conf.example` is committed.
 - You can keep `profiles.conf` and the state directory outside the repository. Set `--config` and `--state-dir`.
+
+### Container resource limits
+
+Every CodeRabbit container that `review`, `login`, `upstream` and `usage` start runs with Docker
+memory, CPU and process limits. The defaults are 4 GiB of memory (`--memory=4g`), 2 CPUs
+(`--cpus=2`) and 1,024 processes and threads (`--pids-limit=1024`). A normal review uses far less;
+the limits stop a runaway CodeRabbit CLI or Git process from taking the whole Docker VM. To change
+them, add one `runner-limits` line to `profiles.conf` with any of the three keys:
+
+```text
+runner-limits memory=6g cpus=4 pids=2048
+```
+
+- `memory` is a whole number of megabytes or gigabytes, such as `3072m` or `6g` (at least `6m`).
+- `cpus` is a number of CPUs from `0.01`, with at most two decimals, such as `1.5`.
+- `pids` is a positive whole number of processes and threads.
+- `none` turns that limit off, for example `runner-limits memory=none`. Keys you leave out keep
+  their defaults. Fluffle refuses any other value before it starts a container. `fluffle review
+  --dry-run` prints the flags.
+
+Size the limits for the Docker VM, not the computer:
+
+- **Colima** starts a 2-CPU, 2 GiB VM by default. The 2-CPU limit fits; the memory limit only
+  bites if you give the VM more than 4 GiB (`colima start --cpu 4 --memory 8`). For parallel
+  reviews or batches, give the VM about 1 GiB plus 1 GiB per concurrent review, or lower
+  `memory` so several reviews fit.
+- **Docker Desktop** sets the VM's CPUs and memory under Settings → Resources. Keep `cpus` at or
+  below the VM's CPU count.
+- A Docker VM or host with **one CPU** refuses `--cpus=2` with `range of CPUs is from 0.01 to 1.00`.
+  Set `runner-limits cpus=1`, or give the VM more CPUs.
+- **Rootless Docker** (the remote worker) applies the limits only when systemd delegates the
+  cgroup v2 `memory`, `cpu` and `pids` controllers to the user; otherwise Docker warns and runs
+  without them.
 
 ## The dashboard
 
@@ -467,8 +502,8 @@ CodeRabbit's limits. Docker Desktop requires a paid subscription for larger orga
 Fluffle mounts the repository and the chosen profile's credentials read-only during a review,
 and the profile's report folder read-write. The container has a read-only root filesystem, drops
 Linux capabilities, and uses no Docker socket. It has network access, because CodeRabbit needs it,
-and no CPU or memory limits. This protects your machine from the container; it does not limit what
-CodeRabbit receives. Fluffle and the runner ignore programs named by the Git config of the checkout
+and [memory, CPU and process limits](#container-resource-limits). This protects your machine from the container;
+it does not limit what CodeRabbit receives. Fluffle and the runner ignore programs named by the Git config of the checkout
 or any of its submodules (fsmonitor, hooks, filters, textconv, signature programs) and refuse a
 checkout whose config sets an external diff command. They refuse a checkout that contains the state
 folder. CodeRabbit receives review input, and reports can contain source excerpts. Treat
@@ -498,6 +533,10 @@ for building and verifying distributions before publishing.
 - **`has no profile mapping`:** add one `repo <path> <profile>` line to `profiles.conf`.
 - **`Too many files` from CodeRabbit:** narrow the scope with `--base`, `--dir`, or a single commit. The runner warns when a scope exceeds 150 files.
 - **Review failed on a repository without commits.** Create the first commit or pass `--preflight` to refuse the run before starting a container.
+- **A large review fails with exit 137 or `Killed` in its log:** the container probably hit its
+  memory limit. Raise `memory` in [`runner-limits`](#container-resource-limits), or narrow the scope.
+- **`range of CPUs is from 0.01 to 1.00`:** the Docker VM has fewer CPUs than `runner-limits` asks
+  for. Set `runner-limits cpus=1` or give the VM more CPUs.
 - **Ledger and run index disagree:** the ledger is written by the container when a review starts. The run index is written by the host when a run ends. A run that fails before the container starts appears in neither.
 
 ## License

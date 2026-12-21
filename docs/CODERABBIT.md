@@ -5,6 +5,19 @@ Run `fluffle --version` for the wrapper version and `fluffle coderabbit-version`
 installed in the image. The CI image jobs check the pin on Linux amd64 and ARM64. Update the pin,
 this page, and the changelog together when evaluating a new CodeRabbit CLI release.
 
+The image build downloads that release's own installer,
+`https://cli.coderabbit.ai/releases/<version>/install.sh`, and refuses to run it unless its
+SHA-256 matches `CODERABBIT_INSTALL_SHA256` in the Dockerfile. Bumping `CODERABBIT_VERSION`
+therefore means recording the new installer's hash too. Read the new script, then hash it:
+
+```bash
+curl -fsSL https://cli.coderabbit.ai/releases/<version>/install.sh | sha256sum
+```
+
+A build with a stale hash fails at the `sha256sum -c` step with `FAILED`, before the script runs.
+The release-specific installer is used instead of the top-level `install.sh` because the
+top-level script changes with every CodeRabbit release, which would break every new image build.
+
 ## How Fluffle uses the CodeRabbit CLI
 
 Fluffle is independent of CodeRabbit. It runs CodeRabbit's published CLI unmodified, inside a

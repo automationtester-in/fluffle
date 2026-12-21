@@ -53,9 +53,15 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state
   directories and files with owner-only modes on first use, and rewrites `dashboard.html` atomically
   as a private file. `dashboard.html` contains repository names and results.
-- The runner downloads CodeRabbit's installer when building the image. The installer verifies
-  the pinned CLI release's signed checksums. The download still relies on the vendor's
-  installer URL, and the Debian base image uses a version tag.
+- The runner image starts from `debian:bookworm-slim` pinned to its multi-architecture index
+  digest. When building the image, it downloads the installer for the pinned CodeRabbit CLI
+  release and refuses to run it unless its SHA-256 matches the one recorded in the Dockerfile. The
+  installer then verifies the release's signed checksums. Debian packages come from apt at build
+  time and follow Debian's signed archive, not a pin. CI builds the image on its ephemeral runner
+  without a shared layer cache and never pushes it.
+- CodeRabbit containers run with memory, CPU and process limits (4 GiB, 2 CPUs and 1,024 processes
+  by default, set by `runner-limits` in `profiles.conf`), so a runaway CLI or Git process cannot
+  take the whole Docker VM. `none` turns a limit off.
 - A review API key from `--api-key-file` or `FLUFFLE_CODERABBIT_API_KEY` reaches the container as a
   private (0600) file in an owner-only folder under the state folder's `secrets/.api-keys/`, mounted
   read-only and removed when the review ends, fails, or is interrupted. It is not in the `docker`

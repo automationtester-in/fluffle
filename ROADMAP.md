@@ -210,7 +210,7 @@ In order.
    `fluffle add --profile other` on a mapped repo offers to remap instead of failing.
 7. [ ] **Readable request output.** Tables for `request show` and `request list`, `--json` for
    the current output, help text for `--base` and `--profile`, and `request start --detach`.
-8. [ ] **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
+8. [x] **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
    with safe defaults. AC: the flags appear in the review command; docs explain sizing for
    Colima.
 9. [x] **API key off the command line.** Accept the key from a file, stdin, or environment and

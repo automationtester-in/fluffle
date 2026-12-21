@@ -326,6 +326,7 @@ class ParsingTests(unittest.TestCase):
                 self.assertEqual(run(ws.argv("usage", "team-a", *flags))[0], 0)
                 (command,) = run_container.call_args.args
                 self.assertEqual(command[-(1 + len(flags)) :], ["usage", *flags])
+                self.assertIn("--pids-limit=1024", command)
                 self.assertIn(f"type=bind,source={home},target=/auth-home,readonly", command)
                 self.assertFalse(any("/reviews" in part for part in command))
 
@@ -979,6 +980,30 @@ class ReviewCommandTests(unittest.TestCase):
         self.assertIn("docker", cap.out.getvalue() + cap.text)
         run_container.assert_not_called()
         self.assertEqual(len(self.ws.state.window_stamps("team-a")), 0)
+
+    def test_dry_run_shows_the_runner_limits_from_profiles_conf(self) -> None:
+        repo = str(self.ws.root / "projects/app")
+        with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container"):
+            rc, cap = run(self.ws.argv("review", repo, "--dry-run"))
+            self.assertEqual(rc, 0)
+            self.assertIn("--memory=4g --cpus=2 --pids-limit=1024", cap.out.getvalue() + cap.text)
+            with self.ws.conf.open("a", encoding="utf-8") as conf:
+                conf.write("runner-limits memory=8g cpus=none pids=2048\n")
+            rc, cap = run(self.ws.argv("review", repo, "--dry-run"))
+        self.assertEqual(rc, 0)
+        printed = cap.out.getvalue() + cap.text
+        self.assertIn("--memory=8g --pids-limit=2048", printed)
+        self.assertNotIn("--cpus", printed)
+
+    def test_invalid_runner_limits_stop_before_docker(self) -> None:
+        with self.ws.conf.open("a", encoding="utf-8") as conf:
+            conf.write("runner-limits memory=lots\n")
+        with mock.patch.object(docker, "build_image") as build, mock.patch.object(docker, "run_container") as launch:
+            rc, cap = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("line 6: runner memory must be a whole number of megabytes or gigabytes", cap.errtext)
+        build.assert_not_called()
+        launch.assert_not_called()
 
     def test_full_review_records_the_run(self) -> None:
         with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):

@@ -13,6 +13,10 @@
 # state    <folder>  Optional. Where reports, credentials and quota data live.
 # context  <name>    Optional. Docker context to use, for example colima or desktop-linux.
 #          --state-dir / FLUFFLE_STATE_DIR and --docker-context / FLUFFLE_DOCKER_CONTEXT override them.
+# runner-limits [memory=<size>] [cpus=<number>] [pids=<count>]
+#          Optional. Limits for CodeRabbit review, login, upstream and usage containers.
+#          Defaults: memory=4g cpus=2 pids=1024. 'none' turns one limit off, for example
+#          'runner-limits cpus=1' on a one-CPU Docker VM.
 # repo     <path-relative-to-root> <profile>
 #          Each repository is mapped to exactly one profile. Runs never switch profiles
 #          automatically; use `fluffle review --profile <name>` for a one-off override.

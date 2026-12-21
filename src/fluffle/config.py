@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 # Profile names must start with a letter, digit or '_'.
@@ -31,6 +31,66 @@ class RepoMapping:
 
 
 @dataclass(frozen=True)
+class RunnerLimits:
+    """Docker resource limits for CodeRabbit runner containers. None turns that limit off."""
+
+    memory: str | None = "4g"  # Docker --memory, a whole number of megabytes ("m") or gigabytes ("g")
+    cpus: str | None = "2"  # Docker --cpus
+    pids: int | None = 1024  # Docker --pids-limit
+
+
+DEFAULT_RUNNER_LIMITS = RunnerLimits()
+_MEMORY = re.compile(r"([1-9][0-9]{0,6})([mg])")
+_CPUS = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,2})?")
+_PIDS = re.compile(r"[1-9][0-9]{0,6}")
+_LIMIT_HELP = (
+    "expected 'runner-limits memory=<size> cpus=<number> pids=<count>', with any of the three keys; "
+    "for example 'runner-limits memory=4g cpus=2 pids=1024'. Use 'none' to turn one limit off"
+)
+
+
+def parse_runner_limits(rest: str, lineno: int) -> RunnerLimits:
+    """Parse the value of a 'runner-limits' record. Keys left out keep their defaults."""
+    where = f"line {lineno}: "
+    tokens = rest.split()
+    if not tokens:
+        raise ConfigError(f"{where}{_LIMIT_HELP}")
+    values: dict[str, str | int | None] = {}
+    for token in tokens:
+        key, sep, value = token.partition("=")
+        if not sep or key not in {"memory", "cpus", "pids"}:
+            raise ConfigError(f"{where}unknown runner limit '{token}': {_LIMIT_HELP}")
+        if key in values:
+            raise ConfigError(f"{where}runner limit '{key}' is set more than once")
+        value = value.lower()
+        if value == "none":
+            values[key] = None
+        elif key == "memory":
+            match = _MEMORY.fullmatch(value)
+            if not match or (match[2] == "m" and int(match[1]) < 6):
+                raise ConfigError(
+                    f"{where}runner memory must be a whole number of megabytes or gigabytes, at least 6m, "
+                    f"such as 4g or 3072m, or 'none'; got '{value}'"
+                )
+            values[key] = value
+        elif key == "cpus":
+            if not _CPUS.fullmatch(value) or float(value) < 0.01:
+                raise ConfigError(
+                    f"{where}runner cpus must be a number of CPUs from 0.01, with at most two decimals, "
+                    f"such as 2 or 1.5, or 'none'; got '{value}'"
+                )
+            values[key] = value
+        else:
+            if not _PIDS.fullmatch(value):
+                raise ConfigError(
+                    f"{where}runner pids must be a positive whole number of processes, such as 1024, "
+                    f"or 'none'; got '{value}'"
+                )
+            values[key] = int(value)
+    return replace(DEFAULT_RUNNER_LIMITS, **values)
+
+
+@dataclass(frozen=True)
 class Config:
     config_file: Path
     root: Path
@@ -39,6 +99,7 @@ class Config:
     state_dir: Path | None = None  # from a 'state' record; None means the default location
     docker_context: str | None = None  # from a 'context' record; None means the active Docker context
     source_path: Path | None = None  # stable settings pathname before resolving symlinks
+    runner_limits: RunnerLimits = DEFAULT_RUNNER_LIMITS  # from a 'runner-limits' record
 
     def profile(self, name: str) -> Profile:
         try:
@@ -95,6 +156,7 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
         root <absolute-or-config-relative directory>
         profile <name> <reviews-per-hour>
         repo <path-relative-to-root> <profile-name>
+        runner-limits [memory=<size>] [cpus=<number>] [pids=<count>]
     """
     try:
         source_path = Path(path).expanduser().absolute()
@@ -110,6 +172,7 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
     root_raw: str | None = None
     state_raw: str | None = None
     context_raw: str | None = None
+    runner_limits: RunnerLimits | None = None
     profiles: dict[str, Profile] = {}
     repo_rows: list[tuple[int, str, str]] = []
 
@@ -151,6 +214,10 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
             if not rest or len(rest.split()) != 1:
                 raise ConfigError(f"line {lineno}: expected 'context <docker-context-name>'")
             context_raw = rest
+        elif kind == "runner-limits":
+            if runner_limits is not None:
+                raise ConfigError(f"line {lineno}: runner-limits is declared more than once")
+            runner_limits = parse_runner_limits(rest, lineno)
         elif kind == "profile":
             tokens = rest.split()
             if len(tokens) != 2:
@@ -230,4 +297,5 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
         state_dir=state_dir,
         docker_context=context_raw,
         source_path=source_path,
+        runner_limits=runner_limits or DEFAULT_RUNNER_LIMITS,
     )
