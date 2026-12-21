@@ -83,7 +83,7 @@ class GitConfigOverrideTests(unittest.TestCase):
         for patched in failures:
             with self.subTest(patched=patched):
                 with mock.patch.object(gitenv.subprocess, "run", **patched):
-                    with self.assertRaisesRegex(ConfigError, "needs Git 2.26 or later"):
+                    with self.assertRaisesRegex(ConfigError, "needs Git 2.31 or later"):
                         request_store._working_file_environment(Path("."))
 
     def test_review_file_count_skips_status_when_the_scope_query_fails(self) -> None:

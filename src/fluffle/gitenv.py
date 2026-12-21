@@ -15,8 +15,8 @@ import subprocess
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-# `git config --show-scope`, which separates the checkout's own settings from the person's, arrived in Git 2.26.
-MINIMUM_GIT_VERSION = (2, 26)
+# GIT_CONFIG_COUNT, which carries the overrides below, arrived in Git 2.31 (after `git config --show-scope` in 2.26).
+MINIMUM_GIT_VERSION = (2, 31)
 MINIMUM_GIT_TEXT = ".".join(map(str, MINIMUM_GIT_VERSION))
 
 # Settings that let repository configuration start a program during the Git commands Fluffle runs.

@@ -183,7 +183,8 @@ Removal records are written even when a later prune stage fails.
     the private capture index) also empty `clean`, `smudge`, and `process`, and clear `required`,
     for each filter driver defined in the checkout's local or worktree config. Drivers from your
     global config, such as Git LFS, are left alone; LFS content is still refused for saved requests.
-    The lookup uses `git config --show-scope` (Git 2.26 or newer; `fluffle setup` checks the
+    The lookup uses `git config --show-scope`, and the overrides travel in `GIT_CONFIG_COUNT`, so Fluffle
+    needs Git 2.31 or newer (`fluffle setup` checks the
     version). If it fails, saving a request stops with an error and the file-count warning skips
     `status`, so no filter runs. The overrides include empty values, so they are passed as `env=`
     and never copied into `os.environ`, where Windows would drop them.

@@ -245,13 +245,13 @@ class RunSetupTests(unittest.TestCase):
         self.subprocess_run.assert_not_called()
 
     def test_old_or_unreadable_git_version_fails(self) -> None:
-        for version, found in (((2, 25), "2.25"), (None, "an unknown version")):
+        for version, found in (((2, 30), "2.30"), (None, "an unknown version")):
             with self.subTest(version=version):
                 self.lines.clear()
                 self.git_version.return_value = version
                 self.assertFalse(self.run_setup())
                 self.assertLine(
-                    f"[FAIL] Git is {found}; Fluffle needs Git 2.26 or later to ignore programs named by a "
+                    f"[FAIL] Git is {found}; Fluffle needs Git 2.31 or later to ignore programs named by a "
                     "checkout's Git config. Update Git, then run: fluffle setup"
                 )
 

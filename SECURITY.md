@@ -37,7 +37,7 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   automatic maintenance. They also disable filter drivers and textconv commands defined in the
   checkout's own config. The runner refuses a checkout whose own config sets an external diff
   command (`diff.external` or `diff.<driver>.command`) or whose config it cannot read. Fluffle
-  needs Git 2.26 or newer for this. Git LFS and other drivers from your global
+  needs Git 2.31 or newer for this. Git LFS and other drivers from your global
   config still run inside the runner when CodeRabbit runs Git there.
 - Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/profiles.conf`. Fluffle does not
   discover a `profiles.conf` in the current directory.
