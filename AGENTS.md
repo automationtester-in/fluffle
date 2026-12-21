@@ -42,6 +42,7 @@ Only change the product name, package, or command when the owner explicitly asks
 | `src/fluffle/scanners.py` | Fixed command lines and output parsers for each optional scanner. |
 | `src/fluffle/admission.py` | Cross-process admission: waits for CPU and free memory before starting heavy work. |
 | `src/fluffle/archive.py` | `fluffle archive`: checksummed (optionally `age`-encrypted) export, verify, show, restore. |
+| `src/fluffle/retention.py` | `fluffle prune`: removes old artifacts, keeps history, marks expired saved inputs. |
 | `src/fluffle/worker.py`, `worker_client.py`, `worker_ssh.py` | Remote Docker worker pilot: worker-side state, client submission, restricted SSH transport. |
 | `src/fluffle/dashboard.py` | The dashboard server and the page (HTML, CSS and JavaScript in one template). |
 | `src/fluffle/image/` | The runner image: `Dockerfile` and `entrypoint.sh`. Shipped inside the package. |

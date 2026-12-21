@@ -87,7 +87,8 @@ repository has no GitHub `origin`. The dry run
 prints the container command without starting the review. Use the run ID with
 `fluffle logs <id>` to read its output or `fluffle stop <id>` to request a stop.
 For a finished review, `fluffle logs <id>` prints the report if available. If a run
-was cancelled or its report is missing, it prints the retained log when available.
+was cancelled or its report is missing, it prints the retained log when available. If
+`fluffle prune` removed both, it says so and when.
 For a grouped attempt, the output distinguishes the recorded stop request, Docker
 confirmation, and the attempt's saved status. The worker records the final outcome.
 
@@ -163,6 +164,34 @@ timeout, Retry checks the original daemon before it starts a new attempt. `fluff
 also stops a grouped attempt through its saved Docker target. If that run ID is unknown,
 the hint points to `fluffle runs`.
 
+Saved inputs stay until you prune them. After `fluffle prune` removes a request's saved input, the
+request and its attempts remain in `request list` and `request show` with `input_expired_at`, and
+`request add`, `request retry`, and the dashboard refuse to start new attempts for it.
+
+## Delete old artifacts
+
+```bash
+fluffle prune --dry-run                  # preview, removes nothing
+fluffle prune --older-than 2w            # default cutoff: 30d; units h, d, w
+fluffle prune --archive /path/to/reviews.tar.age --identity-file /path/to/identity.txt
+```
+
+`prune` deletes reports, evidence, retained logs, dashboard launch logs, saved request inputs
+(Git packs and patches), cached Git packs, pinned `docker-targets/` folders, and (with `--remove-fences`) create-fence
+containers older than the cutoff. It prints how many it found, removed, and kept, with the reason
+for each kept item. It never touches a queued or running review, a request with an unfinished
+attempt or pending Docker cleanup, or anything reached through a symbolic link. Run history rows
+and request records stay; `fluffle logs` and the dashboard say when an artifact was pruned.
+
+With `--archive`, Fluffle first verifies the [archive](docs/ARCHIVE.md) (pass `--identity-file`
+for an encrypted one) and deletes a saved input only when the archive holds that request's input
+with matching checksums; otherwise the input is kept as "not in archive". Without `--archive`,
+saved inputs past the cutoff are deleted without a backup check. Create-fence containers are
+listed on the selected Docker context and kept unless you pass `--remove-fences`. Pass it only after
+the Docker daemon has restarted, or when you are sure no old container create can still arrive. If
+Docker cannot be reached, that row is skipped. Dashboard launch logs are kept while any review or
+grouped attempt is active, because a launch log is not tied to a run ID.
+
 For an [enrolled remote worker](docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
 ID to resend that attempt. Omit the run ID to submit the same saved request as a new attempt.
 Set `--checkout-root` on the worker to keep expanded checkouts on a separate filesystem.
@@ -206,6 +235,7 @@ Put global options, such as `--config` and `--docker-context`, before the comman
 | `review`, `batch` | Review one repository or run the jobs in a file. |
 | `request` | Save one Git change and review it with one or more named CodeRabbit profiles. |
 | `history` (`runs`), `logs`, `stop` | Find a review, read its output, or stop it by ID. |
+| `prune` | Delete old reports, logs, saved inputs, and Docker leftovers. History stays. |
 | `dashboard` (`dash`) | Write an HTML snapshot or serve the live dashboard. |
 | `check-config` (`check`), `doctor` | Validate settings and check your environment. |
 | `coderabbit-version` | Print the upstream CLI version in the runner image. |

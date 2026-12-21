@@ -7,6 +7,7 @@ Layout under the state directory (default: ``~/.fluffle/state``):
     data/<profile>/<id>.txt   plain-text output of one review
     data/runs.csv             run index: one row per container run
     data/evidence/<id>.json   structured review evidence for new runs
+    data/.pruned.json         reports, evidence and logs removed by `fluffle prune`, by run ID
 """
 
 from __future__ import annotations
@@ -372,6 +373,33 @@ class State:
         except (OSError, ValueError):
             return None
         return evidence if isinstance(evidence, dict) else None
+
+    def pruned_path(self) -> Path:
+        return self.data_dir / ".pruned.json"
+
+    def pruned_runs(self) -> dict[str, dict[str, str]]:
+        """Run ID to {artifact: UTC time} for reports, evidence and logs that `fluffle prune` removed."""
+        try:
+            value = json.loads(self.pruned_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(value, dict):
+            return {}
+        return {key: item for key, item in value.items() if isinstance(item, dict)}
+
+    def record_pruned(self, removed: dict[str, list[str]], stamp: str) -> None:
+        """Remember which artifacts were pruned, so history can say so instead of showing nothing."""
+        ensure_private_dir(self.data_dir)
+        with file_lock(self.data_dir / ".runs.lock"):
+            current = self.pruned_runs()
+            for run_id, artifacts in removed.items():
+                current.setdefault(run_id, {}).update(dict.fromkeys(artifacts, stamp))
+            path = self.pruned_path()
+            tmp = path.with_suffix(".tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(current, stream, sort_keys=True)
+            os.replace(tmp, path)
 
     # Live state: one small JSON file per review in progress, written by the host runner.
     # Entries whose process has exited are removed on read, so a crash never shows as "running".

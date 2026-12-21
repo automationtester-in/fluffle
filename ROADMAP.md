@@ -187,7 +187,7 @@ In order.
 1. [x] **Batch fairness.** A job for a free profile must not wait behind a full profile.
    AC: with two workers and limit 1, jobs A1, A2, B1 start B1 while A1 runs; results stay in
    input order; cancellation test with eligible and blocked jobs.
-2. **Retention.** `fluffle prune [--older-than]` for reports, evidence, logs, launch logs,
+2. [x] **Retention.** `fluffle prune [--older-than]` for reports, evidence, logs, launch logs,
    saved inputs, packs, `docker-targets/`, and create-fence containers, with defined history
    behavior once input is gone. AC: a test per artifact type; the dashboard shows "input
    expired"; Retry and Add are disabled for expired input. Verify an opted-in encrypted

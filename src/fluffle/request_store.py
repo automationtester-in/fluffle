@@ -44,6 +44,13 @@ _PUBLIC_KEYS = (
 )
 
 
+def expired_input_message(request_id: str) -> str:
+    return (
+        f"The saved input for request {request_id} expired and was pruned, so it cannot be reviewed again. "
+        "Start a new request with `fluffle request start`."
+    )
+
+
 def validate_request_id(value: object) -> str:
     if not isinstance(value, str) or not _ID.fullmatch(value):
         raise ConfigError("invalid request or run id")
@@ -160,6 +167,8 @@ def _public(row: dict) -> dict:
     public = {key: row[key] for key in _PUBLIC_KEYS}
     if row["local"]:
         public["base"] = row["head"]
+    if row.get("input_expired_at") is not None:
+        public["input_expired_at"] = row["input_expired_at"]
     return public
 
 
@@ -544,6 +553,8 @@ class RequestStore:
             raise ConfigError(f"saved request '{request_id}' has invalid scope flags")
         if row["patch_sha256"] is not None and not isinstance(row["patch_sha256"], str):
             raise ConfigError(f"saved request '{request_id}' has an invalid patch checksum")
+        if row.get("input_expired_at") is not None and not isinstance(row["input_expired_at"], str):
+            raise ConfigError(f"saved request '{request_id}' has an invalid input expiry")
         return row
 
     def read(self, request_id: str) -> dict:
@@ -567,6 +578,8 @@ class RequestStore:
     @contextmanager
     def materialize(self, request_id: str) -> Iterator[Path]:
         row = self._read(request_id)
+        if row.get("input_expired_at") is not None:
+            raise ConfigError(expired_input_message(request_id))
         saved = self.records / request_id
         patch = b""
         environment = {key: value for key, value in git_checkout_environment().items() if not key.startswith("GIT_")}
@@ -659,6 +672,9 @@ class RequestStore:
             self._validate_id(retry_of)
         added = self._new_runs(request_id, profiles, retry_of)
         with file_lock(self.lock):
+            # Checked under the lock that `fluffle prune` holds while it removes saved input.
+            if self._read(request_id).get("input_expired_at") is not None:
+                raise ConfigError(expired_input_message(request_id))
             rows = self.runs(request_id)
             # One active attempt per profile: a second tab or a repeated click must not spend quota twice.
             busy = sorted({row["profile"] for row in rows if row["status"] in {"pending", "running"}} & set(profiles))
@@ -680,6 +696,23 @@ class RequestStore:
                 )
             self._write(self.records / request_id / "runs.json", [*rows, *added])
         return added
+
+    def expire_input(self, request_id: str, stamp: str) -> list[str]:
+        """Delete a request's saved Git pack and patch and record when. The caller holds ``self.lock``.
+
+        The request and its attempts stay, so history still lists them. Returns the removed file names.
+        """
+        row = self._read(request_id)
+        # Record the expiry first: an interrupted prune then leaves a request that says so, not a broken one.
+        if row.get("input_expired_at") is None:
+            self._write(self.records / request_id / "request.json", {**row, "input_expired_at": stamp})
+        removed = []
+        for name in ("objects.pack", "changes.patch"):
+            path = self.records / request_id / name
+            if path.is_symlink() or path.is_file():
+                path.unlink()  # a symlink is removed itself; its target is never touched
+                removed.append(name)
+        return removed
 
     def runs(self, request_id: str) -> list[dict]:
         self._validate_id(request_id)

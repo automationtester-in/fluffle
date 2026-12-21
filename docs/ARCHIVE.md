@@ -38,6 +38,16 @@ belongs in trusted storage.
 the archived run index, including entries with older report filenames. Use `--artifact log`
 or `--artifact evidence` to read the other saved artifacts.
 
+## Prune after archiving
+
+`fluffle prune --archive PATH` verifies the archive before it deletes saved inputs. Add
+`--identity-file` for an encrypted archive. A request's saved input is deleted only when the
+archive holds its `objects.pack` (and `changes.patch` for local edits) with the same SHA-256 and
+size; otherwise prune keeps it and reports "not in archive". Export with `--include-requests` so
+the archive holds inputs at all, together with each request's `request.json`. Prune marks the
+live request record with `input_expired_at`; an archive exported before pruning keeps the record
+as it was, so it can still restore that input.
+
 ## Recreate the saved input
 
 ```bash
