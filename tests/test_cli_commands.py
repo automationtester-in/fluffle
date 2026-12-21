@@ -1762,6 +1762,14 @@ class SetupCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn(f"Fluffle is ready. Next step: {cli.setup.NEXT_STEP_COMMAND}", cap.text)
 
+    def test_settings_without_a_mapped_repository_still_name_fluffle_add(self) -> None:
+        # The dashboard's "Save repository root" writes a settings file with no profiles or mappings.
+        root_only = self.ws.base / "root-only.conf"
+        root_only.write_text(f"root {self.ws.base}\n", encoding="utf-8")
+        rc, cap = run(["--config", str(root_only), "setup"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"Fluffle is ready. Next step: {cli.setup.NEXT_STEP_COMMAND}", cap.text)
+
     def test_configured_machine_names_a_review_as_the_next_step(self) -> None:
         rc, cap = run(self.ws.argv("setup"))
         self.assertEqual(rc, 0)

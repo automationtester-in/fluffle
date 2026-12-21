@@ -95,6 +95,11 @@ class RuntimeInstallCommandTests(unittest.TestCase):
 
 
 class RuntimeStartCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch("fluffle.setup.docker_service_installed", return_value=True)
+        self.service_installed = patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_colima_is_started_when_present(self) -> None:
         self.assertEqual(setup.runtime_start_command("darwin", tools("colima")), ["colima", "start"])
 
@@ -118,12 +123,28 @@ class RuntimeStartCommandTests(unittest.TestCase):
         self.assertEqual(command, ["systemctl", "--user", "enable", "--now", "podman.socket"])
         self.assertNotIn("machine", command)
 
+    def test_linux_without_a_docker_service_unit_gives_none(self) -> None:
+        # Docker Desktop for Linux runs as a user service; `sudo systemctl ... docker` would fail there.
+        self.service_installed.return_value = False
+        self.assertIsNone(setup.runtime_start_command("linux", tools("systemctl")))
+
     def test_linux_without_systemd_gives_none(self) -> None:
         self.assertIsNone(setup.runtime_start_command("linux", tools()))
 
     def test_returned_commands_are_copies(self) -> None:
         setup.runtime_start_command("linux", tools("systemctl")).append("changed")
         self.assertEqual(setup.DOCKER_SERVICE_START, ["sudo", "systemctl", "enable", "--now", "docker"])
+
+
+class DockerServiceInstalledTests(unittest.TestCase):
+    def test_finds_a_unit_file_in_any_known_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = Path(tmp) / "docker.service"
+            missing = Path(tmp) / "missing.service"
+            with mock.patch.object(setup, "DOCKER_UNIT_PATHS", (missing, unit)):
+                self.assertFalse(setup.docker_service_installed())
+                unit.write_text("[Unit]\n", encoding="utf-8")
+                self.assertTrue(setup.docker_service_installed())
 
 
 class LinuxStartAfterInstallTests(unittest.TestCase):
@@ -158,6 +179,7 @@ class RunSetupTests(unittest.TestCase):
         self.subprocess_run = self._patch("fluffle.setup.subprocess.run", return_value=_done(0))
         self.check_daemon = self._patch("fluffle.setup.docker.check_daemon", return_value=(True, "29.0"))
         self.build_image = self._patch("fluffle.setup.docker.build_image", return_value=None)
+        self.service_installed = self._patch("fluffle.setup.docker_service_installed", return_value=True)
 
     def _patch(self, target: str, **kwargs: object) -> mock.MagicMock:
         patcher = mock.patch(target, **kwargs)
@@ -442,6 +464,17 @@ class RunSetupTests(unittest.TestCase):
         self.assertIn("newgrp docker", setup.DOCKER_GROUP_HINT)
         self.assertIn("log out and back in", setup.DOCKER_GROUP_HINT)
         self.build_image.assert_not_called()
+
+    def test_linux_without_a_docker_service_unit_gives_manual_steps(self) -> None:
+        self.service_installed.return_value = False
+        self.check_daemon.return_value = (False, "down")
+        self.assertFalse(self.run_setup(which=tools("git", "docker", "systemctl")))
+        self.assertEqual(self.asked, [])
+        self.subprocess_run.assert_not_called()
+        self.assertLine(
+            "[FAIL] The Docker daemon is not reachable (down). "
+            "Start Docker Desktop, Colima, or Podman, then run fluffle setup again."
+        )
 
     def test_linux_daemon_still_down_after_start_explains_the_docker_group(self) -> None:
         self.check_daemon.side_effect = [(False, "down"), (False, "still down")]

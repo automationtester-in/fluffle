@@ -1093,10 +1093,12 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
     settings = _config_path(args).expanduser().resolve()
     settings_valid = True
     settings_explicit = args.config is not None or bool(os.environ.get("FLUFFLE_CONFIG"))
+    repository_mapped = False
     if settings.is_file():
         try:
-            settings_context = parse_config(settings).docker_context
-            context = context or settings_context
+            parsed = parse_config(settings)
+            context = context or parsed.docker_context
+            repository_mapped = bool(parsed.repos)
         except ConfigError as exc:
             print(f"[FAIL] {exc}")
             settings_valid = False
@@ -1116,8 +1118,8 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
     if not (ready and settings_valid):
         print("Fix the items above, then run `fluffle setup` again.")
         return EXIT_FAIL
-    # A first run continues with one repository; a configured machine goes straight to a review.
-    next_step = setup.REVIEW_COMMAND if settings.is_file() else setup.NEXT_STEP_COMMAND
+    # Until a repository is mapped (the dashboard can save a root alone), the next step is still `fluffle add`.
+    next_step = setup.REVIEW_COMMAND if repository_mapped else setup.NEXT_STEP_COMMAND
     print(f"Fluffle is ready. Next step: {next_step}")
     return EXIT_OK
 

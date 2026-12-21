@@ -9,14 +9,16 @@ journeys are not built yet. The full command list is in [Features](FEATURES.md).
 ### 1. Set up the machine
 
 One path from install to the first review: `uv tool install fluffle` (or `pipx install fluffle`),
-`fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`. Run `fluffle` to see the same
+`fluffle setup`, `fluffle add <repo>`, `fluffle review <repo>`. Until the first PyPI release,
+install from a source checkout with `uv tool install .` (see the [README](../README.md#install)).
+Run `fluffle` to see the same
 order under **Get started** before you have a settings file.
 
 1. Run `fluffle setup --check` to see what is missing, then `fluffle setup`.
 2. Fluffle creates `~/.fluffle`, checks Git, `docker`, and the daemon, offers the install or
    start command for your system, and builds the runner image.
 3. Setup ends with `Fluffle is ready. Next step: fluffle add <repo>` (or `fluffle review <repo>`
-   when a settings file exists).
+   once a repository is mapped).
 4. `fluffle doctor` confirms Python, Docker, settings, and permissions.
 
 On Linux, when the apt-installed Docker daemon is not running, setup offers

@@ -28,7 +28,9 @@ checkout instead of the first line. Every later step is the same.
 
 `fluffle setup`, the `fluffle` home screen, and the dashboard's first-run screen all point to
 `fluffle add <repo>` as the next step. `fluffle add` asks before it writes any settings and offers
-CodeRabbit sign-in for a new profile. Prefer a browser? After `fluffle setup`, run
+CodeRabbit sign-in for a new profile. It picks the profile from the repository's GitHub owner
+through `gh`; without a signed-in GitHub CLI or a GitHub `origin`, add `--profile NAME`.
+Prefer a browser? After `fluffle setup`, run
 `fluffle dash --serve --open` and use **Provider setup**; it writes the same `profiles.conf`.
 
 ## Install
@@ -49,7 +51,7 @@ missing it shows the install or start command for your system (Homebrew with Col
 apt or dnf on Linux, winget on Windows) and asks before running it. `--yes` runs them without
 asking. The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
 When everything passes, setup ends with `Fluffle is ready. Next step: fluffle add <repo>`, or
-`fluffle review <repo>` once a settings file exists.
+`fluffle review <repo>` once a repository is mapped.
 
 On Linux, when the daemon installed by apt is not running, setup offers
 `sudo systemctl enable --now docker`. Using Docker without sudo needs your user in the `docker` group: run

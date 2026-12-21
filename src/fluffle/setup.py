@@ -24,6 +24,11 @@ ONBOARDING_STEPS = (INSTALL_COMMAND, SETUP_COMMAND, NEXT_STEP_COMMAND, REVIEW_CO
 
 # Linux: docker.io from apt ships a systemd service; Podman from dnf needs no daemon, only its API socket.
 DOCKER_SERVICE_START = ["sudo", "systemctl", "enable", "--now", "docker"]
+DOCKER_UNIT_PATHS = (
+    Path("/etc/systemd/system/docker.service"),
+    Path("/usr/lib/systemd/system/docker.service"),
+    Path("/lib/systemd/system/docker.service"),
+)
 PODMAN_SOCKET_START = ["systemctl", "--user", "enable", "--now", "podman.socket"]
 DOCKER_GROUP_HINT = (
     "[INFO] On Linux, using Docker without sudo needs your user in the docker group: "
@@ -60,6 +65,11 @@ def runtime_install_command(platform: str = sys.platform, which: Which = shutil.
     return None
 
 
+def docker_service_installed() -> bool:
+    """True when a system docker.service unit exists. Docker Desktop for Linux has none; it runs per user."""
+    return any(path.is_file() for path in DOCKER_UNIT_PATHS)
+
+
 def runtime_start_command(platform: str = sys.platform, which: Which = shutil.which) -> list[str] | None:
     """The command that starts an installed runtime whose daemon is not running, or None."""
     if which("colima"):
@@ -68,7 +78,7 @@ def runtime_start_command(platform: str = sys.platform, which: Which = shutil.wh
         # Podman runs natively on Linux; `podman machine` exists only for macOS and Windows.
         if which("podman"):
             return list(PODMAN_SOCKET_START)
-        if which("systemctl"):
+        if which("systemctl") and docker_service_installed():
             return list(DOCKER_SERVICE_START)
         return None
     if which("podman"):
