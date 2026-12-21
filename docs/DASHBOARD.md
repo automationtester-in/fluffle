@@ -11,7 +11,10 @@ The live dashboard can start and stop reviews, stream logs, and open reports.
 The live dashboard requires its random per-launch token on every page, API, report, and log
 request. POST requests also require an exact same-origin `Origin` and `Sec-Fetch-Site: same-origin`.
 Keep the access URL private. A user or program that obtains it can read reports and start reviews
-until the server stops; restarting creates a new token.
+until the server stops; restarting creates a new token. `fluffle dash --serve` prints the URL with
+its token. With `--open`, the browser receives it through a private redirect file and the terminal
+shows only the address. A connection that sends nothing for 30 seconds is dropped; the page polls
+for data and logs, so no request needs to stay open longer.
 
 ## Layout
 

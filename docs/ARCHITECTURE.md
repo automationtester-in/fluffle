@@ -226,7 +226,11 @@ Removal records are written even when a later prune stage fails.
   anyone who obtains it can use the dashboard until it stops, and restart rotates the token.
   For `--serve --open`, the browser launcher receives a file URL. A redirect page in a private
   temporary directory carries the dashboard URL. The server keeps the file available for
-  asynchronous browser startup and removes it on normal shutdown or Ctrl+C.
+  asynchronous browser startup and removes it on normal shutdown or Ctrl+C. With `--open` the
+  terminal shows only the address, without the token.
+  The handler sets a 30-second socket timeout (`HANDLER_TIMEOUT_SECONDS`): each connection serves one
+  HTTP/1.0 request and the page polls rather than streams, so an idle connection is dropped instead
+  of holding a server thread.
   Report and log text is inserted with `textContent`.
   Replayed base values are allowlisted at the dashboard boundary and resolved by host Git with
   `--end-of-options`; file-count probes use only the resulting commit ID.
@@ -234,8 +238,10 @@ Removal records are written even when a later prune stage fails.
   returns a boolean for the selected profile. Any login challenge or credential goes through the terminal.
 - The browser login runs in a container with only that profile's credential folder mounted.
 - A review API key comes from `--api-key-file PATH`, `--api-key-file -`, or
-  `FLUFFLE_CODERABBIT_API_KEY`; a deprecated `--api-key VALUE` is taken out of the review arguments
-  with a warning. `review.run_review` writes it through `State.api_key_file` to a 0600 file in a
+  `FLUFFLE_CODERABBIT_API_KEY`. `review.reject_inline_api_key` refuses `--api-key` in review
+  arguments (in `cmd_review` before a key is read, in `batch.parse_jobs` per line, and again in
+  `review.run_review` for any other caller). On a Linux host, `review.warn_api_key_exposure` prints
+  one warning per `review` or `batch` command. `review.run_review` writes the key through `State.api_key_file` to a 0600 file in a
   new 0700 folder `secrets/.api-keys/<pid>-<random>/` (beside the profile logins, so any Docker
   setup that mounts credentials can mount it), mounts it read-only at
   `/run/secrets/coderabbit-api-key`, and sets only `CODERABBIT_API_KEY_FILE` to that path. The

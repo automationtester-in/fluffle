@@ -10,6 +10,7 @@ import io
 import os
 import signal
 import stat
+import sys
 import threading
 import time
 import unittest
@@ -130,16 +131,60 @@ class ApiKeyReviewTests(unittest.TestCase):
         self.assertEqual(rc, 0, cap.errtext)
         self.assert_key_nowhere(launch, cap)
 
-    def test_deprecated_inline_key_warns_and_uses_a_file(self) -> None:
-        for args in (("--api-key", self.key), (f"--api-key={self.key}",), ("--", "--api-key", self.key)):
-            with self.subTest(args=args[0]):
-                self.ws.state_dir.joinpath("runs.jsonl").unlink(missing_ok=True)
-                with mock.patch.dict(os.environ, {review.API_KEY_ENV: canary()}):
-                    rc, cap, launch = self.review(*args)
+    def test_inline_key_is_refused_before_any_key_is_read_or_container_started(self) -> None:
+        key_file = str(self.key_file(self.key))
+        cases = (
+            ("--api-key", self.key),
+            (f"--api-key={self.key}",),
+            ("--", "--api-key", self.key),
+            ("--dry-run", "--api-key", self.key),
+            ("--api-key",),
+            ("--api-key-file", key_file, "--api-key", self.key),
+            ("--api-key-file", "-", f"--api-key={self.key}"),
+        )
+        for args in cases:
+            stdin = io.StringIO(canary())
+            with (
+                self.subTest(args=args),
+                mock.patch.object(review.sys, "stdin", stdin),
+                mock.patch.object(docker, "build_image") as build,
+                mock.patch.object(docker, "run_container") as launch,
+                mock.patch.object(State, "api_key_file") as created,
+            ):
+                rc, cap = run(self.ws.argv("review", self.repo, *args))
+            self.assertEqual(rc, 2)
+            self.assertIn("--api-key is not supported", cap.errtext)
+            for alternative in ("--api-key-file PATH", "--api-key-file - (standard input)", review.API_KEY_ENV):
+                self.assertIn(alternative, cap.errtext)
+            self.assertNotIn(self.key, cap.text + cap.errtext)
+            self.assertEqual(stdin.tell(), 0, "the key was read from standard input before the refusal")
+            build.assert_not_called()
+            launch.assert_not_called()
+            created.assert_not_called()
+        self.assertEqual(self.ws.state.read_runs(), [])
+
+    def test_linux_hosts_warn_that_the_key_is_in_the_process_list(self) -> None:
+        for shares, expected in ((True, 1), (False, 0)):
+            with self.subTest(linux=shares), mock.patch.object(review, "host_shares_process_list", return_value=shares):
+                rc, cap, _launch = self.review("--api-key-file", str(self.key_file(self.key)))
                 self.assertEqual(rc, 0, cap.errtext)
-                self.assertIn("--api-key is deprecated", cap.errtext)
-                self.assertIn("--api-key-file", cap.errtext)
-                self.assert_key_nowhere(launch, cap)
+                self.assertEqual(cap.errtext.count(review.API_KEY_PROCESS_LIST_WARNING), expected)
+                self.assertNotIn(self.key, cap.errtext)
+        with mock.patch.object(review, "host_shares_process_list", return_value=True):
+            with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
+                rc, cap = run(self.ws.argv("review", self.repo))
+            self.assertEqual(rc, 0, cap.errtext)
+            self.assertNotIn("process list", cap.errtext)
+            rc, cap = run(
+                self.ws.argv("review", self.repo, "--dry-run", "--api-key-file", str(self.key_file(self.key)))
+            )
+            self.assertEqual(rc, 0, cap.errtext)
+            self.assertNotIn("process list", cap.errtext)
+        warning = review.API_KEY_PROCESS_LIST_WARNING
+        self.assertEqual(len(warning.splitlines()), 1)
+        self.assertIn("fluffle login PROFILE", warning)
+        # Docker Desktop on macOS and Windows runs containers in a separate VM.
+        self.assertIs(review.host_shares_process_list(), sys.platform.startswith("linux"))
 
     def test_dry_run_shows_the_mount_but_creates_no_key_file(self) -> None:
         with mock.patch.object(State, "api_key_file") as created:
@@ -151,9 +196,6 @@ class ApiKeyReviewTests(unittest.TestCase):
         self.assertNotIn(self.key, cap.text + cap.errtext)
         self.assertIn(f"CODERABBIT_API_KEY_FILE={docker.API_KEY_TARGET}", cap.text)
         self.assertIn(str(docker.API_KEY_DRY_RUN_SOURCE), cap.text)
-        rc, cap = run(self.ws.argv("review", self.repo, "--dry-run", "--api-key", self.key))
-        self.assertEqual(rc, 0, cap.errtext)
-        self.assertNotIn(self.key, cap.text)
 
     def test_no_key_means_no_mount(self) -> None:
         rc, cap = run(self.ws.argv("review", self.repo, "--dry-run"))
@@ -179,10 +221,7 @@ class ApiKeyReviewTests(unittest.TestCase):
             ),
             (["--api-key-file", str(self.key_file("tab\there", "tab.txt"))], "on a single line"),
             (["--api-key-file", str(directory)], "Make it a readable UTF-8 file"),
-            (["--api-key-file", "-", "--api-key", self.key], "Pass the API key one way"),
-            (["--api-key", self.key, "--api-key", self.key], "Pass the API key once"),
-            (["--api-key"], "--api-key needs a value"),
-            (["--api-key="], "--api-key is empty"),
+            (["--api-key="], "--api-key is not supported"),
         ]
         bad_bytes = self.ws.base / "binary.txt"
         bad_bytes.write_bytes(b"\xff\xfe")
@@ -224,6 +263,32 @@ class ApiKeyBatchTests(unittest.TestCase):
         self.assertEqual(run_review.call_args.kwargs["api_key"], key)
         self.assertNotIn(key, " ".join(run_review.call_args.kwargs["review_args"]))
 
+    def test_batch_warns_once_on_linux(self) -> None:
+        repo = self.ws.root / "projects/app"
+        self.jobs.write_text(f"{repo} --agent\n{repo} --uncommitted\n", encoding="utf-8")
+        with (
+            mock.patch.dict(os.environ, {review.API_KEY_ENV: canary()}),
+            mock.patch.object(review, "host_shares_process_list", return_value=True),
+            mock.patch.object(review, "run_review", return_value=0) as run_review,
+        ):
+            rc, cap = run(self.ws.argv("batch", str(self.jobs)))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertEqual(run_review.call_count, 2)
+        self.assertEqual(cap.errtext.count(review.API_KEY_PROCESS_LIST_WARNING), 1)
+
+    def test_a_jobs_file_with_an_inline_key_is_refused_before_any_job_runs(self) -> None:
+        key = canary()
+        repo = self.ws.root / "projects/app"
+        for line in (f"{repo} --agent --api-key {key}", f"{repo} --profile team-a --api-key={key}"):
+            self.jobs.write_text(f"{repo} --agent\n{line}\n", encoding="utf-8")
+            with self.subTest(line=line.split()[-1][:9]), mock.patch.object(review, "run_review") as run_review:
+                rc, cap = run(self.ws.argv("batch", str(self.jobs)))
+            self.assertEqual(rc, 2)
+            self.assertIn("jobs line 2: --api-key is not supported", cap.errtext)
+            self.assertIn("--api-key-file PATH", cap.errtext)
+            self.assertNotIn(key, cap.text + cap.errtext)
+            run_review.assert_not_called()
+
 
 class ApiKeyFileTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -256,26 +321,19 @@ class ApiKeyFileTests(unittest.TestCase):
         self.assertEqual(seen, [True, False])
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
-    def test_inline_key_in_a_batch_job_uses_its_own_file(self) -> None:
+    def test_run_review_refuses_an_inline_key_from_any_caller(self) -> None:
         key = canary()
-        mounted: list[str] = []
-
-        def inner_review(*_args, **kwargs) -> int:
-            mounted.append(kwargs["api_key_file"].read_text(encoding="utf-8"))
-            return 0
-
-        with (
-            mock.patch.object(review, "_run_review", side_effect=inner_review) as inner,
-            mock.patch.object(review.sys, "stderr", io.StringIO()),
-        ):
-            review.run_review(
-                mock.Mock(), self.state, review_args=["--agent", "--api-key", key], dry_run=False, api_key=canary()
-            )
-        self.assertEqual(mounted, [key + "\n"])
-        kwargs = inner.call_args.kwargs
-        self.assertEqual(kwargs["review_args"], ["--agent"])
-        self.assertIsInstance(kwargs["api_key_file"], Path)
-        self.assertFalse(kwargs["api_key_file"].exists())
+        for args in (["--agent", "--api-key", key], ["--agent", f"--api-key={key}"]):
+            with (
+                self.subTest(form=args[-1][:9]),
+                mock.patch.object(review, "_run_review") as inner,
+                mock.patch.object(State, "api_key_file") as created,
+            ):
+                with self.assertRaisesRegex(ConfigError, "--api-key is not supported") as raised:
+                    review.run_review(mock.Mock(), self.state, review_args=args, dry_run=False, api_key=canary())
+                self.assertNotIn(key, str(raised.exception))
+                inner.assert_not_called()
+                created.assert_not_called()
 
 
 class ApiKeySweepTests(unittest.TestCase):

@@ -112,6 +112,24 @@ class RequestChecksTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(json.loads(body)["error"], "missing action header")
 
+    def test_an_idle_connection_is_dropped_and_the_server_keeps_answering(self) -> None:
+        self.assertEqual(self.srv.server.RequestHandlerClass.timeout, dashboard.HANDLER_TIMEOUT_SECONDS)
+        self.assertEqual(dashboard.HANDLER_TIMEOUT_SECONDS, 30)
+        with mock.patch.object(dashboard, "HANDLER_TIMEOUT_SECONDS", 0.2):
+            quick = Server(self, self.ws)
+        with socket.create_connection(("127.0.0.1", quick.port), timeout=10) as idle:
+            # A partial request line, then silence: the handler gives up instead of waiting forever.
+            idle.sendall(b"GET /api/data HTTP/1.1\r\n")
+            started = time.monotonic()
+            try:
+                closed = idle.recv(1024)
+            except (ConnectionResetError, ConnectionAbortedError):  # Windows may reset instead of closing
+                closed = b""
+            self.assertEqual(closed, b"")
+            self.assertLess(time.monotonic() - started, 5)
+        status, _body = quick.request("GET", "/api/data")
+        self.assertEqual(status, 200)
+
     def test_missing_dashboard_token_blocks_pages_apis_and_reports(self) -> None:
         get_paths = (
             "/?token=",

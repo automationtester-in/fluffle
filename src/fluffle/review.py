@@ -30,9 +30,10 @@ EXIT_RATE_LIMITED = 76  # CodeRabbit's own plan limit refused the review; no Flu
 _WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 DEFAULT_MAX_FILES = 150  # CodeRabbit rejects larger reviews
 API_KEY_ENV = "FLUFFLE_CODERABBIT_API_KEY"
-API_KEY_DEPRECATION = (
-    "warning: --api-key is deprecated because the key stays in shell history and the process list. "
-    f"Use --api-key-file PATH, --api-key-file - (standard input), or {API_KEY_ENV} instead."
+API_KEY_PROCESS_LIST_WARNING = (
+    "warning: CodeRabbit receives the API key on its command line inside the container, so other users of this "
+    "machine can see it in the process list while the review runs. On a shared machine, use `fluffle login PROFILE` "
+    "to sign in with a browser instead."
 )
 
 
@@ -368,30 +369,33 @@ def read_api_key(path: str | None, stdin: TextIO | None = None) -> str | None:
     return None if value is None else _checked_key(value, API_KEY_ENV)
 
 
-def extract_api_key(args: list[str]) -> tuple[list[str], str | None]:
-    """Take CodeRabbit's ``--api-key`` option out of review arguments so the key never reaches Docker's argv."""
-    remaining: list[str] = []
-    keys: list[str] = []
-    index = 0
-    while index < len(args):
-        arg = args[index]
-        if arg == "--api-key":
-            if index + 1 >= len(args):
-                raise ConfigError("--api-key needs a value. Prefer --api-key-file PATH.")
-            keys.append(args[index + 1])
-            index += 1
-        elif arg.startswith("--api-key="):
-            keys.append(arg.split("=", 1)[1])
-        else:
-            remaining.append(arg)
-        index += 1
-    if len(keys) > 1:
-        raise ConfigError("Pass the API key once. Prefer --api-key-file PATH.")
-    return remaining, (_checked_key(keys[0], "--api-key") if keys else None)
+def reject_inline_api_key(args: list[str], where: str = "") -> None:
+    """Refuse CodeRabbit's ``--api-key`` in review arguments: the key would land in shell history and ``ps``."""
+    if any(arg == "--api-key" or arg.startswith("--api-key=") for arg in args):
+        raise ConfigError(
+            f"{where}--api-key is not supported: the key would stay where it was typed (shell history or a jobs "
+            "file) and show in the process list. "
+            f"Use --api-key-file PATH, --api-key-file - (standard input), or the {API_KEY_ENV} environment "
+            "variable. No container was started."
+        )
+
+
+def host_shares_process_list() -> bool:
+    """True when containers run on this machine's own kernel, so their command lines appear in its ``ps``.
+
+    Docker Desktop on macOS and Windows runs containers in a separate virtual machine.
+    """
+    return sys.platform.startswith("linux")
+
+
+def warn_api_key_exposure(api_key: str | None) -> None:
+    """Say, once per command, that a review key is visible in the process list on a Linux host."""
+    if api_key is not None and host_shares_process_list():
+        print(API_KEY_PROCESS_LIST_WARNING, file=sys.stderr)
 
 
 def redact_command(cmd: list[str]) -> list[str]:
-    """Hide the value of --api-key wherever it appears, so dry-run output never shows a key."""
+    """Hide the value of --api-key wherever it appears, so printed commands never show a key (defence in depth)."""
     out: list[str] = []
     hide_next = False
     for tok in cmd:
@@ -733,13 +737,9 @@ def run_review(
 ) -> int:
     """Run one review. A key reaches the runner only as a private, read-only file removed afterwards.
 
-    A deprecated ``--api-key VALUE`` in ``review_args`` is taken out and delivered the same way; it
-    overrides ``api_key``.
+    ``--api-key`` in ``review_args`` is refused before anything starts; pass the key as ``api_key``.
     """
-    review_args, inline_key = extract_api_key(review_args)
-    if inline_key is not None:
-        print(API_KEY_DEPRECATION, file=sys.stderr)
-        api_key = inline_key
+    reject_inline_api_key(review_args)
     if not dry_run:
         state.sweep_api_keys()
     if api_key is None or dry_run:

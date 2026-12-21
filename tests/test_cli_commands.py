@@ -1292,10 +1292,25 @@ class DashboardCommandTests(unittest.TestCase):
             popen.return_value.wait.return_value = 0
             rc, cap = run(self.ws.argv("dashboard", "--serve", "--port", "9999", "--open"))
         self.assertEqual(rc, 0)
-        self.assertIn(expected_url, cap.text)
+        # The browser already has the token; the terminal shows only the address.
+        self.assertNotIn(fake.dashboard_token, cap.text + cap.errtext)
+        self.assertIn("Dashboard running at http://127.0.0.1:9999/ (loopback only)", cap.text)
+        self.assertIn("Opened it in your browser", cap.text)
         self.assertEqual(serve.call_args.args[3], 9999)
         self.assertFalse(pages[0].parent.exists())
         fake.server_close.assert_called_once()
+
+    def test_serve_without_open_prints_the_token_url_as_a_secret(self) -> None:
+        fake = mock.Mock()
+        fake.dashboard_token = "test-dashboard-token"
+        fake.serve_forever.side_effect = KeyboardInterrupt
+        with mock.patch.object(dashboard, "serve", return_value=fake), mock.patch.object(cli.webbrowser, "open") as op:
+            rc, cap = run(self.ws.argv("dashboard", "--serve", "--port", "9996"))
+        self.assertEqual(rc, 0)
+        op.assert_not_called()
+        self.assertIn("http://127.0.0.1:9996/?token=test-dashboard-token", cap.text)
+        self.assertIn("Keep this URL secret", cap.text)
+        self.assertNotIn("Opened it in your browser", cap.text)
 
     def test_serve_passes_the_launch_command_and_context(self) -> None:
         fake = mock.Mock()

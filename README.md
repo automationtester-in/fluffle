@@ -232,13 +232,12 @@ When using a key, keep these limits in mind.
 
 1. Make sure the key belongs to the account the profile is mapped to. The runner cannot check this for you.
 2. Inside the container the runner hands the key to CodeRabbit as `--api-key`. On a Linux host,
-   other local processes can see the command lines of container processes while the review runs.
-   On a shared machine, prefer the browser login.
-3. `--api-key VALUE` still works but is deprecated: the key stays in your shell history and in
-   Fluffle's own process list. Fluffle prints a warning and delivers the key through the private
-   file. A `batch` jobs file that contains `--api-key` contains the key; keep such files private.
-4. `fluffle login` and `fluffle upstream` refuse `--api-key`, because their arguments go to the
-   `docker` command line. Give a review its key as shown above, or sign the profile in through the browser.
+   other local users can see the command lines of container processes while the review runs, so
+   `review` and `batch` print a one-line warning there. On a shared machine, prefer the browser login.
+3. Fluffle refuses a key typed as `--api-key VALUE` or `--api-key=VALUE`, in `review` (also after
+   `--`), in a `batch` jobs file, and in `login` and `upstream`, before any container starts. A typed
+   key would stay in your shell history or the jobs file and in the process list. Give the key as
+   shown above, or sign the profile in through the browser.
 
 If a login stops working, `fluffle status <profile>` shows it as not signed in. Sign in again, or pass a current API key.
 
@@ -408,9 +407,11 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 `fluffle dashboard` writes a read-only `dashboard.html` into the state directory. It has no network dependencies and links to report files by relative path, so move them together.
 
 `fluffle dashboard --serve` serves a live page on loopback (port 8765 by default). It prints a
-private access URL for this launch. With `--open`, a temporary local page redirects your browser
-to that URL so the token stays out of the browser launch command. Anyone with the URL can use
-the dashboard until the server stops. After a restart, use the newly printed URL.
+private access URL for this launch; treat it as a secret. With `--open`, a temporary local page
+redirects your browser to that URL so the token stays out of the browser launch command, and the
+terminal shows only the address without the token. Anyone with the URL can use the dashboard until
+the server stops. After a restart, use the newly printed URL, or start with `--open` again.
+The server drops a connection that sends nothing for 30 seconds.
 
 - Loopback only. Requests with any other `Host` header are refused, which blocks DNS-rebinding attacks.
 - A random token for this launch is required on every page, API, report, and log request. POST requests also require a same-origin `Origin` and `Sec-Fetch-Site` value.

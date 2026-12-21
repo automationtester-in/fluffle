@@ -23,11 +23,12 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 - The dashboard is a local loopback service. Keep it on the machine running Fluffle and avoid
   publishing its pages, logs, or screenshots with live data. Every request requires a random
   per-launch token; POST requests also require the expected `Origin` and
-  `Sec-Fetch-Site: same-origin`. The terminal's printed URL and the URL opened by `--open` carry
-  this bearer token. Keep that URL private: anyone who obtains it can read reports and start
+  `Sec-Fetch-Site: same-origin`. The URL printed without `--open`, and the URL opened by `--open`,
+  carry this bearer token. Keep that URL private: anyone who obtains it can read reports and start
   reviews until the server stops. Restarting the server creates a new token.
-  `--serve --open` passes only a temporary redirect file URL to the browser launcher. Keep your
-  temporary folder private. The browser can retain the dashboard URL in its history.
+  `--serve --open` passes only a temporary redirect file URL to the browser launcher and prints the
+  address without the token. Keep your temporary folder private. The browser can retain the
+  dashboard URL in its history. A connection that sends nothing for 30 seconds is dropped.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
   sends to CodeRabbit, and they have network access.
 - Git config inside a reviewed checkout is untrusted: `.git/config`, `config.worktree`, the files
@@ -60,11 +61,11 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   command line, `docker inspect`, the run index, evidence, or logs. A hard kill (SIGKILL) can leave
   the folder behind; the next review removes leftover key folders older than an hour whose process
   is gone. Inside the container,
-  CodeRabbit receives the key as `--api-key`, so on a Linux host other local processes can see it in
-  the container process's command line while the review runs. The deprecated `--api-key VALUE`
-  also stays in shell history and Fluffle's own process list. The browser sign-in flow avoids these
-  exposures. `fluffle login` and `fluffle upstream` refuse `--api-key`, because their arguments go
-  to the `docker` command line.
+  CodeRabbit receives the key as `--api-key`, so on a Linux host other local users can see it in
+  the container process's command line while the review runs; `review` and `batch` print a warning
+  there. The browser sign-in flow avoids this exposure. Fluffle refuses a key typed as `--api-key`
+  or `--api-key=VALUE` in `review`, `batch` jobs files, `login`, and `upstream`, before any container
+  starts, because a typed key stays in shell history or the jobs file and in the process list.
 
 If a credential leaks, revoke it with the provider, sign in again, and remove the exposed
 material from any shared Git history or copies.

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from fluffle.config import ConfigError
-from fluffle.review import EXIT_FAIL, EXIT_INTERRUPTED
+from fluffle.review import EXIT_FAIL, EXIT_INTERRUPTED, reject_inline_api_key
 
 RUNNER_FLAGS = {"--dry-run", "--preflight", "--wait", "--profile", "--max-files", "--jobs", "--api-key-file"}
 
@@ -46,6 +46,8 @@ def parse_jobs(text: str) -> list[Job]:
             if len(rest) < 2:
                 raise ConfigError(f"jobs line {lineno}: --profile needs a name")
             profile, rest = rest[1], rest[2:]
+        # A key written into a jobs file would sit on disk next to the job list; take it from the batch command.
+        reject_inline_api_key(rest, f"jobs line {lineno}: ")
         for token in rest:
             flag = token.partition("=")[0]
             if flag in RUNNER_FLAGS:

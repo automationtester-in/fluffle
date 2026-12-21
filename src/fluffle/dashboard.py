@@ -60,6 +60,8 @@ MAX_BODY_BYTES = 16 * 1024
 # Browsers never send this header cross-site without a CORS preflight, which this server does not answer.
 ACTION_HEADER = "X-Fluffle"
 MAX_LOG_CHUNK = 256 * 1024
+# Seconds a client socket may sit idle in one read or write before the server drops the connection.
+HANDLER_TIMEOUT_SECONDS = 30
 LOGGER = logging.getLogger(__name__)
 
 
@@ -448,6 +450,9 @@ def make_handler(
     class Handler(BaseHTTPRequestHandler):
         server_version = "fluffle"
         sys_version = ""
+        # Each connection serves one request (HTTP/1.0) and the page polls instead of streaming, so a socket idle
+        # this long is abandoned. Without a timeout, idle loopback connections would hold server threads forever.
+        timeout = HANDLER_TIMEOUT_SECONDS
 
         def log_message(self, fmt: str, *args: object) -> None:  # keep the terminal quiet
             return
