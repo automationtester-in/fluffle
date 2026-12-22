@@ -19,6 +19,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import TextIO
 
+from .config import DEFAULT_RUNNER_LIMITS, RunnerLimits
+
 IMAGE_TAG = "fluffle:local"
 # Explicit upstream commands prevent the CLI's implicit review mode from skipping the review ledger.
 UPSTREAM_COMMANDS = frozenset(
@@ -228,6 +230,15 @@ def hardening_args() -> list[str]:
         "ALL",
         "-e",
         "HOME=/auth-home",
+    ]
+
+
+def limit_args(limits: RunnerLimits) -> list[str]:
+    """Memory, CPU and process limits for a runner container; a None limit is left off."""
+    return [
+        *([f"--memory={limits.memory}"] if limits.memory is not None else []),
+        *([f"--cpus={limits.cpus}"] if limits.cpus is not None else []),
+        *([f"--pids-limit={limits.pids}"] if limits.pids is not None else []),
     ]
 
 
@@ -628,13 +639,21 @@ def probe_status(context: DockerContext, image: str, auth_home: Path) -> tuple[b
     return True, accounts[0]
 
 
-def usage_command(context: DockerContext, image: str, auth_home: Path, *, agent: bool) -> list[str]:
+def usage_command(
+    context: DockerContext,
+    image: str,
+    auth_home: Path,
+    *,
+    agent: bool,
+    limits: RunnerLimits = DEFAULT_RUNNER_LIMITS,
+) -> list[str]:
     return [
         *_base(context),
         "run",
         "--rm",
         *user_args(),
         *hardening_args(),
+        *limit_args(limits),
         *mount_args(auth_home, "/auth-home", readonly=True),
         image,
         "usage",
@@ -652,6 +671,7 @@ def upstream_command(
     writable_home: bool,
     upstream_args: list[str],
     common_dir: Path | None,
+    limits: RunnerLimits = DEFAULT_RUNNER_LIMITS,
 ) -> list[str]:
     command = [
         *_base(context),
@@ -660,6 +680,7 @@ def upstream_command(
         "-i",
         *user_args(),
         *hardening_args(),
+        *limit_args(limits),
         *mount_args(auth_home, "/auth-home", readonly=not writable_home),
     ]
     # Docker merges stdout and stderr in TTY mode. Keep them separate for redirected output.
@@ -675,7 +696,13 @@ def upstream_command(
 
 
 def login_command(
-    context: DockerContext, image: str, auth_home: Path, extra: list[str], *, rootless: bool = False
+    context: DockerContext,
+    image: str,
+    auth_home: Path,
+    extra: list[str],
+    *,
+    rootless: bool = False,
+    limits: RunnerLimits = DEFAULT_RUNNER_LIMITS,
 ) -> list[str]:
     interactive = ["-i", "-t"] if sys.stdin.isatty() else []
     return [
@@ -685,6 +712,7 @@ def login_command(
         *interactive,
         *(["--user", "0:0"] if rootless else user_args()),
         *hardening_args(),
+        *limit_args(limits),
         *mount_args(auth_home, "/auth-home", readonly=False),
         image,
         "login",
@@ -716,6 +744,7 @@ def review_command(
     extra_mounts: list[Path] | None = None,
     rootless: bool = False,
     api_key_file: Path | None = None,
+    limits: RunnerLimits = DEFAULT_RUNNER_LIMITS,
 ) -> list[str]:
     key = (
         ["-e", f"CODERABBIT_API_KEY_FILE={API_KEY_TARGET}", *mount_args(api_key_file, API_KEY_TARGET, readonly=True)]
@@ -728,6 +757,7 @@ def review_command(
         "--rm",
         *(["--user", "0:0"] if rootless else user_args()),  # rootless UID 0 maps to the worker account
         *hardening_args(),
+        *limit_args(limits),
         *(["--name", name] if name else []),
         "-e",
         f"REVIEWS_PER_HOUR={limit}",

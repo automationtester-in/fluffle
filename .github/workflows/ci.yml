@@ -105,6 +105,8 @@ jobs:
 
   # The runner image must build for both architectures used by the team: Apple Silicon and
   # x86-64 Linux. Built here without pushing; the amd64 build is also checked for a runnable CLI.
+  # No layer cache is exported, so the CodeRabbit CLI layers never reach a shared GitHub Actions cache:
+  # the image exists only on the ephemeral runner.
   image:
     name: runner image (${{ matrix.platform }})
     runs-on: ubuntu-latest
@@ -125,8 +127,6 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: fluffle:ci
-          cache-from: type=gha,scope=fluffle-runner-${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=fluffle-runner-${{ matrix.platform }}
       - name: Entrypoint rejects unknown commands
         run: |
           set +e

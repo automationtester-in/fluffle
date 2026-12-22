@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fluffle import docker, onboard, review, state
-from fluffle.config import ConfigError, parse_config
+from fluffle.config import DEFAULT_RUNNER_LIMITS, ConfigError, RunnerLimits, parse_config
 from fluffle.state import State, file_lock, parse_utc_iso, pid_alive, utc_iso
 from tests.support import Workspace
 
@@ -54,10 +54,49 @@ class ConfigErrorTests(unittest.TestCase):
             "profile p 3\nrepo projects/a p\nrepo projects/a p\n": "duplicate repository mapping",
             "profile p 3\nrepo projects/a missing\n": "undefined profile",
             "bogus line\n": "unknown record",
+            "runner-limits memory=4g\nrunner-limits cpus=2\n": "line 3: runner-limits is declared more than once",
+            "runner-limits\n": "line 2: expected 'runner-limits memory=<size>",
+            "runner-limits memory\n": "unknown runner limit 'memory'",
+            "runner-limits swap=1g\n": "unknown runner limit 'swap=1g'",
+            "runner-limits memory=4g memory=2g\n": "runner limit 'memory' is set more than once",
+            "runner-limits memory=4\n": "runner memory must be a whole number of megabytes or gigabytes",
+            "runner-limits memory=1.5g\n": "got '1.5g'",
+            "runner-limits memory=5m\n": "at least 6m",
+            "runner-limits memory=0g\n": "runner memory must be",
+            "runner-limits cpus=0\n": "runner cpus must be a number of CPUs from 0.01",
+            "runner-limits cpus=0.001\n": "got '0.001'",
+            "runner-limits cpus=-1\n": "runner cpus must be",
+            "runner-limits cpus=two\n": "runner cpus must be",
+            "runner-limits pids=0\n": "runner pids must be a positive whole number",
+            "runner-limits pids=-1\n": "runner pids must be",
+            "runner-limits pids=1.5\n": "runner pids must be",
         }
         for text, message in cases.items():
             with self.subTest(text=text):
                 self.check(text, message)
+
+    def parse(self, text: str):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text(f"root {base / 'code'}\n" + text, encoding="utf-8")
+            return parse_config(conf)
+
+    def test_runner_limits_default_override_and_turn_off(self) -> None:
+        self.assertEqual(self.parse("").runner_limits, RunnerLimits("4g", "2", 1024))
+        self.assertEqual(self.parse("").runner_limits, DEFAULT_RUNNER_LIMITS)
+        cases = {
+            "runner-limits memory=8G\n": RunnerLimits("8g", "2", 1024),
+            "runner-limits cpus=1.5 pids=4096\n": RunnerLimits("4g", "1.5", 4096),
+            "runner-limits memory=3072m cpus=0.01 pids=64\n": RunnerLimits("3072m", "0.01", 64),
+            "runner-limits memory=6m\n": RunnerLimits("6m", "2", 1024),
+            "runner-limits memory=none cpus=NONE pids=none\n": RunnerLimits(None, None, None),
+            "runner-limits   cpus=none\n": RunnerLimits("4g", None, 1024),
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self.parse(text).runner_limits, expected)
 
     def test_requests_is_a_valid_profile_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

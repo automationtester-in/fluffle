@@ -57,7 +57,7 @@ Only `--write-repo` makes the selected repository writable.
 | Module | Responsibility | Notes |
 |---|---|---|
 | `cli.py` | argument parsing, each command, the front page, error-to-exit-code mapping | The argument parser supplies help and shell completion before loading profile settings. |
-| `config.py` | `profiles.conf` parser | Records: `root`, escaped `root-json`, `state`, `context`, `profile`, `repo`. Errors name the line. |
+| `config.py` | `profiles.conf` parser | Records: `root`, escaped `root-json`, `state`, `context`, `profile`, `repo`, `runner-limits`. Errors name the line. |
 | `review.py` | one review from start to result | `select_repo` is the only place a repository is matched to a profile. `_wait_for_slot` only runs with `--wait`. |
 | `batch.py` | jobs file parser and per-profile concurrency | Bounds concurrent jobs within one batch, globally and per profile. Standalone reviews have no global cap. |
 | `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per profile. |
@@ -169,8 +169,10 @@ Removal records are written even when a later prune stage fails.
   mounted read-only too.
 - Containers run with `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited tmpfs,
   and the host user's UID on POSIX. They have unrestricted network access, which CodeRabbit
-  needs, and no CPU, memory, or process limits (roadmap 0.1 item 8). The hardening protects the
-  host from the container; it does not stop the CodeRabbit CLI from sending source to CodeRabbit,
+  needs. Review, login, upstream and usage containers get `--memory`, `--cpus` and `--pids-limit`
+  from `docker.limit_args` (4 GiB, 2 CPUs and 1,024 processes by default; the `runner-limits` record
+  in `profiles.conf` overrides or turns each off). The short `status` probe and `coderabbit-version`
+  check run without them. The hardening protects the host from the container; it does not stop the CodeRabbit CLI from sending source to CodeRabbit,
   which is its job.
 - Git config trust model. Fluffle trusts your Git installation, your system and global Git config,
   and the environment you start it with. It does not trust config that lives in a reviewed

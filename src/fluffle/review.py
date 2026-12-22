@@ -828,6 +828,7 @@ def _run_review(
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
             api_key_file=api_key_file,
+            limits=config.runner_limits,
         )
         print(format_command(cmd))
         return EXIT_OK
@@ -918,6 +919,7 @@ def _run_review(
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
             api_key_file=api_key_file,
+            limits=config.runner_limits,
             **({"rootless": True} if worker_runtime else {}),
         )
         requested_scope, base_commit = _review_scope(sel.repo, review_args)

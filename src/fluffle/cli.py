@@ -499,6 +499,7 @@ def cmd_login(args: argparse.Namespace, config: Config, state: State, context: s
             writable_home=True,
             upstream_args=["auth", "logout"],
             common_dir=None,
+            limits=config.runner_limits,
         )
         if docker.run_container(logout) != 0:
             print(f"Could not complete sign-out for profile '{args.profile}'; stopping before a new login.")
@@ -512,7 +513,9 @@ def cmd_login(args: argparse.Namespace, config: Config, state: State, context: s
         return EXIT_OK
     extra = args.login_args
     print(f"Starting CodeRabbit sign-in for profile '{args.profile}'. Complete the browser flow.")
-    cmd = docker.login_command(context, docker.IMAGE_TAG, state.auth_home(args.profile), extra)
+    cmd = docker.login_command(
+        context, docker.IMAGE_TAG, state.auth_home(args.profile), extra, limits=config.runner_limits
+    )
     rc = docker.run_container(cmd)
     ok, _ = docker.probe_status(context, docker.IMAGE_TAG, state.auth_home(args.profile))
     print(f"Profile '{args.profile}': {'signed in' if ok else 'NOT signed in'}.")
@@ -536,7 +539,9 @@ def cmd_usage(args: argparse.Namespace, config: Config, state: State, context: s
     config.profile(args.profile)
     state.ensure_profile(args.profile)
     docker.build_image(context, docker.IMAGE_TAG, _source_dir())
-    command = docker.usage_command(context, docker.IMAGE_TAG, state.auth_home(args.profile), agent=args.agent)
+    command = docker.usage_command(
+        context, docker.IMAGE_TAG, state.auth_home(args.profile), agent=args.agent, limits=config.runner_limits
+    )
     return docker.run_container(command)
 
 
@@ -593,6 +598,7 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
         writable_home=writable_home,
         upstream_args=upstream_args,
         common_dir=common_dir,
+        limits=config.runner_limits,
     )
     return docker.run_container(cmd)
 
@@ -927,7 +933,9 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
         docker.verify_worker_runtime(context, args.image)
         state.ensure_profile(args.profile)
         auth = state.auth_home(args.profile)
-        return docker.run_container(docker.login_command(context, args.image, auth, [], rootless=True))
+        return docker.run_container(
+            docker.login_command(context, args.image, auth, [], rootless=True, limits=config.runner_limits)
+        )
 
     profiles = {
         name: worker.WorkerProfile(config.profile(name).limit, state.auth_home(name)) for name in args.allow_profile

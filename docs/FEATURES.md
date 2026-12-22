@@ -19,7 +19,7 @@ first-run screen name the same next step, `fluffle add <repo>`.
 | Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git (2.31 or newer), `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. On Linux it offers `sudo systemctl enable --now docker` (Docker, when a `docker.service` unit exists) or `systemctl --user enable --now podman.socket` (Podman), never `podman machine start`, and explains the `docker` group when the daemon refuses the user. Ends with the next step: `fluffle add <repo>`, or `fluffle review <repo>` once a repository is mapped. `--check` changes nothing. |
 | Check the environment | `fluffle doctor` | Python, Docker, settings, and permissions. |
 | Validate settings | `fluffle check-config` (`check`) | Parses `profiles.conf` and prints mappings. Warns when a profile's target exceeds the plan CodeRabbit reports. |
-| Runner version | `fluffle coderabbit-version` | The CodeRabbit CLI version in the runner image (pinned in `image/Dockerfile`). |
+| Runner version | `fluffle coderabbit-version` | The CodeRabbit CLI version in the runner image (pinned in `image/Dockerfile`, with the SHA-256 of that release's installer and the Debian base image's digest). |
 | Shell completion | `fluffle completion bash\|zsh\|fish\|powershell` | Works without settings or Docker. |
 
 ## Profiles, accounts, and mapping
@@ -50,6 +50,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | One review | `fluffle review REPO [--profile NAME] [--wait] [--preflight] [--dry-run] [--max-files N] [--api-key-file PATH] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, and `--agent` pass through. |
 | API key | `--api-key-file PATH`, `--api-key-file -` (standard input), or `FLUFFLE_CODERABBIT_API_KEY` | Mounted read-only into the container from a private file under `secrets/.api-keys/` in the state folder, removed when the review ends (a later review sweeps folders left by a hard kill after an hour); only its path is in the container's environment. Never in the `docker` command line, `docker inspect`, the run index, evidence, or logs. A typed `--api-key VALUE` or `--api-key=VALUE` is refused in `review` (also after `--`), `batch` jobs files, `login`, and `upstream`, before any container starts. On a Linux host, `review` and `batch` warn once that CodeRabbit sees the key on its command line. |
 | Dry run | `--dry-run` | Prints the container command. A key shows only as the `<temporary-key-file>` mount. |
+| Container resource limits | `runner-limits [memory=SIZE] [cpus=N] [pids=N]` in `profiles.conf` | Review, login, upstream and usage containers run with `--memory=4g --cpus=2 --pids-limit=1024` by default. Each key overrides one limit; `none` turns it off. An invalid value stops before any container starts. Sizing for Colima and Docker Desktop: [README](../README.md#container-resource-limits). |
 | Scope checks | automatic | Refuses a checkout that contains the state folder, broken worktree metadata, and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
 | Many reviews | `fluffle batch FILE [--jobs N] [--wait] [--api-key-file PATH]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
@@ -161,8 +162,6 @@ should check the run record (`fluffle runs --json`), not only the exit code.
 
 Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
-- CodeRabbit containers have no CPU, memory, or process limits. The limits in the
-  [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
 - With an API key, the pinned CodeRabbit CLI receives it as `--api-key` inside the container. On
   a Linux host, other local users can read it from the process list while the review runs;
   `review` and `batch` print a warning there. Prefer browser sign-in on shared machines.

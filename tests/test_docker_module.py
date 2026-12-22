@@ -17,6 +17,7 @@ from threading import Event
 from unittest import mock
 
 from fluffle import docker
+from fluffle.config import RunnerLimits
 
 
 def completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -132,6 +133,89 @@ class CommandBuildingTests(unittest.TestCase):
         self.assertEqual(tty[-2:], ["login", "--x"])
         self.assertIn("type=bind,source=/auth,target=/auth-home", " ".join(tty))
         self.assertNotIn("readonly", " ".join(tty))
+
+
+class RunnerLimitTests(unittest.TestCase):
+    """Review, login, upstream and usage containers carry memory, CPU and process limits."""
+
+    DEFAULT = ("--memory=4g", "--cpus=2", "--pids-limit=1024")
+
+    def commands(self, **limits) -> dict[str, list[str]]:
+        auth = PurePosixPath("/auth")
+        with mock.patch.object(docker.sys.stdin, "isatty", create=True, return_value=False):
+            return {
+                "review": docker.review_command(
+                    context=None,
+                    image="img",
+                    auth_home=auth,
+                    review_dir=PurePosixPath("/rev"),
+                    repo=PurePosixPath("/repo"),
+                    profile="p",
+                    limit=3,
+                    wait=False,
+                    request_id="rid",
+                    review_args=["--base", "main"],
+                    **limits,
+                ),
+                "login": docker.login_command(None, "img", auth, [], **limits),
+                "upstream": docker.upstream_command(
+                    context=None,
+                    image="img",
+                    auth_home=auth,
+                    repo=None,
+                    write_repo=False,
+                    writable_home=False,
+                    upstream_args=["usage"],
+                    common_dir=None,
+                    **limits,
+                ),
+                "usage": docker.usage_command(None, "img", auth, agent=False, **limits),
+            }
+
+    def limits_in(self, command: list[str]) -> list[str]:
+        options = command[: command.index("img")]
+        return [arg for arg in options if arg.startswith(("--memory", "--cpus", "--pids-limit"))]
+
+    def test_default_limits_appear_before_the_image(self) -> None:
+        for name, command in self.commands().items():
+            with self.subTest(name):
+                self.assertEqual(self.limits_in(command), list(self.DEFAULT))
+
+    def test_configured_limits_replace_the_defaults(self) -> None:
+        for name, command in self.commands(limits=RunnerLimits("8g", "1.5", 4096)).items():
+            with self.subTest(name):
+                self.assertEqual(self.limits_in(command), ["--memory=8g", "--cpus=1.5", "--pids-limit=4096"])
+
+    def test_a_limit_set_to_none_is_left_off(self) -> None:
+        self.assertEqual(docker.limit_args(RunnerLimits(None, None, None)), [])
+        self.assertEqual(docker.limit_args(RunnerLimits(None, "1", None)), ["--cpus=1"])
+        self.assertEqual(docker.limit_args(RunnerLimits("2g", None, 64)), ["--memory=2g", "--pids-limit=64"])
+        for name, command in self.commands(limits=RunnerLimits(None, None, None)).items():
+            with self.subTest(name):
+                self.assertEqual(self.limits_in(command), [])
+
+
+class SupplyChainPinTests(unittest.TestCase):
+    """The runner image's inputs are pinned, and CI keeps CodeRabbit layers out of shared caches."""
+
+    REPO = Path(__file__).resolve().parents[1]
+
+    def test_base_image_and_installer_are_pinned(self) -> None:
+        dockerfile = (self.REPO / "src/fluffle/image/Dockerfile").read_text(encoding="utf-8")
+        stages = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
+        external = [line for line in stages if line.split()[1] != "runtime"]
+        self.assertEqual(len(external), 1)
+        self.assertRegex(external[0], r"^FROM debian:bookworm-slim@sha256:[0-9a-f]{64} AS runtime$")
+        self.assertRegex(dockerfile, r"(?m)^ARG CODERABBIT_INSTALL_SHA256=[0-9a-f]{64}$")
+        self.assertRegex(dockerfile, r"(?m)^ARG CODERABBIT_VERSION=[0-9]+\.[0-9]+\.[0-9]+$")
+        run = dockerfile.split('RUN curl -fsSL -o /tmp/coderabbit-install.sh "$CODERABBIT_INSTALL_URL"', 1)[1]
+        check = run.index('echo "$CODERABBIT_INSTALL_SHA256  /tmp/coderabbit-install.sh" | sha256sum -c - \\\n && ')
+        self.assertLess(check, run.index("sh /tmp/coderabbit-install.sh"))
+
+    def test_ci_does_not_export_a_shared_image_cache(self) -> None:
+        workflow = (self.REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertNotIn("cache-to", workflow)
+        self.assertNotIn("type=gha", workflow)
 
 
 class CommandRunningTests(unittest.TestCase):
