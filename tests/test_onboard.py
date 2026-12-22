@@ -1071,7 +1071,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_config_write_does_not_publish_when_the_backup_folder_cannot_be_made(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         (self.base / "backups").write_text("not a folder\n", encoding="utf-8")
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(ConfigError, "backups is not a folder. Move it away"):
             onboard._write_config(self.conf, original, self.other())
         self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
 
@@ -1261,6 +1261,13 @@ class ConfigWriteTests(unittest.TestCase):
         elsewhere.mkdir()
         onboard.convert_legacy(legacy, elsewhere / "config.toml")
         self.assertIn('state = "~/fluffle-state"', (elsewhere / "config.toml").read_text(encoding="utf-8"))
+
+    def test_convert_legacy_backs_up_the_exact_bytes(self) -> None:
+        legacy = self.base / "profiles.conf"
+        content = f"root {self.root}\r\nprofile team 2\r\n".encode()
+        legacy.write_bytes(content)
+        _, backup = onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual(backup.read_bytes(), content)
 
     def test_convert_legacy_refuses_unreadable_or_invalid_old_settings(self) -> None:
         target = self.base / "config-new.toml"

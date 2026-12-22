@@ -321,7 +321,9 @@ def _write_backup(config_file: Path, original: str) -> Path:
     try:
         folder.mkdir(mode=0o700)
     except FileExistsError:
-        pass  # It may hold other things next to a custom settings file, so its permissions are left alone.
+        if not folder.is_dir():
+            raise ConfigError(f"{folder} is not a folder. Move it away so Fluffle can keep settings backups.") from None
+        # It may hold other things next to a custom settings file, so its permissions are left alone.
     else:
         if os.name == "posix":
             restrict(folder, 0o700)
@@ -640,7 +642,8 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
     try:
         # Resolve once, so the text and its relative folders come from the same file even if a symlink moves.
         source = resolve_path(legacy)
-        text = source.read_text(encoding="utf-8")
+        with source.open(encoding="utf-8", newline="") as handle:
+            text = handle.read()
     except (OSError, RuntimeError, UnicodeDecodeError) as exc:
         raise ConfigError(f"cannot read {legacy}: {exc}") from None
     doc = legacy_document(text)

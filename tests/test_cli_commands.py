@@ -2047,6 +2047,12 @@ class LegacySettingsTests(unittest.TestCase):
         self.assertIn("[FAIL] the settings file could not be loaded", cap.text)
         self.assertIn("Dockerfile present", cap.text)
 
+    def test_setup_check_on_a_selected_path_reports_only_the_conversion(self) -> None:
+        rc, cap = run(["--config", str(self.settings), "setup", "--check"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(cap.text.count("[FAIL]"), 1)
+        self.assertNotIn("does not exist", cap.text)
+
     def test_setup_without_a_terminal_declines_the_conversion(self) -> None:
         with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):
             rc, cap = run(["setup"])

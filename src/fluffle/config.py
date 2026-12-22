@@ -226,7 +226,10 @@ def load_document(text: str, config_file: Path | None = None) -> dict:
             else:
                 hint = f"Convert it with `{_setup_command(target)}`, then point --config or FLUFFLE_CONFIG at {target}."
             raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
-        hint = f". {_BACKSLASH_HINT}" if "\\" in text else ""
+        # Only the line that failed counts: a correct Windows path elsewhere is not the problem.
+        failed = re.search(r"at line (\d+)", str(exc))
+        line = text.split("\n")[int(failed[1]) - 1] if failed else ""
+        hint = f". {_BACKSLASH_HINT}" if "\\" in line else ""
         raise ConfigError(f"the settings file is not valid TOML: {exc}{hint}") from None
 
 
@@ -236,6 +239,11 @@ def _text(value: object, what: str) -> str:
     if "\0" in value:
         raise ConfigError(f"{what} must be a valid path")
     return value
+
+
+def _escape_hint(value: str) -> str:
+    """Explain a path that holds control characters, which a double-quoted Windows path turns into."""
+    return f". {_BACKSLASH_HINT}" if any(ord(char) < 0x20 for char in value) else ""
 
 
 def _limit_token(key: str, value: object) -> str:
@@ -255,7 +263,9 @@ def check_document(doc: dict) -> None:
         raise ConfigError('missing root: add a line such as root = "/path/to/your/code"')
     _text(doc["root"], "root")
     if "state" in doc:
-        _text(doc["state"], "state")
+        hint = _escape_hint(_text(doc["state"], "state"))
+        if hint:
+            raise ConfigError(f"state contains a control character{hint}")
     if "context" in doc and _text(doc["context"], "context").split() != [doc["context"]]:
         raise ConfigError('context must be one Docker context name, for example "colima"')
     limits = doc.get("runner-limits", {})
@@ -281,6 +291,10 @@ def check_document(doc: dict) -> None:
         repos = table.get("repos", [])
         if not isinstance(repos, list) or not all(isinstance(repo, str) for repo in repos):
             raise ConfigError(f"profile '{name}': repos must be a list of paths in quotes")
+        for repo in repos:
+            hint = _escape_hint(repo)
+            if hint:
+                raise ConfigError(f"profile '{name}': repository {repo!r} contains a control character{hint}")
 
 
 def build_config(doc: dict, config_file: Path, source_path: Path | None = None) -> Config:
@@ -321,9 +335,11 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
         root = root.resolve()
         root_mode = root.stat().st_mode
     except FileNotFoundError:
-        hint = f". {_BACKSLASH_HINT}" if any(ord(char) < 0x20 for char in root_raw) else ""
-        raise ConfigError(f"root directory does not exist: {root}{hint}") from None
+        raise ConfigError(f"root directory does not exist: {root}{_escape_hint(root_raw)}") from None
     except OSError as exc:
+        hint = _escape_hint(root_raw)
+        if hint:  # Windows refuses such a name as invalid instead of reporting a missing folder.
+            raise ConfigError(f"root is not a usable directory: {exc}{hint}") from None
         raise ConfigError(
             f"root is not accessible: {exc}. Check that this user can read that directory, "
             "or point root in the settings file at a directory this user can read."

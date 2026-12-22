@@ -212,6 +212,30 @@ class ConfigErrorTests(unittest.TestCase):
         self.check_toml('root = "C:\\Users\\you\\code"\n', "write a Windows path in single quotes", root=False)
         self.check_toml('root = "C:\\temp\\new"\n', "write a Windows path in single quotes", root=False)
 
+    def test_a_root_that_windows_calls_invalid_gets_the_same_hint(self) -> None:
+        real_stat = Path.stat
+
+        def windows_stat(path: Path, **kwargs):
+            if "\t" in str(path):
+                raise OSError(errno.EINVAL, "The filename, directory name, or volume label syntax is incorrect")
+            return real_stat(path, **kwargs)
+
+        with mock.patch.object(Path, "stat", windows_stat):
+            self.check_toml('root = "C:\\temp\\new"\n', "write a Windows path in single quotes", root=False)
+
+    def test_escapes_in_state_and_repositories_are_refused(self) -> None:
+        self.check_toml('state = "D:\\temp"\n', "state contains a control character")
+        self.check_toml(
+            '[profiles.a]\nreviews-per-hour = 1\nrepos = ["team\\new"]\n',
+            "profile 'a': repository 'team\\new' contains a control character",
+        )
+
+    def test_the_backslash_hint_is_only_for_the_line_that_failed(self) -> None:
+        with self.assertRaises(ConfigError) as ctx:
+            load_document("root = 'C:\\code'\n[profiles.a\n")
+        self.assertIn("not valid TOML", str(ctx.exception))
+        self.assertNotIn("single quotes", str(ctx.exception))
+
     def test_limits_context_and_repositories_must_be_single_values(self) -> None:
         self.check_toml('[runner-limits]\nmemory = "4g pids=none"\n', "memory must be one value without spaces")
         self.check_toml('context = " colima "\n', "context must be one Docker context name")
