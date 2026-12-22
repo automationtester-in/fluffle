@@ -1900,10 +1900,7 @@ class RetrySettingsTests(unittest.TestCase):
         )
 
     def test_retry_after_state_directory_changes_is_refused_without_a_new_attempt(self) -> None:
-        original = self.ws.conf.read_text(encoding="utf-8")
-        self.ws.conf.write_text(
-            original.replace(str(self.ws.state_dir), str(self.ws.base / "state-new")), encoding="utf-8"
-        )
+        self.ws.change_settings(state=str(self.ws.base / "state-new"))
         before = self.grouped.store.runs(self.request["id"])
         with mock.patch.object(dashboard, "spawn") as launch:
             status, body = self.srv.post(f"/api/requests/{self.request['id']}/retry/{self.run_id}")
@@ -1915,10 +1912,7 @@ class RetrySettingsTests(unittest.TestCase):
     def test_stop_still_works_after_state_directory_changes(self) -> None:
         # The fixture's attempt is already terminal, so stop needs an outstanding one.
         outstanding, (pending,) = self.grouped.create("projects/app", ["team-a"], base="HEAD")
-        original = self.ws.conf.read_text(encoding="utf-8")
-        self.ws.conf.write_text(
-            original.replace(str(self.ws.state_dir), str(self.ws.base / "state-new")), encoding="utf-8"
-        )
+        self.ws.change_settings(state=str(self.ws.base / "state-new"))
         with mock.patch.object(dashboard, "spawn") as launch:
             status, body = self.srv.post(f"/api/requests/{outstanding['id']}/stop/{pending['id']}")
         self.assertEqual(status, 200, body)
@@ -2873,9 +2867,7 @@ class SetupEndpointTests(unittest.TestCase):
         )
 
     def test_changed_state_directory_requires_dashboard_restart(self) -> None:
-        original = self.ws.conf.read_text(encoding="utf-8")
-        new_state_dir = self.ws.base / "state-new"
-        self.ws.conf.write_text(original.replace(str(self.ws.state_dir), str(new_state_dir)), encoding="utf-8")
+        self.ws.change_settings(state=str(self.ws.base / "state-new"))
         data = json.loads(self.srv.request("GET", "/api/data")[1])
         self.assertIn("restart the dashboard", data["settings_error"])
         status, body = self.srv.post("/api/requests/req-1/add", {"profile": "team-a"})
@@ -2883,9 +2875,7 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertIn("state directory changed", json.loads(body)["error"])
 
     def test_state_directory_override_allows_settings_reload(self) -> None:
-        original = self.ws.conf.read_text(encoding="utf-8")
-        new_state_dir = self.ws.base / "state-new"
-        self.ws.conf.write_text(original.replace(str(self.ws.state_dir), str(new_state_dir)), encoding="utf-8")
+        self.ws.change_settings(state=str(self.ws.base / "state-new"))
         srv = Server(
             self,
             self.ws,
@@ -2922,15 +2912,9 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["profiles"][0]["name"], "team-a")
 
     def test_setup_save_rechecks_state_directory_before_writing(self) -> None:
-        original = self.ws.conf.read_text(encoding="utf-8")
-        new_state_dir = self.ws.base / "state-new"
         moved_root = self.ws.base / "moved-code"
         moved_root.mkdir()
-        changed = original.replace(str(self.ws.state_dir), str(new_state_dir)).replace(
-            f'root = "{self.ws.root}"', f'root = "{moved_root}"'
-        )
-        self.assertIn(f'root = "{moved_root}"', changed)
-        self.ws.conf.write_text(changed, encoding="utf-8")
+        changed = self.ws.change_settings(state=str(self.ws.base / "state-new"), root=str(moved_root))
         status, body = self.srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
         self.assertEqual(status, 400)
         self.assertIn("state directory changed", json.loads(body)["error"])

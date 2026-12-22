@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -674,7 +675,8 @@ class ConfigWriteTests(unittest.TestCase):
     def test_writes_sort_profiles_and_repositories_and_drop_comments(self) -> None:
         (self.root / "b-app" / ".git").mkdir(parents=True)
         self.conf.write_text(
-            f'# a comment\nroot = "{self.root}"\n[profiles.zeta]\nreviews-per-hour = 2\nrepos = ["other", "app"]\n'
+            f"# a comment\nroot = {json.dumps(str(self.root))}\n[profiles.zeta]\n"
+            'reviews-per-hour = 2\nrepos = ["other", "app"]\n'
             "[profiles.Alpha]\nreviews-per-hour = 1\n",
             encoding="utf-8",
         )
@@ -1031,6 +1033,25 @@ class ConfigWriteTests(unittest.TestCase):
         [backup] = self.backups()
         self.assertEqual(backup.read_text(encoding="utf-8"), original)
 
+    def test_an_incomplete_backup_is_removed_and_nothing_is_published(self) -> None:
+        original = self.conf.read_text(encoding="utf-8")
+        real_fdopen = os.fdopen
+
+        def full_disk(fd: int, *args, **kwargs):
+            handle = real_fdopen(fd, *args, **kwargs)
+            wrapper = mock.MagicMock()
+            wrapper.__enter__.return_value.write.side_effect = OSError("disk full")
+            wrapper.__exit__.side_effect = lambda *_: handle.close()
+            return wrapper
+
+        with (
+            mock.patch.object(onboard.os, "fdopen", side_effect=full_disk),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            onboard._write_config(self.conf, original, self.other())
+        self.assertEqual(self.backups(), [])
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
+
     def test_backup_gives_up_after_too_many_saves_in_one_second(self) -> None:
         with (
             mock.patch.object(onboard.os, "open", side_effect=FileExistsError),
@@ -1183,6 +1204,34 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "already exists; nothing was converted"):
             onboard.convert_legacy(legacy, target)
 
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
+    def test_convert_legacy_keeps_relative_folders_of_a_symlinked_file(self) -> None:
+        shared = self.base / "shared"
+        (shared / "code").mkdir(parents=True)
+        home = self.base / "settings"
+        home.mkdir()
+        (shared / "profiles.conf").write_text("root code\nstate state\nprofile team 2\n", encoding="utf-8")
+        legacy = home / "profiles.conf"
+        legacy.symlink_to(shared / "profiles.conf")
+        before = parse_legacy_config(legacy)
+        config, _ = onboard.convert_legacy(legacy, home / "config.toml")
+        self.assertEqual((config.root, config.state_dir), (before.root, before.state_dir))
+        self.assertEqual(config.root, (shared / "code").resolve())
+
+    def test_convert_legacy_keeps_relative_and_home_folders_as_written(self) -> None:
+        legacy = self.base / "profiles.conf"
+        name = self.root.relative_to(self.base).as_posix()
+        legacy.write_text(f"root {name}\nstate ~/fluffle-state\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        onboard.convert_legacy(legacy, target)
+        text = target.read_text(encoding="utf-8")
+        self.assertIn(f'root = "{name}"', text)
+        self.assertIn('state = "~/fluffle-state"', text)
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        onboard.convert_legacy(legacy, elsewhere / "config.toml")
+        self.assertIn('state = "~/fluffle-state"', (elsewhere / "config.toml").read_text(encoding="utf-8"))
+
     def test_convert_legacy_refuses_unreadable_or_invalid_old_settings(self) -> None:
         target = self.base / "config-new.toml"
         with self.assertRaisesRegex(ConfigError, "cannot read"):
@@ -1218,7 +1267,7 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "not a Git repository"):
             onboard.set_mapping(self.conf, "existing-not-git", "team", None)
         self.conf.write_text(
-            f'root = "{self.root}"\n[profiles.team]\nreviews-per-hour = 2\nrepos = ["app/."]\n'
+            f'root = {json.dumps(str(self.root))}\n[profiles.team]\nreviews-per-hour = 2\nrepos = ["app/."]\n'
             "[profiles.other]\nreviews-per-hour = 2\n",
             encoding="utf-8",
         )

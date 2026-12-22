@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import stat
+import subprocess
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -172,8 +175,14 @@ def legacy_settings(config_file: Path) -> Path | None:
     return legacy if legacy.is_file() else None
 
 
+def _setup_command(config_file: Path) -> str:
+    """The setup command for these settings, quoted for a shell. --config is a global option, so it comes first."""
+    path = str(config_file)
+    return f"fluffle --config {shlex.quote(path) if os.name == 'posix' else subprocess.list2cmdline([path])} setup"
+
+
 def legacy_message(legacy: Path, config_file: Path) -> str:
-    setup = "fluffle setup" if config_file.parent.name == ".fluffle" else f"fluffle setup --config {config_file}"
+    setup = "fluffle setup" if config_file.parent.name == ".fluffle" else _setup_command(config_file)
     return (
         f"Fluffle now keeps settings in {config_file.name}, and {legacy} uses the old format. "
         f"Run `{setup}` to convert it. The old file stays in place for older Fluffle builds."
@@ -202,9 +211,9 @@ def load_document(text: str, config_file: Path | None = None) -> dict:
                 else None
             )
             hint = (
-                f"Convert it with `fluffle setup --config {target}`."
+                f"Convert it with `{_setup_command(target)}`."
                 if target is not None
-                else f"Name it {LEGACY_FILE_NAME}, then run `fluffle setup --config <its folder>/{SETTINGS_FILE_NAME}`."
+                else f"Name it {LEGACY_FILE_NAME}, then run `fluffle --config <its folder>/{SETTINGS_FILE_NAME} setup`."
             )
             raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
         raise ConfigError(f"the settings file is not valid TOML: {exc}") from None

@@ -179,14 +179,14 @@ class ConfigErrorTests(unittest.TestCase):
                 parse_config(conf)
             message = str(ctx.exception)
             self.assertIn("uses the old profiles.conf format", message)
-            self.assertIn("Name it profiles.conf, then run `fluffle setup --config <its folder>/config.toml`", message)
+            self.assertIn("Name it profiles.conf, then run `fluffle --config <its folder>/config.toml setup`", message)
             with self.assertRaisesRegex(ConfigError, "These settings use the old profiles.conf format"):
                 load_document("root code\n")
             legacy = base / "profiles.conf"
             with self.assertRaises(ConfigError) as ctx:
                 parse_config(legacy, text="root code\n")
             self.assertIn(
-                f"Convert it with `fluffle setup --config {base.resolve() / 'config.toml'}`", str(ctx.exception)
+                f"Convert it with `fluffle --config {base.resolve() / 'config.toml'} setup`", str(ctx.exception)
             )
 
     def test_a_missing_config_toml_next_to_an_old_profiles_conf_asks_for_setup(self) -> None:
@@ -198,8 +198,19 @@ class ConfigErrorTests(unittest.TestCase):
                 parse_config(conf)
             message = str(ctx.exception)
             self.assertIn("Fluffle now keeps settings in config.toml", message)
-            self.assertIn(f"Run `fluffle setup --config {conf.absolute()}` to convert it", message)
+            self.assertIn(f"Run `fluffle --config {conf.absolute()} setup` to convert it", message)
             self.assertTrue((base / "profiles.conf").exists())
+
+    def test_the_suggested_setup_command_quotes_the_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "my settings"
+            base.mkdir()
+            (base / "profiles.conf").write_text("root code\n", encoding="utf-8")
+            conf = (base / "config.toml").absolute()
+            quoted = f"'{conf}'" if os.name == "posix" else f'"{conf}"'
+            with self.assertRaises(ConfigError) as ctx:
+                parse_config(conf)
+            self.assertIn(f"Run `fluffle --config {quoted} setup` to convert it", str(ctx.exception))
 
     def parse(self, text: str):
         with tempfile.TemporaryDirectory() as tmp:

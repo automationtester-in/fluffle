@@ -123,7 +123,7 @@ is taken from the current directory if that folder exists there, otherwise from 
 - Remotes through SSH aliases (for example `git@github-work:team/app`) are resolved with `ssh -G`, so a second account behind an alias works. An `https://` remote is matched on its literal host only, because git does not use SSH aliases for HTTPS.
 - For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. Use only accounts you are entitled to use. CodeRabbit decides what each account may review and applies its limits per developer. A name not already configured creates a new profile instead.
 - `--profile` is an explicit onboarding choice. Fluffle does not switch profiles automatically. For a one-run choice without changing the repository mapping, use `fluffle review <repo> --profile NAME`.
-- `config.toml` is changed only after you confirm, and only if the new version parses. Before each change, Fluffle keeps a copy of the previous version in `~/.fluffle/backups/` under a timestamped name, such as `config.20261222T093015Z.toml`. Fluffle never deletes backups; remove old ones yourself.
+- `config.toml` is changed only after you confirm, and only if the new version parses. Before each change, Fluffle keeps a copy of the previous version in `backups/` next to the settings file (`~/.fluffle/backups/` by default) under a timestamped name, such as `config.20261222T093015Z.toml`. Fluffle never deletes backups; remove old ones yourself.
 - A repository that is already mapped keeps its profile: `fluffle add` with a different `--profile` stops before asking anything. To move it, change its profile on the dashboard or move it to another profile's `repos` in `config.toml`.
 - CodeRabbit's own sign-in is separate. The browser decides which CodeRabbit account is used, so check it when the sign-in page opens.
 
@@ -372,7 +372,7 @@ On the dashboard, a start shows as accepted only after the container prints its 
 
 ## Configure config.toml
 
-Settings are [TOML](https://toml.io). [config.example.toml](config.example.toml) describes every setting.
+Settings are [TOML](https://toml.io). [config.example.toml](https://github.com/automationtester-in/fluffle/blob/main/config.example.toml) describes every setting.
 
 ```toml
 # relative to this file if not absolute

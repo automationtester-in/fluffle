@@ -10,6 +10,7 @@ runner cannot tell which CodeRabbit account a browser signs in with, so it asks 
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -328,8 +329,14 @@ def _write_backup(config_file: Path, original: str) -> Path:
             fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         except FileExistsError:
             continue
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(original)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+                handle.write(original)
+        except BaseException:
+            # A truncated copy must not be mistaken for an earlier version of the settings.
+            with contextlib.suppress(OSError):
+                backup.unlink()
+            raise
         return backup
     raise ConfigError(f"Too many settings backups were made this second in {folder}. Try again.")
 
@@ -631,6 +638,12 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
     except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"cannot read {legacy}: {exc}") from None
     doc = legacy_document(text)
+    # Relative folders were read from the old file's real location, which a symlink can put elsewhere.
+    old_folder = resolve_path(legacy).parent
+    if old_folder != resolve_path(config_file.parent):
+        for key in ("root", "state"):
+            if key in doc and not doc[key].startswith("~"):
+                doc[key] = str(old_folder / doc[key])
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         if config_file.exists() or config_file.is_symlink():
             raise ConfigError(f"{config_file} already exists; nothing was converted")

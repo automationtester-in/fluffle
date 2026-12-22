@@ -50,7 +50,7 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   the state folder, because the runner would mount every profile's sign-in and API key files with it.
 - Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/config.toml`. Fluffle does not
   discover a settings file in the current directory. Earlier versions of the settings are kept in
-  `~/.fluffle/backups/` with owner-only modes.
+  `backups/` next to the settings file (`~/.fluffle/backups/` by default) with owner-only modes.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state
   directories and files with owner-only modes on first use, and rewrites `dashboard.html` atomically
   as a private file. `dashboard.html` contains repository names and results.

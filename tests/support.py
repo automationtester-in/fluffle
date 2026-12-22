@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -50,6 +51,13 @@ class Workspace:
     def append_settings(self, lines: str) -> None:
         """Add compact records to the settings, written as TOML."""
         self.write_settings(self.lines + lines)
+
+    def change_settings(self, **values: str) -> str:
+        """Change top-level settings in the saved file and return its new text. Safe for Windows paths."""
+        doc = tomllib.loads(self.conf.read_text(encoding="utf-8"))
+        text = render_settings({**doc, **values})
+        self.conf.write_text(text, encoding="utf-8")
+        return text
 
     def add_repo(self, rel: str) -> Path:
         """Create a folder with the structure of a Git directory (HEAD, objects, refs). No commit is made."""

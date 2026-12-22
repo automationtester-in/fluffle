@@ -2029,7 +2029,7 @@ class LegacySettingsTests(unittest.TestCase):
         (other / "profiles.conf").write_text(self.legacy_text, encoding="utf-8")
         rc, cap = run(["--config", str(other / "config.toml"), "list"])
         self.assertEqual(rc, 2)
-        self.assertIn(f"Run `fluffle setup --config {other / 'config.toml'}` to convert it", cap.errtext)
+        self.assertIn(f"Run `fluffle --config {other / 'config.toml'} setup` to convert it", cap.errtext)
 
     def test_setup_converts_the_old_file_and_keeps_it(self) -> None:
         with mock.patch.object(cli.Confirm, "ask", return_value=True) as confirm:
