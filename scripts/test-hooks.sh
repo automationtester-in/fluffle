@@ -12,9 +12,10 @@ done
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-# The staged gate checks the Markdown in this working tree, so include its link targets.
+# The staged gate checks the Markdown in this working tree, so include its link targets, and runs the unit
+# tests, which read the CI workflow.
 mkdir -p "$WORK/r"
-cp -R "$REPO_ROOT/.githooks" "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/tests" \
+cp -R "$REPO_ROOT/.githooks" "$REPO_ROOT/.github" "$REPO_ROOT/scripts" "$REPO_ROOT/src" "$REPO_ROOT/tests" \
   "$REPO_ROOT/.gitleaks.toml" "$REPO_ROOT/pyproject.toml" "$REPO_ROOT/uv.lock" \
   "$REPO_ROOT"/*.md "$REPO_ROOT/docs" "$REPO_ROOT/tools" "$REPO_ROOT/LICENSE" "$WORK/r/"
 cp "$REPO_ROOT/.gitignore" "$WORK/r/" 2>/dev/null || true

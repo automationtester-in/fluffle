@@ -60,8 +60,10 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   time and follow Debian's signed archive, not a pin. CI builds the image on its ephemeral runner
   without a shared layer cache and never pushes it.
 - CodeRabbit containers run with memory, CPU and process limits (4 GiB, 2 CPUs and 1,024 processes
-  by default, set by `runner-limits` in `profiles.conf`), so a runaway CLI or Git process cannot
-  take the whole Docker VM. `none` turns a limit off.
+  by default, set by `runner-limits` in `profiles.conf`; `none` turns a limit off). They cap each
+  container, so they protect a Docker VM only when it has more than the limits allow, and rootless
+  Docker enforces them only with delegated cgroup controllers. See
+  [sizing](README.md#container-resource-limits).
 - A review API key from `--api-key-file` or `FLUFFLE_CODERABBIT_API_KEY` reaches the container as a
   private (0600) file in an owner-only folder under the state folder's `secrets/.api-keys/`, mounted
   read-only and removed when the review ends, fails, or is interrupted. It is not in the `docker`

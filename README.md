@@ -409,8 +409,8 @@ Comments must be on their own line; a `#` after a value becomes part of the valu
 Every CodeRabbit container that `review`, `login`, `upstream` and `usage` start runs with Docker
 memory, CPU and process limits. The defaults are 4 GiB of memory (`--memory=4g`), 2 CPUs
 (`--cpus=2`) and 1,024 processes and threads (`--pids-limit=1024`). A normal review uses far less;
-the limits stop a runaway CodeRabbit CLI or Git process from taking the whole Docker VM. To change
-them, add one `runner-limits` line to `profiles.conf` with any of the three keys:
+the limits cap what one runaway container can take. They protect the rest of the Docker VM only when
+they are lower than what the VM has, so see the sizing notes below. To change them, add one `runner-limits` line to `profiles.conf` with any of the three keys:
 
 ```text
 runner-limits memory=6g cpus=4 pids=2048

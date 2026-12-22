@@ -61,7 +61,7 @@ def parse_runner_limits(rest: str, lineno: int) -> RunnerLimits:
         if not sep or key not in {"memory", "cpus", "pids"}:
             raise ConfigError(f"{where}unknown runner limit '{token}': {_LIMIT_HELP}")
         if key in values:
-            raise ConfigError(f"{where}runner limit '{key}' is set more than once")
+            raise ConfigError(f"{where}runner limit '{key}' is set more than once; keep one")
         value = value.lower()
         if value == "none":
             values[key] = None
@@ -216,7 +216,9 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
             context_raw = rest
         elif kind == "runner-limits":
             if runner_limits is not None:
-                raise ConfigError(f"line {lineno}: runner-limits is declared more than once")
+                raise ConfigError(
+                    f"line {lineno}: runner-limits is declared more than once; put every limit on one line"
+                )
             runner_limits = parse_runner_limits(rest, lineno)
         elif kind == "profile":
             tokens = rest.split()
