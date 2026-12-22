@@ -1665,6 +1665,26 @@ class AddCommandTests(unittest.TestCase):
         self.assertTrue(conf.is_file())
         self.assertIn("Created", cap.text)
 
+    def test_first_run_prints_folder_names_that_look_like_markup_as_they_are(self) -> None:
+        repo = self.ws.base / "[red]" / "fresh"
+        (repo / ".git").mkdir(parents=True)
+        conf = self.ws.base / "[bold]" / "config.toml"
+        with (
+            mock.patch.object(cli, "console", cli.Console(width=500, color_system=None)),
+            mock.patch.object(cli, "_logged_in", return_value=(True, None)),
+            mock.patch("builtins.input", return_value="y") as answer,
+        ):
+            rc, cap = run(
+                ["--config", str(conf), "--state-dir", str(self.ws.state_dir), "add", str(repo), "--profile", "team-b"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(answer.call_count, 2)
+        (backup,) = (conf.parent / "backups").iterdir()
+        self.assertIn(f"No settings yet. Create {conf} with root {repo.parent} and add", cap.text)
+        self.assertIn(f"Created {conf} with root {repo.parent}.", cap.text)
+        self.assertIn(f"Saved in {conf}.", cap.text)
+        self.assertIn(f"The previous settings are in {backup}.", cap.text)
+
     def test_first_run_with_a_mistyped_path_writes_nothing(self) -> None:
         home = self.ws.base / "home-typo"
         home.mkdir()
