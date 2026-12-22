@@ -284,6 +284,11 @@ def _write_atomic(
                 raise ConfigError(
                     "The configuration was created while saving. Read it again before making changes."
                 ) from None
+            except OSError as exc:
+                raise ConfigError(
+                    f"cannot create {path} without a risk of replacing another file ({exc}). "
+                    "Keep the settings on another disk with --config or FLUFFLE_CONFIG."
+                ) from None
         else:
             if publication is not None:
                 publication[0] = "uncertain"
@@ -311,16 +316,23 @@ def _publish_new(staged: Path, path: Path) -> None:
     except FileExistsError:
         raise
     except OSError:  # no hard links on this filesystem
-        try:
-            _rename_no_replace(staged, path)
-        except FileExistsError:
-            raise
-        except OSError:
-            # Neither exists here. Callers hold the settings lock, so no other Fluffle can take the name in
-            # between; only a manual edit in this instant could be replaced. The file is complete either way.
-            if os.path.lexists(path):
-                raise FileExistsError(path) from None
-            os.replace(staged, path)
+        _rename_no_replace(staged, path)
+
+
+def _publish_backup(staged: Path, path: Path) -> None:
+    """Name a finished backup, also on a filesystem that can neither link nor rename without replacing.
+
+    Only Fluffle makes these timestamped names, and callers hold the settings lock, so a check is enough here.
+    A new settings file gets no such fallback: another program could create it, and it must not be replaced.
+    """
+    try:
+        _publish_new(staged, path)
+    except FileExistsError:
+        raise
+    except OSError:
+        if os.path.lexists(path):
+            raise FileExistsError(path) from None
+        os.replace(staged, path)
 
 
 def _write_backup(config_file: Path, original: str) -> Path:
@@ -350,7 +362,7 @@ def _write_backup(config_file: Path, original: str) -> Path:
         for attempt in range(1, 1000):
             backup = folder / (f"{stem}.{stamp}{suffix}" if attempt == 1 else f"{stem}.{stamp}-{attempt}{suffix}")
             try:
-                _publish_new(staged, backup)
+                _publish_backup(staged, backup)
             except FileExistsError:
                 continue
             return backup
@@ -680,9 +692,15 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
             raise ConfigError(f"{config_file} already exists; nothing was converted")
         updated = render_settings(doc)
         config = parse_config(config_file, text=updated)
+
+        def refuse_a_changed_source() -> None:
+            # Without write access to its folder there was no lock to hold, so another account may have saved.
+            if _read_config_text(source) != text:
+                raise ConfigError(f"{legacy} changed during the conversion. Run the command again.")
+
         backup = _write_backup(legacy, text)
         try:
-            _write_atomic(config_file, updated, require_absent=True)
+            _write_atomic(config_file, updated, require_absent=True, before_publish=refuse_a_changed_source)
         except BaseException as exc:
             # An interrupt can arrive after config.toml got its name. Then the conversion happened: keep the copy.
             # A ConfigError means another program created that file first, so nothing was converted.

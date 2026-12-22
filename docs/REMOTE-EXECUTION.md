@@ -26,7 +26,9 @@ upgrade, not before. Stop accepting submissions, upgrade Fluffle, run
 `fluffle --config /etc/fluffle/config.toml --docker-context rootless setup --yes` as the worker
 account, then point `--config` in the forced command at `config.toml`. The conversion writes
 `config.toml`, a lock file and `backups/`, so that account needs write access to `/etc/fluffle` while
-it runs. Setup also rebuilds the runner image, which then needs a new approved ID.
+it runs. Setup also rebuilds the runner image, which then needs a new approved ID. Before you accept
+submissions again, check the converted file, remove that write access, and make the administrator the
+owner of `config.toml` and `backups/`, with read access to `config.toml` for the worker account.
 Monitor free space on both filesystems along with the review queue.
 
 Use a dedicated OpenSSH client key. On the worker, install only its public key
