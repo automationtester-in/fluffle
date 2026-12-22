@@ -311,18 +311,27 @@ def _publish_new(staged: Path, path: Path) -> None:
     except FileExistsError:
         raise
     except OSError:  # no hard links on this filesystem
-        _rename_no_replace(staged, path)
+        try:
+            _rename_no_replace(staged, path)
+        except FileExistsError:
+            raise
+        except OSError:
+            _claim_and_replace(staged, path)
 
 
-def _copy_new(staged: Path, path: Path) -> None:
-    """Copy a finished file to a new name, for filesystems that can neither link nor rename without replacing."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+def _claim_and_replace(staged: Path, path: Path) -> None:
+    """Name a finished file where the filesystem can neither link nor rename without replacing.
+
+    An empty file claims the name, then the finished file replaces it in one step. A process killed in
+    between leaves an empty file, which is never a valid settings file, and never a partial copy.
+    """
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(staged.read_bytes())
+        os.replace(staged, path)
     except BaseException:
         with contextlib.suppress(OSError):
-            path.unlink()
+            if path.stat().st_size == 0:  # still our claim; an interrupt can arrive after the replacement
+                path.unlink()
         raise
 
 
@@ -353,12 +362,7 @@ def _write_backup(config_file: Path, original: str) -> Path:
         for attempt in range(1, 1000):
             backup = folder / (f"{stem}.{stamp}{suffix}" if attempt == 1 else f"{stem}.{stamp}-{attempt}{suffix}")
             try:
-                try:
-                    _publish_new(staged, backup)
-                except FileExistsError:
-                    raise
-                except OSError:
-                    _copy_new(staged, backup)
+                _publish_new(staged, backup)
             except FileExistsError:
                 continue
             return backup

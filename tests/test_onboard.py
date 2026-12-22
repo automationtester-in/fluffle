@@ -308,9 +308,10 @@ class ConfigWriteTests(unittest.TestCase):
         with (
             mock.patch.object(onboard.os, "link", side_effect=OSError("link failed")),
             mock.patch.object(onboard, "_rename_no_replace", side_effect=OSError("rename failed")),
+            mock.patch.object(onboard.os, "replace", side_effect=OSError("replace failed")),
             mock.patch.object(Path, "unlink", fail_temporary_cleanup),
             mock.patch("builtins.print") as warning,
-            self.assertRaisesRegex(OSError, "rename failed"),
+            self.assertRaisesRegex(OSError, "replace failed"),
         ):
             onboard._write_atomic(fresh, f"root {self.root}\n", require_absent=True)
         self.assertFalse(fresh.exists())
@@ -475,18 +476,26 @@ class ConfigWriteTests(unittest.TestCase):
         renameat2.assert_called_once_with(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
 
     @unittest.skipIf(os.name == "nt", "Windows provides no-replace semantics through os.rename")
-    def test_first_run_fails_without_publishing_when_no_no_replace_primitive_exists(self) -> None:
+    def test_first_run_works_on_a_system_without_a_no_replace_rename(self) -> None:
         import ctypes
 
-        missing = self.base / "first-run-no-primitive.conf"
+        fresh = self.base / "first-run-no-primitive.toml"
         with (
             mock.patch.object(onboard.os, "link", side_effect=OSError("hard links unavailable")),
             mock.patch.object(onboard.sys, "platform", "unsupported"),
             mock.patch.object(ctypes, "CDLL", return_value=object()),
-            self.assertRaisesRegex(OSError, "no-replace publication"),
         ):
-            onboard.ensure_config_root(missing, self.root)
-        self.assertFalse(missing.exists())
+            onboard.ensure_config_root(fresh, self.root)
+        self.assertEqual(parse_config(fresh).root, self.root.resolve())
+
+    def test_first_run_on_a_limited_filesystem_never_replaces_an_existing_file(self) -> None:
+        fresh = self.base / "limited-first-run.toml"
+        with self.limited_filesystem():
+            onboard._write_atomic(fresh, "ours\n", require_absent=True)
+            with self.assertRaisesRegex(ConfigError, "was created while saving"):
+                onboard._write_atomic(fresh, "second\n", require_absent=True)
+        self.assertEqual(fresh.read_text(encoding="utf-8"), "ours\n")
+        self.assertEqual(list(self.base.glob(f".{fresh.name}.*.tmp")), [])
 
     def test_ensure_config_root_refuses_a_missing_or_relative_root(self) -> None:
         fresh = self.base / "bad-root.conf"
@@ -1293,21 +1302,51 @@ class ConfigWriteTests(unittest.TestCase):
         self.assertEqual(seen, [("text\n", False)])
         self.assertEqual(list(backup.parent.iterdir()), [backup])
 
-    def test_backups_work_where_files_cannot_be_linked_or_renamed_without_replacing(self) -> None:
+    def limited_filesystem(self) -> contextlib.AbstractContextManager:
+        """A filesystem with neither hard links nor a rename that refuses to replace."""
+        stack = contextlib.ExitStack()
+        invalid = OSError(errno.EINVAL, "Invalid argument")
+        stack.enter_context(mock.patch.object(onboard.os, "link", side_effect=invalid))
+        stack.enter_context(mock.patch.object(onboard, "_rename_no_replace", side_effect=invalid))
+        return stack
+
+    def test_backups_and_conversion_work_on_a_limited_filesystem(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
         moment = onboard.datetime(2026, 12, 22, 9, 30, 15, tzinfo=onboard.UTC)
         with (
-            mock.patch.object(onboard, "_publish_new", side_effect=OSError(errno.EINVAL, "Invalid argument")),
+            self.limited_filesystem(),
             mock.patch.object(onboard, "datetime", wraps=onboard.datetime) as clock,
         ):
             clock.now.return_value = moment
             backups = [onboard._write_backup(self.conf, f"version {n}\n") for n in range(2)]
-            with (
-                mock.patch.object(Path, "read_bytes", side_effect=OSError("disk full")),
-                self.assertRaisesRegex(OSError, "disk full"),
-            ):
-                onboard._write_backup(self.conf, "text\n")
+            config, converted = onboard.convert_legacy(legacy, self.base / "config-new.toml")
         self.assertEqual([path.read_text(encoding="utf-8") for path in backups], ["version 0\n", "version 1\n"])
-        self.assertEqual(sorted(backups[0].parent.iterdir()), sorted(backups))
+        self.assertEqual(sorted(backups[0].parent.iterdir()), sorted([*backups, converted]))
+        self.assertEqual(set(config.profiles), {"team"})
+        self.assertEqual(parse_config(self.base / "config-new.toml"), config)
+
+    def test_a_failed_save_on_a_limited_filesystem_leaves_no_empty_claim(self) -> None:
+        with (
+            self.limited_filesystem(),
+            mock.patch.object(onboard.os, "replace", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            onboard._write_backup(self.conf, "text\n")
+        self.assertEqual(list((self.base / "backups").iterdir()), [])
+
+    def test_an_interrupt_after_the_claim_was_replaced_keeps_the_finished_file(self) -> None:
+        real_replace = os.replace
+
+        def interrupted(source: Path, destination: Path) -> None:
+            real_replace(source, destination)
+            raise KeyboardInterrupt
+
+        staged = self.base / "staged"
+        staged.write_text("whole\n", encoding="utf-8")
+        with mock.patch.object(onboard.os, "replace", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            onboard._claim_and_replace(staged, self.base / "named")
+        self.assertEqual((self.base / "named").read_text(encoding="utf-8"), "whole\n")
 
     def test_convert_legacy_removes_its_backup_when_another_program_creates_the_settings_first(self) -> None:
         legacy = self.base / "profiles.conf"

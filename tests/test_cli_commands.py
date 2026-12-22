@@ -2060,6 +2060,12 @@ class LegacySettingsTests(unittest.TestCase):
             f"Run `fluffle --config {_shell_quote(str(other / 'config.toml'))} setup` to convert it", cap.errtext
         )
 
+    def test_the_default_file_is_named_when_the_environment_selects_another_one(self) -> None:
+        with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(self.ws.base / "elsewhere.toml")}):
+            rc, cap = run(["--config", str(self.settings), "list"])
+        self.assertEqual(rc, 2)
+        self.assertIn(f"Run `fluffle --config {_shell_quote(str(self.settings))} setup` to convert it", cap.errtext)
+
     def test_doctor_finishes_its_report(self) -> None:
         with mock.patch.object(cli.docker, "check_daemon", return_value=(True, "27.0")):
             rc, cap = run(["doctor"])

@@ -1545,7 +1545,10 @@ def _selected_settings(args: argparse.Namespace) -> Path:
 
 
 def _is_default_settings(path: Path) -> bool:
-    return path.resolve() == (user_config_dir() / SETTINGS_FILE_NAME).resolve()
+    """True when a plain command selects this file, so advice can leave --config out."""
+    default = (user_config_dir() / SETTINGS_FILE_NAME).resolve()
+    selected = os.environ.get("FLUFFLE_CONFIG")
+    return path.resolve() == default and (not selected or Path(selected).expanduser().resolve() == default)
 
 
 def _config_path(args: argparse.Namespace) -> Path:
