@@ -44,7 +44,7 @@ from fluffle import (
     worker,
     worker_client,
 )
-from fluffle.config import Config, ConfigError, parse_config
+from fluffle.config import SETTINGS_FILE_NAME, Config, ConfigError, legacy_message, legacy_settings, parse_config
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, ensure_private_dir, restrict, utc_iso
 from fluffle.worker_ssh import SSHWorker
@@ -93,7 +93,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     parser.add_argument(
         "--config",
         type=Path,
-        help="settings file ($FLUFFLE_CONFIG, then ~/.fluffle/profiles.conf)",
+        help="settings file ($FLUFFLE_CONFIG, then ~/.fluffle/config.toml)",
     )
     parser.add_argument(
         "--state-dir",
@@ -111,12 +111,16 @@ Put global options before the command. Use fluffle completion --help to enable t
     p = sub.add_parser(
         "add",
         help="onboard a repository; your GitHub account picks the profile",
-        description="Onboard a repository. If its GitHub owner is your account (or an organization you belong to), "
-        "it is mapped to a profile named after that owner. Pass --profile NAME to choose an existing or new "
-        "CodeRabbit profile explicitly.",
+        description="Onboard a repository. Without --profile, a repository owned by a GitHub account that gh is "
+        "signed in to (or one of its organizations) is mapped to a profile named after that owner. Pass "
+        "--profile NAME to choose an existing or new CodeRabbit profile yourself.",
     )
     p.add_argument("repo", help="repository folder (absolute, or relative to the current folder or the root)")
-    p.add_argument("--profile", help="existing or new profile to map to this repository")
+    p.add_argument(
+        "--profile",
+        help="existing or new profile for this repository (default: the repository's GitHub owner, "
+        "when gh is signed in to that account or one of its organizations)",
+    )
     p.add_argument("--limit", type=int, default=3, help="hourly target for a new profile (default: %(default)s)")
     p.add_argument("-y", "--yes", action="store_true", help="do not ask questions")
 
@@ -253,7 +257,7 @@ matching checksums. Without --archive, saved inputs past the cutoff are deleted.
 
     p = sub.add_parser("login", help="sign a profile in to CodeRabbit (interactive)")
     p.add_argument("--relogin", action="store_true", help="sign out of the saved session before signing in again")
-    p.add_argument("profile", help="profile name from profiles.conf")
+    p.add_argument("profile", help="profile name from the settings file")
     p.add_argument("login_args", nargs=argparse.REMAINDER, help="extra flags for 'coderabbit auth login'")
 
     p = sub.add_parser("status", help="show whether profiles are signed in")
@@ -265,7 +269,7 @@ matching checksums. Without --archive, saved inputs past the cutoff are deleted.
     )
 
     p = sub.add_parser("usage", help="show CodeRabbit's review allowance for a profile")
-    p.add_argument("profile", help="profile name from profiles.conf")
+    p.add_argument("profile", help="profile name from the settings file")
     p.add_argument("--agent", action="store_true", help="write CodeRabbit's machine-readable usage output")
 
     p = sub.add_parser(
@@ -276,7 +280,7 @@ matching checksums. Without --archive, saved inputs past the cutoff are deleted.
     p.add_argument("--repo", help="mount a repository under the configured root as /repo")
     p.add_argument("--write-repo", action="store_true", help="allow writes to the mounted repository")
     p.add_argument("--persist-home", action="store_true", help="save changes in this profile's private CodeRabbit home")
-    p.add_argument("profile", help="profile name from profiles.conf")
+    p.add_argument("profile", help="profile name from the settings file")
     p.add_argument(
         "upstream_args", nargs=argparse.REMAINDER, metavar="COMMAND", help="CodeRabbit command and arguments"
     )
@@ -344,7 +348,7 @@ options that must go directly to CodeRabbit.""",
     )
     setup_parser.add_argument("-y", "--yes", action="store_true", help="run suggested install and start commands")
     setup_parser.add_argument("--check", action="store_true", help="report what is missing without changing anything")
-    sub.add_parser("check-config", aliases=["check"], help="validate profiles.conf and print its mappings")
+    sub.add_parser("check-config", aliases=["check"], help="validate the settings file and print its mappings")
     p = sub.add_parser(
         "completion",
         help="print a shell script that enables tab completion",
@@ -441,7 +445,7 @@ def _load(args: argparse.Namespace) -> tuple[Config, State]:
 
 
 def user_state_dir(platform: str = os.name, env: Mapping[str, str] = os.environ) -> Path:
-    """Where reviews, reports and the quota ledger live when profiles.conf names no 'state' folder."""
+    """Where reviews, reports and the quota ledger live when the settings name no 'state' folder."""
     return user_config_dir(platform, env) / "state"
 
 
@@ -1112,12 +1116,12 @@ def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | N
     ok, detail = docker.check_daemon(context)
     report("PASS" if ok else "FAIL", f"Docker daemon: {detail}")
 
-    settings_path = _config_path(args).resolve()
+    settings_path = _selected_settings(args).resolve()
     report("PASS", f"settings file: {settings_path}")
     if config is None:
-        report("FAIL", "profiles.conf could not be loaded (see check-config)")
+        report("FAIL", "the settings file could not be loaded (see check-config)")
     else:
-        report("PASS", f"profiles.conf: {len(config.profiles)} profile(s), {len(config.repos)} repo mapping(s)")
+        report("PASS", f"settings: {len(config.profiles)} profile(s), {len(config.repos)} repo mapping(s)")
         if state is not None and os.name == "posix" and state.root.exists():
             perms = state.root.stat().st_mode & 0o777
             if perms & 0o077:
@@ -1145,11 +1149,39 @@ def _install_origin() -> str | None:
     return None
 
 
+def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> bool:
+    """Offer to convert old-format settings to config.toml. True when the conversion succeeded."""
+    question = f"Convert the old-format settings in {legacy} to {settings.name}?"
+    convert = args.yes and not args.check
+    if not args.check and not args.yes:
+        try:
+            # Piped input could hold a blank line, which would accept the default without anyone answering.
+            convert = sys.stdin.isatty() and Confirm.ask(question, default=True, console=console)
+        except EOFError:
+            convert = False
+        if not sys.stdin.isatty():
+            print("[INFO] No terminal to ask on. Pass --yes to convert without a question.")
+    if not convert:
+        print(f"[FAIL] {legacy_message(legacy, settings, default=_is_default_settings(settings))}")
+        return False
+    try:
+        _, backup = onboard.convert_legacy(legacy, settings)
+    except ConfigError as exc:
+        print(f"[FAIL] could not convert {legacy}: {exc}")
+        return False
+    print(f"[PASS] converted {legacy} to {settings}")
+    print(f"[INFO] a copy of the old file is in {backup}; the original stays in place for older Fluffle builds")
+    return True
+
+
 def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
-    settings = _config_path(args).expanduser().resolve()
+    settings = _selected_settings(args).resolve()
     settings_valid = True
     settings_explicit = args.config is not None or bool(os.environ.get("FLUFFLE_CONFIG"))
     repository_mapped = False
+    legacy = legacy_settings(settings)
+    if legacy is not None:
+        settings_valid = _convert_legacy(args, legacy, settings)
     if settings.is_file():
         try:
             parsed = parse_config(settings)
@@ -1158,7 +1190,7 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
         except ConfigError as exc:
             print(f"[FAIL] {exc}")
             settings_valid = False
-    elif settings_explicit or settings.exists():
+    elif legacy is None and (settings_explicit or settings.exists()):
         problem = "does not exist" if not settings.exists() else "is not a regular file"
         print(f"[FAIL] selected settings file {problem}: {settings}")
         settings_valid = False
@@ -1234,6 +1266,8 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     if existing is not None and args.profile in (None, existing.profile):
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{existing.profile}[/].")
         return EXIT_OK
+    if existing is not None:
+        raise ConfigError(onboard.already_mapped_message(rel, existing.profile, config.config_file))
     profile, reason = _choose_profile(args, repo)
     limit = config.profiles[profile].limit if profile in config.profiles else args.limit
 
@@ -1242,7 +1276,7 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     table.add_column(overflow="fold")
     table.add_row("Repository", Text(rel, style="bold"))
     table.add_row("Why this profile", reason)
-    table.add_row("Review checks", Text(policy.onboarding(state)))
+    table.add_row("Review checks", Text(policy.summary(state)))
     table.add_row("Profile", Text(profile, style="bold"))
     table.add_row("Reviews per hour", str(limit) + (" (existing profile)" if profile in config.profiles else " (new)"))
     console.print(table)
@@ -1250,9 +1284,13 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
         console.print("[yellow]Cancelled. Nothing changed.[/]")
         return EXIT_OK
 
-    onboard.add_mapping(config.config_file, profile, limit, rel)
+    backup = onboard.add_mapping(config.config_file, profile, limit, rel)
     config = parse_config(config.config_file)
-    console.print(f"[green]Onboarded.[/] {rel} → {profile}. A backup is at {config.config_file.name}.bak")
+    if backup is None:  # another command saved the same mapping while this one was asking
+        console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{profile}[/].")
+    else:
+        console.print(f"[green]Onboarded.[/] {rel} → {profile}. Saved in {config.config_file}.")
+        console.print(f"[dim]The previous settings are in {backup}.[/]")
     login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
     if context:
         login_args += ["--docker-context", context]
@@ -1497,13 +1535,30 @@ def user_config_dir(platform: str = os.name, env: Mapping[str, str] = os.environ
     return Path.home() / ".fluffle"
 
 
-def _config_path(args: argparse.Namespace) -> Path:
+def _selected_settings(args: argparse.Namespace) -> Path:
     """--config, then $FLUFFLE_CONFIG, then the user config folder."""
     if args.config:
         return Path(args.config).expanduser()
     if os.environ.get("FLUFFLE_CONFIG"):
         return Path(os.environ["FLUFFLE_CONFIG"]).expanduser()
-    return user_config_dir() / "profiles.conf"
+    return user_config_dir() / SETTINGS_FILE_NAME
+
+
+def _is_default_settings(path: Path) -> bool:
+    """True when a plain command selects this file, so advice can leave --config out."""
+    default = (user_config_dir() / SETTINGS_FILE_NAME).resolve()
+    selected = os.environ.get("FLUFFLE_CONFIG")
+    return path.resolve() == default and (not selected or Path(selected).expanduser().resolve() == default)
+
+
+def _config_path(args: argparse.Namespace) -> Path:
+    """The selected settings file. Refuses while old-format settings wait for conversion."""
+    path = _selected_settings(args)
+    legacy = legacy_settings(path)
+    if legacy is not None:
+        # Refuse to start over with empty settings while old-format ones exist; setup converts them.
+        raise ConfigError(legacy_message(legacy, path, default=_is_default_settings(path)))
+    return path
 
 
 def _first_run_repo(repo_arg: str) -> Path:
@@ -1566,7 +1621,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             config, state = _load(args)
             if args.started_without_context and config.docker_context is not None:
-                raise ConfigError("the Docker context changed in profiles.conf; restart the dashboard to apply it")
+                raise ConfigError("the Docker context changed in the settings file; restart the dashboard to apply it")
         except ConfigError as exc:
             # Dashboard workers receive the state directory explicitly and can record a
             # settings error even if the dashboard closed after spawning the worker.

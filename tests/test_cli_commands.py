@@ -22,10 +22,10 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from fluffle import cli, dashboard, docker, onboard, policy, review
-from fluffle.config import ConfigError
+from fluffle.config import ConfigError, _shell_quote
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, State, utc_iso
-from tests.support import Workspace
+from tests.support import Workspace, toml_path, toml_settings
 from tests.test_request_store import git
 
 NO_DOCKER = {
@@ -288,10 +288,8 @@ class ParsingTests(unittest.TestCase):
 
     def test_coderabbit_version_uses_the_runner_and_configured_context(self) -> None:
         ws = Workspace(self)
+        ws.append_settings("context example-context\n")
         config_file = ws.config().config_file
-        config_file.write_text(
-            config_file.read_text(encoding="utf-8") + "\ncontext example-context\n", encoding="utf-8"
-        )
         args = ["--config", str(config_file), "coderabbit-version"]
         with (
             mock.patch.object(docker, "build_image") as build,
@@ -310,7 +308,7 @@ class ParsingTests(unittest.TestCase):
             mock.patch.object(docker, "coderabbit_version", return_value="0.9.7") as version,
         ):
             rc, _ = run(
-                ["--config", str(ws.base / "missing.conf"), "--docker-context", "example-context", "coderabbit-version"]
+                ["--config", str(ws.base / "missing.toml"), "--docker-context", "example-context", "coderabbit-version"]
             )
         self.assertEqual(rc, 0)
         version.assert_called_once_with("example-context", docker.IMAGE_TAG)
@@ -633,17 +631,19 @@ class SettingsLookupTests(unittest.TestCase):
         import argparse
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {}, clear=False):
-            explicit = Path(tmp) / "explicit.conf"
-            self.assertEqual(cli._config_path(argparse.Namespace(config=explicit)), explicit)
-            with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(Path(tmp) / "env.conf")}):
-                self.assertEqual(cli._config_path(argparse.Namespace(config=None)).name, "env.conf")
+            explicit = Path(tmp) / "explicit.toml"
+            self.assertEqual(cli._config_path(argparse.Namespace(config=explicit, command="list")), explicit)
+            with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(Path(tmp) / "env.toml")}):
+                self.assertEqual(cli._config_path(argparse.Namespace(config=None, command="list")).name, "env.toml")
             with (
                 mock.patch.dict(os.environ, {}, clear=True),
                 mock.patch.object(cli.Path, "is_file", return_value=True),
+                mock.patch.object(cli, "legacy_settings", return_value=None),
                 mock.patch.object(cli.Path, "home", return_value=Path(tmp)),
             ):
                 self.assertEqual(
-                    cli._config_path(argparse.Namespace(config=None)), Path(tmp) / ".fluffle" / "profiles.conf"
+                    cli._config_path(argparse.Namespace(config=None, command="list")),
+                    Path(tmp) / ".fluffle" / "config.toml",
                 )
             with (
                 mock.patch.dict(os.environ, {}, clear=True),
@@ -651,7 +651,8 @@ class SettingsLookupTests(unittest.TestCase):
                 mock.patch.object(cli.Path, "home", return_value=Path(tmp)),
             ):
                 self.assertEqual(
-                    cli._config_path(argparse.Namespace(config=None)), Path(tmp) / ".fluffle" / "profiles.conf"
+                    cli._config_path(argparse.Namespace(config=None, command="list")),
+                    Path(tmp) / ".fluffle" / "config.toml",
                 )
 
     def test_user_config_and_state_share_the_home_folder_on_every_platform(self) -> None:
@@ -830,7 +831,7 @@ class CheckConfigAndDoctorTests(unittest.TestCase):
 
     def test_doctor_fails_without_docker_and_reports_a_bad_config(self) -> None:
         with mock.patch.object(docker, "check_daemon", return_value=(False, "down")):
-            rc, cap = run(["--config", str(self.ws.base / "missing.conf"), "doctor"])
+            rc, cap = run(["--config", str(self.ws.base / "missing.toml"), "doctor"])
         self.assertEqual(rc, 1)
         self.assertIn("[FAIL] Docker daemon: down", cap.text)
         self.assertIn("[FAIL]", cap.text)
@@ -987,8 +988,7 @@ class ReviewCommandTests(unittest.TestCase):
             rc, cap = run(self.ws.argv("review", repo, "--dry-run"))
             self.assertEqual(rc, 0)
             self.assertIn("--memory=4g --cpus=2 --pids-limit=1024", cap.out.getvalue() + cap.text)
-            with self.ws.conf.open("a", encoding="utf-8") as conf:
-                conf.write("runner-limits memory=8g cpus=none pids=2048\n")
+            self.ws.append_settings("runner-limits memory=8g cpus=none pids=2048\n")
             rc, cap = run(self.ws.argv("review", repo, "--dry-run"))
         self.assertEqual(rc, 0)
         printed = cap.out.getvalue() + cap.text
@@ -996,12 +996,11 @@ class ReviewCommandTests(unittest.TestCase):
         self.assertNotIn("--cpus", printed)
 
     def test_invalid_runner_limits_stop_before_docker(self) -> None:
-        with self.ws.conf.open("a", encoding="utf-8") as conf:
-            conf.write("runner-limits memory=lots\n")
+        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + '\n[runner-limits]\nmemory = "lots"\n')
         with mock.patch.object(docker, "build_image") as build, mock.patch.object(docker, "run_container") as launch:
             rc, cap = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
         self.assertNotEqual(rc, 0)
-        self.assertIn("line 6: runner memory must be a whole number of megabytes or gigabytes", cap.errtext)
+        self.assertIn("runner-limits: runner memory must be a whole number of megabytes or gigabytes", cap.errtext)
         build.assert_not_called()
         launch.assert_not_called()
 
@@ -1125,10 +1124,8 @@ class BatchTests(unittest.TestCase):
         self.ws = Workspace(self, limit=2)
         self.ws.add_repo("projects/second")
         self.ws.add_repo("projects/third")
-        self.conf_text = (
-            self.ws.conf.read_text(encoding="utf-8") + "repo projects/second team-a\nrepo projects/third team-a\n"
-        )
-        self.ws.conf.write_text(self.conf_text, encoding="utf-8")
+        self.ws.append_settings("repo projects/second team-a\nrepo projects/third team-a\n")
+        self.conf_text = self.ws.conf.read_text(encoding="utf-8")
         self.jobs = self.ws.base / "jobs.txt"
         self.jobs.write_text(
             "\n".join(
@@ -1406,7 +1403,7 @@ class DashboardCommandTests(unittest.TestCase):
         self.assertIn("--started-without-context", serve.call_args.kwargs["command_prefix"])
 
     def test_worker_refuses_a_context_record_added_after_its_dashboard_started(self) -> None:
-        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context other\n", encoding="utf-8")
+        self.ws.append_settings("context other\n")
         with mock.patch.object(docker, "active_context") as active:
             rc, cap = run(
                 self.ws.argv(
@@ -1421,7 +1418,7 @@ class DashboardCommandTests(unittest.TestCase):
                 )
             )
         self.assertEqual(rc, cli.EXIT_USAGE)
-        self.assertIn("the Docker context changed in profiles.conf", cap.errtext)
+        self.assertIn("the Docker context changed in the settings file", cap.errtext)
         active.assert_not_called()
 
     def test_worker_keeps_the_active_context_default_while_the_record_is_unchanged(self) -> None:
@@ -1655,7 +1652,7 @@ class AddCommandTests(unittest.TestCase):
     def test_first_run_creates_settings_next_to_the_repository_parent(self) -> None:
         home = self.ws.base / "home"
         home.mkdir()
-        conf = home / "profiles.conf"
+        conf = home / "config.toml"
         with (
             mock.patch.object(onboard, "origin_slug", return_value=("alice-example", "fresh")),
             mock.patch.object(onboard, "gh_identity", return_value=onboard.GhIdentity(login="alice-example")),
@@ -1671,7 +1668,7 @@ class AddCommandTests(unittest.TestCase):
     def test_first_run_with_a_mistyped_path_writes_nothing(self) -> None:
         home = self.ws.base / "home-typo"
         home.mkdir()
-        conf = home / "profiles.conf"
+        conf = home / "config.toml"
         rc, cap = run(
             ["--config", str(conf), "--state-dir", str(self.ws.state_dir), "add", str(self.ws.base / "appp"), "--yes"]
         )
@@ -1682,7 +1679,7 @@ class AddCommandTests(unittest.TestCase):
     def test_first_run_that_the_person_cancels_writes_nothing(self) -> None:
         home = self.ws.base / "home-cancel"
         home.mkdir()
-        conf = home / "profiles.conf"
+        conf = home / "config.toml"
         with mock.patch.object(cli.Confirm, "ask", return_value=False):
             rc, cap = run(["--config", str(conf), "--state-dir", str(self.ws.state_dir), "add", str(self.new_repo)])
         self.assertEqual(rc, 0)
@@ -1786,8 +1783,63 @@ class AddCommandTests(unittest.TestCase):
         with mock.patch.object(cli, "_logged_in", return_value=(True, None)):
             rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "TEAM-A", "--yes"))
         self.assertEqual(rc, 2)
-        self.assertIn("'TEAM-A' differs from 'team-a' only by case", cap.errtext)
+        self.assertRegex(cap.errtext, "'TEAM-A' differs from 'team-a' only by case")
         self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+
+    def test_a_different_profile_for_a_mapped_repo_is_refused_before_any_question(self) -> None:
+        before = self.ws.conf.read_text(encoding="utf-8")
+        with (
+            mock.patch.object(cli.Confirm, "ask", return_value=True) as confirm,
+            mock.patch.object(onboard, "origin_slug") as origin,
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app"), "--profile", "team-b"))
+        self.assertEqual(rc, 2)
+        self.assertIn("'projects/app' is already mapped to profile 'team-a'", cap.errtext)
+        confirm.assert_not_called()
+        origin.assert_not_called()
+        self.assertNotIn("Review checks", cap.text)
+        self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+        self.assertFalse((self.ws.base / "backups").exists())
+
+    def test_add_reports_a_mapping_that_another_command_saved_first(self) -> None:
+        real_add_mapping = onboard.add_mapping
+
+        def saved_by_another_command(*args):
+            real_add_mapping(*args)
+            return real_add_mapping(*args)
+
+        with (
+            mock.patch.object(onboard, "add_mapping", side_effect=saved_by_another_command),
+            mock.patch.object(cli, "_logged_in", return_value=(True, None)),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-b", "--yes"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Already onboarded", cap.text)
+        self.assertNotIn("None", cap.text)
+
+    def test_add_names_the_settings_file_and_the_backup_of_the_previous_settings(self) -> None:
+        before = self.ws.conf.read_text(encoding="utf-8")
+        with (
+            mock.patch.object(cli, "console", cli.Console(width=500, color_system=None)),
+            mock.patch.object(cli, "_logged_in", return_value=(True, None)),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-b", "--yes"))
+        self.assertEqual(rc, 0)
+        (backup,) = (self.ws.base / "backups").iterdir()
+        self.assertRegex(backup.name, r"^config\.\d{8}T\d{6}Z\.toml$")
+        self.assertEqual(backup.read_text(encoding="utf-8"), before)
+        self.assertIn(f"Saved in {self.ws.conf}.", cap.text)
+        self.assertIn(f"The previous settings are in {backup}.", cap.text)
+        self.assertIn("CodeRabbit only (add offline checks in reviewers.toml)", cap.text)
+        self.assertEqual(self.ws.config().repos["projects/fresh"].profile, "team-b")
+        self.assertFalse(self.ws.conf.with_name("config.toml.bak").exists())
+
+    def test_add_help_says_the_default_profile_is_the_github_owner(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exc:
+            cli.main(["add", "--help"])
+        self.assertEqual(exc.exception.code, 0)
+        text = " ".join(output.getvalue().split())
+        self.assertIn("default: the repository's GitHub owner", text)
 
 
 class ProfileNameCaseCollisionTests(unittest.TestCase):
@@ -1795,9 +1847,11 @@ class ProfileNameCaseCollisionTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.ws = Workspace(self)
+        # The converter refuses such names, so this file is written by hand.
         self.ws.conf.write_text(
-            f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile TeamA 2\nprofile teama 2\n"
-            "repo projects/app TeamA\n",
+            f"root = {toml_path(self.ws.root)}\nstate = {toml_path(self.ws.state_dir)}\n"
+            '[profiles.TeamA]\nreviews-per-hour = 2\nrepos = ["projects/app"]\n'
+            "[profiles.teama]\nreviews-per-hour = 2\n",
             encoding="utf-8",
         )
 
@@ -1811,8 +1865,8 @@ class ProfileNameCaseCollisionTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 rc, cap = run(argv)
                 self.assertEqual(rc, 2)
-                self.assertIn("line 4: profile 'teama' differs from 'TeamA' only by case", cap.errtext)
-                self.assertIn("rename one of them in profiles.conf", cap.errtext)
+                self.assertIn("profile 'teama' differs from 'TeamA' only by case", cap.errtext)
+                self.assertIn("rename one of them in the settings file", cap.errtext)
 
 
 class SetupCommandTests(unittest.TestCase):
@@ -1846,15 +1900,15 @@ class SetupCommandTests(unittest.TestCase):
         self.assertNotIn("selected settings file does not exist", cap.text)
 
     def test_default_settings_path_that_is_directory_fails(self) -> None:
-        (self.home / "profiles.conf").mkdir()
+        (self.home / "config.toml").mkdir()
         with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}):
             rc, cap = run(["setup", "--check"])
         self.assertEqual(rc, 1)
         self.assertIn("[FAIL] selected settings file is not a regular file", cap.text)
 
     def test_check_honors_environment_settings_path(self) -> None:
-        env_settings = self.ws.base / "environment.conf"
-        env_settings.write_text("root .\ncontext environment-context\n", encoding="utf-8")
+        env_settings = self.ws.base / "environment.toml"
+        env_settings.write_text(toml_settings("root .\ncontext environment-context\n"), encoding="utf-8")
         with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(env_settings)}):
             run(["setup", "--check"])
         self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], env_settings.resolve())
@@ -1863,9 +1917,12 @@ class SetupCommandTests(unittest.TestCase):
     def test_local_settings_file_is_not_discovered(self) -> None:
         import argparse
 
-        with mock.patch.object(cli.Path, "is_file", return_value=True):
-            found = cli._config_path(argparse.Namespace(config=None))
-        self.assertNotEqual(found, Path("profiles.conf"))
+        with (
+            mock.patch.object(cli.Path, "is_file", return_value=True),
+            mock.patch.object(cli, "legacy_settings", return_value=None),
+        ):
+            found = cli._config_path(argparse.Namespace(config=None, command="list"))
+        self.assertNotEqual(found, Path("config.toml"))
 
     def test_first_run_names_fluffle_add_as_the_next_step(self) -> None:
         with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}):
@@ -1875,8 +1932,8 @@ class SetupCommandTests(unittest.TestCase):
 
     def test_settings_without_a_mapped_repository_still_name_fluffle_add(self) -> None:
         # The dashboard's "Save repository root" writes a settings file with no profiles or mappings.
-        root_only = self.ws.base / "root-only.conf"
-        root_only.write_text(f"root {self.ws.base}\n", encoding="utf-8")
+        root_only = self.ws.base / "root-only.toml"
+        root_only.write_text(toml_settings(f"root {self.ws.base}\n"), encoding="utf-8")
         rc, cap = run(["--config", str(root_only), "setup"])
         self.assertEqual(rc, 0)
         self.assertIn(f"Fluffle is ready. Next step: {cli.setup.NEXT_STEP_COMMAND}", cap.text)
@@ -1927,35 +1984,174 @@ class SetupCommandTests(unittest.TestCase):
         self.assertEqual(rc, 1)
 
     def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
-        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
+        self.ws.append_settings("context from-file\n")
         run(self.ws.argv("setup", "--check"))
         self.assertEqual(self.run_setup.call_args.kwargs["context"], "from-file")
 
     def test_config_flag_settings_path_is_used(self) -> None:
-        selected = self.ws.base / "selected.conf"
-        selected.write_text("root .\ncontext explicit-context\n", encoding="utf-8")
+        selected = self.ws.base / "selected.toml"
+        selected.write_text(toml_settings("root .\ncontext explicit-context\n"), encoding="utf-8")
         run(["--config", str(selected), "setup", "--check"])
         self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], selected.resolve())
         self.assertEqual(self.run_setup.call_args.kwargs["context"], "explicit-context")
 
     def test_docker_context_flag_beats_the_settings_context(self) -> None:
-        self.ws.conf.write_text(self.ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
+        self.ws.append_settings("context from-file\n")
         run(self.ws.argv("--docker-context", "from-flag", "setup", "--check"))
         self.assertEqual(self.run_setup.call_args.kwargs["context"], "from-flag")
 
     def test_no_settings_file_means_no_context(self) -> None:
-        missing = self.ws.base / "absent.conf"
+        missing = self.ws.base / "absent.toml"
         rc, cap = run(["--config", str(missing), "setup", "--check"])
         self.assertEqual(rc, 1)
         self.assertIn("[FAIL] selected settings file does not exist", cap.text)
         self.assertIsNone(self.run_setup.call_args.kwargs["context"])
 
 
+class LegacySettingsTests(unittest.TestCase):
+    """An old-format profiles.conf next to a missing config.toml: commands refuse, and setup converts it."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.home = self.ws.base / ".fluffle"
+        self.home.mkdir()
+        self.legacy = self.home / "profiles.conf"
+        self.legacy_text = f"# my settings\nroot {self.ws.root}\nprofile team-a 2\nrepo projects/app team-a\n"
+        self.legacy.write_text(self.legacy_text, encoding="utf-8")
+        self.settings = self.home / "config.toml"
+        run_setup = mock.patch.object(cli.setup, "run_setup", return_value=True)
+        self.run_setup = run_setup.start()
+        self.addCleanup(run_setup.stop)
+        for patcher in (
+            mock.patch.object(cli, "user_config_dir", return_value=self.home),
+            mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}),
+            mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: True)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_a_command_refuses_and_names_setup(self) -> None:
+        for argv in (["list"], ["--config", str(self.settings), "check-config"]):
+            with self.subTest(argv=argv):
+                rc, cap = run(argv)
+                self.assertEqual(rc, 2)
+                message = " ".join(cap.errtext.split())
+                self.assertIn(f"{self.legacy} uses the old format", message)
+                self.assertIn("Run `fluffle setup` to convert it", message)
+        self.assertFalse(self.settings.exists())
+
+    def test_an_explicit_path_outside_the_default_folder_names_it_in_the_setup_command(self) -> None:
+        other = self.ws.base / "other"
+        other.mkdir()
+        (other / "profiles.conf").write_text(self.legacy_text, encoding="utf-8")
+        rc, cap = run(["--config", str(other / "config.toml"), "list"])
+        self.assertEqual(rc, 2)
+        self.assertIn(
+            f"Run `fluffle --config {_shell_quote(str(other / 'config.toml'))} setup` to convert it", cap.errtext
+        )
+
+    def test_another_folder_named_like_the_default_is_still_named_in_the_setup_command(self) -> None:
+        other = self.ws.base / "other" / ".fluffle"
+        other.mkdir(parents=True)
+        (other / "profiles.conf").write_text(self.legacy_text, encoding="utf-8")
+        rc, cap = run(["--config", str(other / "config.toml"), "list"])
+        self.assertEqual(rc, 2)
+        self.assertIn(
+            f"Run `fluffle --config {_shell_quote(str(other / 'config.toml'))} setup` to convert it", cap.errtext
+        )
+
+    def test_the_default_file_is_named_when_the_environment_selects_another_one(self) -> None:
+        with mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": str(self.ws.base / "elsewhere.toml")}):
+            rc, cap = run(["--config", str(self.settings), "list"])
+        self.assertEqual(rc, 2)
+        self.assertIn(f"Run `fluffle --config {_shell_quote(str(self.settings))} setup` to convert it", cap.errtext)
+
+    def test_doctor_finishes_its_report(self) -> None:
+        with mock.patch.object(cli.docker, "check_daemon", return_value=(True, "27.0")):
+            rc, cap = run(["doctor"])
+        self.assertEqual(rc, 1)
+        self.assertEqual((cap.text + cap.errtext).count("uses the old format"), 1)
+        self.assertIn("[FAIL] the settings file could not be loaded", cap.text)
+        self.assertIn("Dockerfile present", cap.text)
+
+    def test_setup_check_on_a_selected_path_reports_only_the_conversion(self) -> None:
+        rc, cap = run(["--config", str(self.settings), "setup", "--check"])
+        self.assertEqual(rc, 1)
+        self.assertEqual(cap.text.count("[FAIL]"), 1)
+        self.assertNotIn("does not exist", cap.text)
+
+    def test_setup_without_a_terminal_declines_the_conversion(self) -> None:
+        with mock.patch.object(cli.sys, "stdin", io.StringIO("\n")):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Pass --yes to convert without a question", cap.text)
+        self.assertFalse(self.settings.exists())
+
+    def test_closing_the_input_at_the_question_declines_the_conversion(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[FAIL] Fluffle now keeps settings in config.toml", cap.text)
+        self.assertFalse(self.settings.exists())
+
+    def test_setup_converts_the_old_file_and_keeps_it(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", return_value=True) as confirm:
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 0, cap.text)
+        self.assertIn("Convert the old-format settings", confirm.call_args.args[0])
+        self.assertIn(f"[PASS] converted {self.legacy} to {self.settings}", cap.text)
+        config = cli.parse_config(self.settings)
+        self.assertEqual(config.repos["projects/app"].profile, "team-a")
+        self.assertEqual(config.profiles["team-a"].limit, 2)
+        self.assertEqual(self.legacy.read_text(encoding="utf-8"), self.legacy_text)
+        (copy,) = (self.home / "backups").iterdir()
+        self.assertRegex(copy.name, r"^profiles\.\d{8}T\d{6}Z\.conf$")
+        self.assertEqual(copy.read_text(encoding="utf-8"), self.legacy_text)
+        self.assertIn(f"a copy of the old file is in {copy}", cap.text)
+        self.assertEqual(self.run_setup.call_args.kwargs["settings_path"], self.settings)
+        self.assertEqual(run(["list", "--no-auth-check"])[0], 0)
+
+    def test_setup_with_yes_converts_without_asking(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask") as confirm:
+            rc, _cap = run(["setup", "--yes"])
+        self.assertEqual(rc, 0)
+        confirm.assert_not_called()
+        self.assertIn("team-a", cli.parse_config(self.settings).profiles)
+
+    def test_setup_check_reports_the_old_file_and_writes_nothing(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask") as confirm:
+            rc, cap = run(["setup", "--check"])
+        self.assertEqual(rc, 1)
+        confirm.assert_not_called()
+        self.assertIn(f"[FAIL] Fluffle now keeps settings in config.toml, and {self.legacy}", cap.text)
+        self.assertFalse(self.settings.exists())
+        self.assertFalse((self.home / "backups").exists())
+        self.assertTrue(self.run_setup.call_args.kwargs["check_only"])
+
+    def test_declining_the_conversion_fails_and_writes_nothing(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", return_value=False):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[FAIL] Fluffle now keeps settings in config.toml", cap.text)
+        self.assertIn("Fix the items above", cap.text)
+        self.assertFalse(self.settings.exists())
+        self.assertEqual(self.legacy.read_text(encoding="utf-8"), self.legacy_text)
+
+    def test_a_malformed_old_file_is_reported_and_nothing_is_written(self) -> None:
+        self.legacy.write_text(f"root {self.ws.root}\nprofile team-a many\n", encoding="utf-8")
+        with mock.patch.object(cli.Confirm, "ask", return_value=True):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn(f"[FAIL] could not convert {self.legacy}: line 2: reviews-per-hour", cap.text)
+        self.assertFalse(self.settings.exists())
+        self.assertFalse((self.home / "backups").exists())
+
+
 class DispatchTests(unittest.TestCase):
     def test_cli_module_entry_point_exits_with_main_result(self) -> None:
         with (
             tempfile.TemporaryDirectory() as tmp,
-            mock.patch.object(sys, "argv", ["fluffle", "--config", str(Path(tmp) / "missing.conf"), "check-config"]),
+            mock.patch.object(sys, "argv", ["fluffle", "--config", str(Path(tmp) / "missing.toml"), "check-config"]),
             contextlib.redirect_stderr(io.StringIO()),
             self.assertRaises(SystemExit) as raised,
         ):
@@ -1969,13 +2165,13 @@ class DispatchTests(unittest.TestCase):
 
     def test_missing_settings_are_a_usage_error_with_a_hint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            rc, cap = run(["--config", str(Path(tmp) / "none.conf"), "list"])
+            rc, cap = run(["--config", str(Path(tmp) / "none.toml"), "list"])
         self.assertEqual(rc, 2)
         self.assertIn("fluffle add", cap.errtext)
 
     def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
         ws = Workspace(self)
-        ws.conf.write_text(ws.conf.read_text(encoding="utf-8") + "context from-file\n", encoding="utf-8")
+        ws.append_settings("context from-file\n")
         cmd = mock.Mock(return_value=0)
         with mock.patch.dict(cli.COMMANDS, {"list": cmd}):
             run(ws.argv("list", "--no-auth-check"))

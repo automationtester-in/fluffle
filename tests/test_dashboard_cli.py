@@ -23,6 +23,7 @@ from fluffle import dashboard
 from fluffle.cli import build_parser, main
 from fluffle.config import parse_config
 from fluffle.state import State, utc_iso
+from tests.support import toml_settings
 
 
 class DashboardFixture:
@@ -33,9 +34,11 @@ class DashboardFixture:
         self.base = Path(self._tmp.name).resolve()
         self.code = self.base / "code"
         self.code.mkdir()
-        self.conf = self.base / "profiles.conf"
+        self.conf = self.base / "config.toml"
         self.conf.write_text(
-            f"root {self.code}\nstate {self.base / '.fluffle'}\nprofile team-a 2\nrepo {repo_name} team-a\n",
+            toml_settings(
+                f"root {self.code}\nstate {self.base / '.fluffle'}\nprofile team-a 2\nrepo {repo_name} team-a\n"
+            ),
             encoding="utf-8",
         )
         self.config = parse_config(self.conf)
@@ -361,8 +364,10 @@ class DefaultStateSymlinkTests(unittest.TestCase):
         State(state_b).ensure_profile("team-a")
         link = fx.base / "default-state"
         os.symlink(fx.state.root, link)
-        conf = fx.base / "profiles-default.conf"
-        conf.write_text(f"root {fx.code}\nprofile team-a 2\nrepo projects/app team-a\n", encoding="utf-8")
+        conf = fx.base / "default.toml"
+        conf.write_text(
+            toml_settings(f"root {fx.code}\nprofile team-a 2\nrepo projects/app team-a\n"), encoding="utf-8"
+        )
         with mock.patch("fluffle.cli.user_state_dir", return_value=link):
             config = parse_config(conf)
             state = State(link.resolve())  # what _load opens at startup: A
@@ -432,7 +437,7 @@ class FirstRunSetupTests(unittest.TestCase):
     def test_loaded_settings_that_vanish_keep_setup_closed(self) -> None:
         status, body = self.setup_root(self.serve_handler(settings_loaded=True))
         self.assertEqual(status, 400)
-        self.assertIn("profiles.conf is missing", body)
+        self.assertIn("The settings file is missing", body)
 
     def test_without_loaded_settings_first_run_setup_is_offered(self) -> None:
         status, body = self.setup_root(self.serve_handler())
@@ -458,7 +463,7 @@ class CliTests(unittest.TestCase):
     def test_missing_config_is_a_usage_error(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            rc = main(["--config", str(self.fx.base / "nope.conf"), "check-config"])
+            rc = main(["--config", str(self.fx.base / "nope.toml"), "check-config"])
         self.assertEqual(rc, 2)
 
     def test_history_json_and_last(self) -> None:

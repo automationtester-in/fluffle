@@ -84,12 +84,19 @@ class ScannerTests(unittest.TestCase):
             ".data/team/.ledger",
             ".fluffle/state/data/team/.ledger",
             "profiles.conf",
+            "config.toml",
+            "backups/config.20261222T093015Z.toml",
+            "backups/config.20261222T093015Z-2.toml",
+            "backups/profiles.20261222T093015Z.conf",
+            "backups/settings.20261222T093015Z.ini",
+            "backups/settings.20261222T093015Z",
             "keys/id.pem",
             "runs.csv",
         ]:
             with self.subTest(path=path):
                 self.assertIsNotNone(check_pii.forbidden_path(path))
         self.assertIsNone(check_pii.forbidden_path("src/fluffle/cli.py"))
+        self.assertIsNone(check_pii.forbidden_path("config.example.toml"))
 
     def test_unavailable_explicit_denylist_is_an_environment_error(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

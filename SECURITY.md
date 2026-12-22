@@ -48,8 +48,12 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   CodeRabbit runs Git there.
 - `fluffle review`, `fluffle upstream --repo`, and grouped requests refuse a checkout that contains
   the state folder, because the runner would mount every profile's sign-in and API key files with it.
-- Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/profiles.conf`. Fluffle does not
-  discover a `profiles.conf` in the current directory.
+- Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/config.toml`. Fluffle does not
+  discover a settings file in the current directory. Earlier versions of the settings are kept in
+  `backups/` next to the settings file (`~/.fluffle/backups/` by default) with owner-only modes.
+  Fluffle does not change the permissions of a `backups` folder that already exists. If you keep
+  settings elsewhere next to one, make sure other users cannot write to it: they could replace or
+  remove the backups.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state
   directories and files with owner-only modes on first use, and rewrites `dashboard.html` atomically
   as a private file. `dashboard.html` contains repository names and results.
@@ -60,7 +64,7 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   time and follow Debian's signed archive, not a pin. CI builds the image on its ephemeral runner
   without a shared layer cache and never pushes it.
 - CodeRabbit containers run with memory, CPU and process limits (4 GiB, 2 CPUs and 1,024 processes
-  by default, set by `runner-limits` in `profiles.conf`; `none` turns a limit off). They cap each
+  by default, set by `[runner-limits]` in `config.toml`; `"none"` turns a limit off). They cap each
   container, so they protect a Docker VM only when it has more than the limits allow, and rootless
   Docker enforces them only with delegated cgroup controllers. See
   [sizing](README.md#container-resource-limits).

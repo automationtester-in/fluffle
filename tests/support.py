@@ -5,16 +5,32 @@ Nothing here talks to Docker, GitHub or the network. Tests that need those patch
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
+import tomllib
 import unittest
 from pathlib import Path
 
+from fluffle.config import legacy_document, render_settings
 from fluffle.state import State
 
 
+def toml_settings(text: str) -> str:
+    """Tests describe settings in the compact one-record-per-line form; this renders them as config.toml.
+
+    It uses the same converter as 'fluffle setup', so a test reads exactly what a converted file holds.
+    """
+    return render_settings(legacy_document(text))
+
+
+def toml_path(path: Path) -> str:
+    """A path as a TOML string. ASCII-only JSON would write an emoji as two escapes that TOML refuses."""
+    return json.dumps(str(path), ensure_ascii=False)
+
+
 class Workspace:
-    """A temporary root folder, a profiles.conf that maps repositories, and a state folder."""
+    """A temporary root folder, a config.toml that maps repositories, and a state folder."""
 
     def __init__(self, test: unittest.TestCase, *, limit: int = 2) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -22,16 +38,32 @@ class Workspace:
         self.base = Path(self._tmp.name).resolve()
         self.root = self.base / "code"
         self.root.mkdir()
-        self.conf = self.base / "profiles.conf"
+        self.conf = self.base / "config.toml"
         self.state_dir = self.base / "state"
-        self.conf.write_text(
+        self.lines = (
             f"root {self.root}\nstate {self.state_dir}\nprofile team-a {limit}\nprofile team-b {limit}\n"
-            "repo projects/app team-a\n",
-            encoding="utf-8",
+            "repo projects/app team-a\n"
         )
+        self.write_settings(self.lines)
         self.add_repo("projects/app")
         self.state = State(self.state_dir)
         self.state.ensure_profile("team-a")
+
+    def write_settings(self, lines: str) -> None:
+        """Replace the settings with these compact records, written as TOML."""
+        self.lines = lines
+        self.conf.write_text(toml_settings(lines), encoding="utf-8")
+
+    def append_settings(self, lines: str) -> None:
+        """Add compact records to the settings, written as TOML."""
+        self.write_settings(self.lines + lines)
+
+    def change_settings(self, **values: str) -> str:
+        """Change top-level settings in the saved file and return its new text. Safe for Windows paths."""
+        doc = tomllib.loads(self.conf.read_text(encoding="utf-8"))
+        text = render_settings({**doc, **values})
+        self.conf.write_text(text, encoding="utf-8")
+        return text
 
     def add_repo(self, rel: str) -> Path:
         """Create a folder with the structure of a Git directory (HEAD, objects, refs). No commit is made."""

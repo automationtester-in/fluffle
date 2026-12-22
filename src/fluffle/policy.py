@@ -97,6 +97,15 @@ def overview(state: State) -> str:
     )
 
 
+def summary(state: State) -> str:
+    """One short line for the onboarding table."""
+    try:
+        policy = load(state)
+    except ConfigError as error:
+        return str(error)
+    return policy.describe() if policy else "CodeRabbit only (add offline checks in reviewers.toml)"
+
+
 def onboarding(state: State) -> str:
     info = overview(state)
     runs = state.read_runs(last=1)

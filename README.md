@@ -28,10 +28,11 @@ Every later step is the same.
 
 `fluffle setup`, the `fluffle` home screen, and the dashboard's first-run screen all point to
 `fluffle add <repo>` as the next step. `fluffle add` asks before it writes any settings and offers
-CodeRabbit sign-in for a new profile. It picks the profile from the repository's GitHub owner
-through `gh`; without a signed-in GitHub CLI or a GitHub `origin`, add `--profile NAME`.
+CodeRabbit sign-in for a new profile. `--profile` is optional: Fluffle names the profile after the
+repository's GitHub owner when `gh` is signed in to that account or one of its organizations.
+Without a signed-in GitHub CLI or a GitHub `origin`, add `--profile NAME`.
 Prefer a browser? After `fluffle setup`, run
-`fluffle dash --serve --open` and use **Provider setup**; it writes the same `profiles.conf`.
+`fluffle dash --serve --open` and use **Provider setup**; it writes the same `config.toml`.
 
 ## Install
 
@@ -98,15 +99,15 @@ Use `fluffle --docker-context <context> doctor` to check a particular context.
 
 ### Where settings live
 
-The default settings file is `~/.fluffle/profiles.conf` on macOS, Linux, and Windows.
+The default settings file is `~/.fluffle/config.toml` on macOS, Linux, and Windows.
 Fluffle checks `--config`, then `FLUFFLE_CONFIG`, then this default. It does not discover a
-`profiles.conf` in the current directory. `fluffle setup --check` and `fluffle doctor` print the
+settings file in the current directory. `fluffle setup --check` and `fluffle doctor` print the
 effective settings path; setup checks that selected file and uses its Docker context.
 Fluffle stores reports, credentials and quota data in `~/.fluffle/state` by default.
-Set `--state-dir`, `FLUFFLE_STATE_DIR` or the `state` record to override it, in that order.
+Set `--state-dir`, `FLUFFLE_STATE_DIR` or the `state` setting to override it, in that order.
 
-The `root` record in `profiles.conf` is the parent directory for the repositories you review.
-If you move that directory, update `root` and keep each `repo` path relative to it. You can
+The `root` setting in `config.toml` is the parent directory for the repositories you review.
+If you move that directory, update `root` and keep each repository path relative to it. You can
 move the Fluffle source checkout independently of this setting.
 
 Commands that take a repository path (`add`, `review`, `batch` jobs, `request start`, and
@@ -122,7 +123,8 @@ is taken from the current directory if that folder exists there, otherwise from 
 - Remotes through SSH aliases (for example `git@github-work:team/app`) are resolved with `ssh -G`, so a second account behind an alias works. An `https://` remote is matched on its literal host only, because git does not use SSH aliases for HTTPS.
 - For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. Use only accounts you are entitled to use. CodeRabbit decides what each account may review and applies its limits per developer. A name not already configured creates a new profile instead.
 - `--profile` is an explicit onboarding choice. Fluffle does not switch profiles automatically. For a one-run choice without changing the repository mapping, use `fluffle review <repo> --profile NAME`.
-- `profiles.conf` is changed only after you confirm. A `.bak` copy is kept, and the change is reverted if the new file does not parse.
+- `config.toml` is changed only after you confirm, and only if the new version parses. Before each change, Fluffle keeps a copy of the previous version in `backups/` next to the settings file (`~/.fluffle/backups/` by default) under a timestamped name, such as `config.20261222T093015Z.toml`. Fluffle never deletes backups; remove old ones yourself.
+- A repository that is already mapped keeps its profile: `fluffle add` with a different `--profile` stops before asking anything. To move it, change its profile on the dashboard or move it to another profile's `repos` in `config.toml`.
 - CodeRabbit's own sign-in is separate. The browser decides which CodeRabbit account is used, so check it when the sign-in page opens.
 
 ## Review a saved change with several profiles
@@ -275,7 +277,7 @@ after the repository path. Put CodeRabbit options such as `--base`, `--dir`, and
 fluffle review ~/code/app --base main --dir src --dry-run
 fluffle review --profile team-b ~/code/app --uncommitted
 fluffle review ~/code/app --uncommitted --wait
-fluffle --config ~/settings/profiles.conf list --json
+fluffle --config ~/settings/config.toml list --json
 ```
 
 ### Shell completions
@@ -321,7 +323,7 @@ and runner evidence keep the underlying result for each attempt.
 
 | Variable | Purpose |
 |---|---|
-| `FLUFFLE_CONFIG` | Path to profiles.conf |
+| `FLUFFLE_CONFIG` | Path to the settings file (default: `~/.fluffle/config.toml`) |
 | `FLUFFLE_STATE_DIR` | State directory (default: `~/.fluffle/state`) |
 | `FLUFFLE_DOCKER_CONTEXT` | Docker context, e.g. `colima-<profile>` or `desktop-linux` |
 | `FLUFFLE_CODERABBIT_API_KEY` | CodeRabbit API key for `review` and `batch` when `--api-key-file` is not given |
@@ -331,7 +333,7 @@ and runner evidence keep the underlying result for each attempt.
 
 Several reviews can run at once, and different profiles run in parallel. Two separate rules apply:
 
-- **Concurrency (batch only, always on):** within one `fluffle batch`, at most N jobs run at the same time for a profile, where N is the number in the profile's `profile` record, and at most `--jobs` run overall.
+- **Concurrency (batch only, always on):** within one `fluffle batch`, at most N jobs run at the same time for a profile, where N is the profile's `reviews-per-hour`, and at most `--jobs` run overall.
 - **Rolling-hour target (all reviews):** each container records its start under a file lock on the profile's ledger, so the count is exact. Without `--wait`, Fluffle warns at the target and submits anyway. With `--wait`, it waits for a free slot.
 
 Workers take turns across profiles with available capacity, skipping full profiles. Each profile’s jobs are assigned in file order. The summary follows file order even when reviews finish out of order.
@@ -360,7 +362,7 @@ Three user journeys cover a busy profile and a one-off profile choice.
 
 **A full profile, with `--wait`.** The host waits, and the dashboard shows its position among reviews waiting for that profile. When a slot opens, the review starts. The container checks the ledger again under its lock. If another review took the last slot in between, the container refuses without running CodeRabbit, and the runner prints `Another review took the last slot. Waiting again...` and waits again. A refused attempt is not recorded, so the run index has one row for the review that actually ran.
 
-**A one-run profile override (`--profile NAME`).** The review runs on the named profile, and the repository's mapping in `profiles.conf` does not change, so the next run uses the mapped profile again. The override uses the selected profile’s hourly target and provider account. Nothing falls back to another profile automatically.
+**A one-run profile override (`--profile NAME`).** The review runs on the named profile, and the repository's mapping in `config.toml` does not change, so the next run uses the mapped profile again. The override uses the selected profile’s hourly target and provider account. Nothing falls back to another profile automatically.
 
 ```bash
 fluffle review --profile team-b ~/code/app --uncommitted
@@ -368,41 +370,55 @@ fluffle review --profile team-b ~/code/app --uncommitted
 
 On the dashboard, a start shows as accepted only after the container prints its admission line. If the launch fails or CodeRabbit refuses it, the dashboard shows the runner’s reason.
 
-## Configure profiles.conf
+## Configure config.toml
 
-```text
-# root: relative to this file if not absolute
-root /path/to/your/code
-# profile <name> <target per rolling hour>
-profile team-a 20
-# repo <path under root> <profile>
-repo projects/service-one team-a
+Settings are [TOML](https://toml.io). [config.example.toml](https://github.com/automationtester-in/fluffle/blob/main/config.example.toml) describes every setting.
+
+```toml
+# relative to this file if not absolute
+root = "/path/to/your/code"
+
+[profiles.team-a]
+reviews-per-hour = 3          # target per rolling hour
+repos = [                     # paths under root
+  "projects/service-one",
+]
 ```
 
-Comments must be on their own line; a `#` after a value becomes part of the value.
+On Windows, write paths in single quotes (`root = 'C:\code'`) or with forward slashes
+(`root = "C:/code"`). In double quotes, TOML reads a backslash as the start of an escape.
+
+Fluffle rewrites the file whenever it saves a change: profiles and repositories are sorted, and
+comments are not kept. The previous version is always kept in `backups/` next to the file.
+
+**Settings from an older Fluffle.** Earlier builds used a line-based `profiles.conf`. If
+`~/.fluffle/config.toml` is missing and `~/.fluffle/profiles.conf` exists, Fluffle asks you to run
+`fluffle setup`, which converts it. The old file stays in place for older builds that share the
+folder, and a copy goes into `backups/`. For a file elsewhere, run
+`fluffle --config <its folder>/config.toml setup`, then point `--config` or `FLUFFLE_CONFIG` at
+that `config.toml`.
 
 - Profile names start with a letter, digit, or `_`, then use letters, digits, `-`, and `_` (64 characters at most). Fluffle
   refuses two names that differ only in case, because macOS and Windows defaults would give them
   one credential folder and one report folder. The name `evidence`, in any letter case, is reserved for Fluffle's
   review evidence. Stop active reviews for the existing profile before migrating it. Rename the
-  profile in `profiles.conf` and its repository
-  mappings, then copy `secrets/<original-name>` to `secrets/<new-name>` using the exact spelling
+  profile's `[profiles.NAME]` table in `config.toml` (or, before `fluffle setup` converts it, its lines in `profiles.conf`), then copy `secrets/<original-name>` to `secrets/<new-name>` using the exact spelling
   chosen for the new profile. Create `data/<new-name>` with owner-only access and copy the old
   profile's `.ledger` and `.coderabbit-limit.json`, if present, into it to preserve quota history.
   Use the original profile's exact spelling to locate those files. Keep existing reports and
   structured evidence at their original paths so the run index can still find them. New reviews
   use `data/<new-name>`. Saved grouped requests still name the original
   profile and cannot be retried after that profile is renamed.
-- Optional records: `state <folder>` for the state folder and `context <name>` for the Docker
-  context. Command-line options and environment variables override both.
-- Optional record: `runner-limits` sets the memory, CPU and process limits of CodeRabbit
+- Optional settings: `state = "<folder>"` for the state folder and `context = "<name>"` for the
+  Docker context. Command-line options and environment variables override both.
+- Optional table: `[runner-limits]` sets the memory, CPU and process limits of CodeRabbit
   containers. See [container resource limits](#container-resource-limits).
+- Fluffle refuses unknown settings and values of the wrong type, and names the setting to fix.
 
-- Each repository appears once and maps to one profile.
+- Each repository appears once, under one profile.
 - Paths must stay under `root`. `..`, absolute paths, and drive letters are rejected.
-- Fluffle writes a `root-json` record only when a configured root needs escaping, such as a path with trailing spaces or line breaks. Existing `root` values remain literal.
-- `profiles.conf` is git-ignored because it names your repositories. Only `profiles.conf.example` is committed.
-- You can keep `profiles.conf` and the state directory outside the repository. Set `--config` and `--state-dir`.
+- `config.toml` is git-ignored because it names your repositories. Only `config.example.toml` is committed.
+- You can keep `config.toml` and the state directory outside the repository. Set `--config` and `--state-dir`.
 
 ### Container resource limits
 
@@ -410,16 +426,19 @@ Every CodeRabbit container that `review`, `login`, `upstream` and `usage` start 
 memory, CPU and process limits. The defaults are 4 GiB of memory (`--memory=4g`), 2 CPUs
 (`--cpus=2`) and 1,024 processes and threads (`--pids-limit=1024`). A normal review uses far less;
 the limits cap what one runaway container can take. They protect the rest of the Docker VM only when
-they are lower than what the VM has, so see the sizing notes below. To change them, add one `runner-limits` line to `profiles.conf` with any of the three keys:
+they are lower than what the VM has, so see the sizing notes below. To change them, add a `[runner-limits]` table to `config.toml` with any of the three keys:
 
-```text
-runner-limits memory=6g cpus=4 pids=2048
+```toml
+[runner-limits]
+memory = "6g"
+cpus = 4
+pids = 2048
 ```
 
 - `memory` is a whole number of megabytes or gigabytes, such as `3072m` or `6g` (at least `6m`).
 - `cpus` is a number of CPUs from `0.01`, with at most two decimals, such as `1.5`.
 - `pids` is a positive whole number of processes and threads.
-- `none` turns that limit off, for example `runner-limits memory=none`. Keys you leave out keep
+- `"none"` turns that limit off, for example `memory = "none"`. Keys you leave out keep
   their defaults. Fluffle refuses any other value before it starts a container. `fluffle review
   --dry-run` prints the flags.
 
@@ -432,7 +451,7 @@ Size the limits for the Docker VM, not the computer:
 - **Docker Desktop** sets the VM's CPUs and memory under Settings → Resources. Keep `cpus` at or
   below the VM's CPU count.
 - A Docker VM or host with **one CPU** refuses `--cpus=2` with `range of CPUs is from 0.01 to 1.00`.
-  Set `runner-limits cpus=1`, or give the VM more CPUs.
+  Set `cpus = 1` under `[runner-limits]`, or give the VM more CPUs.
 - **Rootless Docker** (the remote worker) applies the limits only when systemd delegates the
   cgroup v2 `memory`, `cpu` and `pids` controllers to the user; otherwise Docker warns and runs
   without them.
@@ -530,13 +549,13 @@ for building and verifying distributions before publishing.
 - **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait for the reset; CodeRabbit's limit applies to the account.
 - **Local hourly target reached:** Fluffle warns and submits anyway. Add `--wait` to wait for a slot instead.
 - **HEAD moved (exit 77):** the checkout changed after the review started. Run it again.
-- **`has no profile mapping`:** add one `repo <path> <profile>` line to `profiles.conf`.
+- **`has no profile mapping`:** run `fluffle add <repo>`, or add the path to a profile's `repos` in `config.toml`.
 - **`Too many files` from CodeRabbit:** narrow the scope with `--base`, `--dir`, or a single commit. The runner warns when a scope exceeds 150 files.
 - **Review failed on a repository without commits.** Create the first commit or pass `--preflight` to refuse the run before starting a container.
 - **A large review fails with exit 137 or `Killed` in its log:** the container probably hit its
   memory limit. Raise `memory` in [`runner-limits`](#container-resource-limits), or narrow the scope.
 - **`range of CPUs is from 0.01 to 1.00`:** the Docker VM has fewer CPUs than `runner-limits` asks
-  for. Set `runner-limits cpus=1` or give the VM more CPUs.
+  for. Set `cpus = 1` under `[runner-limits]` in `config.toml`, or give the VM more CPUs.
 - **Ledger and run index disagree:** the ledger is written by the container when a review starts. The run index is written by the host when a run ends. A run that fails before the container starts appears in neither.
 
 ## License

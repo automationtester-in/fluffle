@@ -17,6 +17,7 @@ from pathlib import Path
 
 from fluffle.config import parse_config
 from fluffle.state import State, file_lock, make_request_id
+from tests.support import toml_settings
 
 
 def _row(index: int, profile: str) -> dict[str, str]:
@@ -96,10 +97,12 @@ class ConcurrentRunIndexTests(unittest.TestCase):
     def test_config_allows_several_profiles_with_their_own_repositories(self) -> None:
         base = Path(self._tmp.name)
         (base / "code").mkdir()
-        conf = base / "profiles.conf"
+        conf = base / "config.toml"
         conf.write_text(
-            f"root {base / 'code'}\nprofile team-a 3\nprofile team-b 3\n"
-            "repo projects/one team-a\nrepo projects/two team-b\n",
+            toml_settings(
+                f"root {base / 'code'}\nprofile team-a 3\nprofile team-b 3\n"
+                "repo projects/one team-a\nrepo projects/two team-b\n"
+            ),
             encoding="utf-8",
         )
         cfg = parse_config(conf)

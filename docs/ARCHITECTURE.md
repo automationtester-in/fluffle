@@ -57,7 +57,7 @@ Only `--write-repo` makes the selected repository writable.
 | Module | Responsibility | Notes |
 |---|---|---|
 | `cli.py` | argument parsing, each command, the front page, error-to-exit-code mapping | The argument parser supplies help and shell completion before loading profile settings. |
-| `config.py` | `profiles.conf` parser | Records: `root`, escaped `root-json`, `state`, `context`, `profile`, `repo`, `runner-limits`. Errors name the line. |
+| `config.py` | `config.toml` reader and writer, `profiles.conf` converter | Settings: `root`, `state`, `context`, `[runner-limits]`, `[profiles.NAME]` with `reviews-per-hour` and `repos`. Errors name the setting. Writes render a fixed, sorted order. The old line parser is used only to convert. |
 | `review.py` | one review from start to result | `select_repo` is the only place a repository is matched to a profile. `_wait_for_slot` only runs with `--wait`. |
 | `batch.py` | jobs file parser and per-profile concurrency | Bounds concurrent jobs within one batch, globally and per profile. Standalone reviews have no global cap. |
 | `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per profile. |
@@ -66,7 +66,7 @@ Only `--write-repo` makes the selected repository writable.
 | `gitenv.py` | environment for Git commands in checkouts Fluffle does not own | Removes `GIT_DIR`, `GIT_WORK_TREE`, and similar variables, and pins Git settings that start programs (see [Security model](#security-model)). |
 | `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
-| `onboard.py` | GitHub identity, remote parsing, `profiles.conf` writes | `gh` is the only source of identity. Writes keep a `.bak` and roll back if the result does not parse. |
+| `onboard.py` | GitHub identity, remote parsing, settings writes | `gh` is the only source of identity. A write is validated first, then the previous file is copied to a new timestamped file in `backups/` before the settings are replaced; the backup is removed again only if the settings provably did not change. |
 | `policy.py` | private review policy (`reviewers.toml`), snapshots, frozen diffs, `CheckSet` | Optional and advisory. Images must be pinned by ID; repository-supplied commands are rejected. |
 | `scanners.py` | fixed arguments and output parsers per optional scanner | Findings are normalized to path, line and rule; unparseable output is a failed check, not a pass. |
 | `admission.py` | cross-process admission against CPU and free memory | Explains each wait and resumes when capacity returns. |
@@ -78,7 +78,7 @@ Only `--write-repo` makes the selected repository writable.
 
 ## Files on disk
 
-State folder (default `~/.fluffle/state`, or the `state` record in `profiles.conf`):
+State folder (default `~/.fluffle/state`, or the `state` setting in `config.toml`):
 
 ```
 secrets/<profile>/home/     CodeRabbit login for one profile. Read-only into review containers.
@@ -114,7 +114,7 @@ The grouped request store uses a hidden state namespace so every valid profile n
 available. On upgrade, `records`, `runs`, `packs`, and the lock move from the former
 `data/requests` store; any profile reports or ledger files in that directory stay in place.
 
-Settings folder (default `~/.fluffle`): `profiles.conf`.
+Settings folder (default `~/.fluffle`): `config.toml`, its lock file, and `backups/` (every earlier version of the settings, owner-only, never deleted by Fluffle). A pre-release `profiles.conf` may remain there for older builds; once `config.toml` exists, Fluffle ignores it.
 
 Everything under `secrets/` is credential material. Review containers mount it read-only. `login`
 and `upstream` use a temporary writable copy, and `status --show-account` prints the account
@@ -170,8 +170,8 @@ Removal records are written even when a later prune stage fails.
 - Containers run with `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited tmpfs,
   and the host user's UID on POSIX. They have unrestricted network access, which CodeRabbit
   needs. Review, login, upstream and usage containers get `--memory`, `--cpus` and `--pids-limit`
-  from `docker.limit_args` (4 GiB, 2 CPUs and 1,024 processes by default; the `runner-limits` record
-  in `profiles.conf` overrides or turns each off). The short `status` probe and `coderabbit-version`
+  from `docker.limit_args` (4 GiB, 2 CPUs and 1,024 processes by default; the `[runner-limits]` table
+  in `config.toml` overrides or turns each off). The short `status` probe and `coderabbit-version`
   check run without them. The hardening protects the host from the container; it does not stop the CodeRabbit CLI from sending source to CodeRabbit,
   which is its job.
 - Git config trust model. Fluffle trusts your Git installation, your system and global Git config,
@@ -327,7 +327,7 @@ enabling Retry and keeps the original run ID, report and log.
 - macOS and Linux use the POSIX file modes and user IDs. Windows has no POSIX modes; the
   state folder is protected by the user's profile permissions; disk encryption is recommended.
 - Docker Desktop, Colima and Docker Engine all work with `--docker-context` (or `context` in
-  `profiles.conf`).
+  `config.toml`).
 
 ## Testing
 

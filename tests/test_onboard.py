@@ -1,4 +1,4 @@
-"""Onboarding: GitHub remote parsing, owner matching, the profiles.conf write, and the 'fluffle add' flow."""
+"""Onboarding: GitHub remote parsing, owner matching, the settings writes and backups, and the 'fluffle add' flow."""
 
 from __future__ import annotations
 
@@ -14,7 +14,8 @@ from unittest import mock
 
 from fluffle import onboard
 from fluffle.cli import main
-from fluffle.config import ConfigError, parse_config
+from fluffle.config import ConfigError, parse_config, parse_legacy_config
+from tests.support import toml_path, toml_settings
 
 IDENTITY = onboard.GhIdentity(login="Alice", orgs=frozenset({"acme-labs"}))
 
@@ -138,8 +139,19 @@ class ConfigWriteTests(unittest.TestCase):
         self.root = self.base / "code"
         (self.root / "app" / ".git").mkdir(parents=True)
         (self.root / "other" / ".git").mkdir(parents=True)
-        self.conf = self.base / "profiles.conf"
-        self.conf.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8", newline="\n")
+        self.conf = self.base / "config.toml"
+        self.lines = f"root {self.root}\nprofile team 2\n"
+        self.conf.write_text(toml_settings(self.lines), encoding="utf-8", newline="\n")
+
+    def backups(self) -> list[Path]:
+        folder = self.base / "backups"
+        return sorted(folder.iterdir()) if folder.is_dir() else []
+
+    def write(self, lines: str) -> str:
+        """Write compact records as TOML settings and return the text."""
+        text = toml_settings(lines)
+        self.conf.write_text(text, encoding="utf-8", newline="\n")
+        return text
 
     def test_atomic_write_applies_private_mode_on_posix(self) -> None:
         target = self.base / "posix-mode.conf"
@@ -167,16 +179,15 @@ class ConfigWriteTests(unittest.TestCase):
         fake_os.chmod.assert_not_called()
 
     def test_non_utf8_settings_are_a_config_error_not_a_traceback(self) -> None:
-        self.conf.write_bytes(f"root {self.root}\n".encode() + b"profile \xff 2\n")
-        with self.assertRaisesRegex(ConfigError, "profiles.conf is not valid UTF-8"):
+        self.conf.write_bytes(toml_settings(self.lines).encode() + b"# \xff\n")
+        with self.assertRaisesRegex(ConfigError, "settings file is not valid UTF-8"):
             onboard.add_profile(self.conf, "new", 3)
-        with self.assertRaisesRegex(ConfigError, "profiles.conf is not valid UTF-8"):
+        with self.assertRaisesRegex(ConfigError, "settings file is not valid UTF-8"):
             onboard.add_mapping(self.conf, "team", 2, "app")
 
     def test_profile_publish_hook_refuses_a_setting_changed_during_the_write(self) -> None:
-        original = self.conf.read_text(encoding="utf-8") + "context ctx-a\n"
-        self.conf.write_text(original, encoding="utf-8", newline="\n")
-        changed = original.replace("context ctx-a", "context ctx-b")
+        original = self.write(self.lines + "context ctx-a\n")
+        changed = original.replace('context = "ctx-a"', 'context = "ctx-b"')
         seen: list[str | None] = []
 
         def validate(current) -> None:
@@ -186,12 +197,13 @@ class ConfigWriteTests(unittest.TestCase):
                 # write refuse before publication, whichever check sees the edit first.
                 self.conf.write_text(changed, encoding="utf-8", newline="\n")
             if current.docker_context != "ctx-a":
-                raise ConfigError("the Docker context changed in profiles.conf")
+                raise ConfigError("the Docker context changed in the settings file")
 
         with self.assertRaises(ConfigError):
             onboard.add_profile(self.conf, "fresh", 3, validate_config=validate)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), changed)
-        self.assertNotIn("profile fresh", self.conf.read_text(encoding="utf-8"))
+        self.assertNotIn("fresh", self.conf.read_text(encoding="utf-8"))
+        self.assertEqual(self.backups(), [])
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_validate_config_source_rejects_a_symlink_loop(self) -> None:
@@ -205,25 +217,24 @@ class ConfigWriteTests(unittest.TestCase):
         source = self.base / "settings-loop.conf"
         source.symlink_to(source.name)
         with self.assertRaisesRegex(ConfigError, "cannot resolve settings path"):
-            parse_config(source, text=f"root {self.root}\nprofile team 2\n")
+            parse_config(source, text=toml_settings(self.lines))
 
-    def test_config_write_validation_failure_does_not_roll_back_an_unrelated_backup(self) -> None:
-        backup = self.conf.with_name(self.conf.name + ".bak")
-        backup.unlink(missing_ok=True)
+    def test_config_write_validation_failure_keeps_other_backups_and_removes_its_own(self) -> None:
+        folder = self.base / "backups"
+        folder.mkdir()
+        unrelated = folder / "config.20000101T000000Z.toml"
+        unrelated.write_text("operator backup\n", encoding="utf-8", newline="\n")
         original = self.conf.read_text(encoding="utf-8")
 
-        def create_unrelated_backup_then_fail() -> None:
-            backup.write_text("operator backup\n", encoding="utf-8", newline="\n")
+        def fail() -> None:
             raise ConfigError("settings target changed")
 
         with self.assertRaisesRegex(ConfigError, "settings target changed"):
             onboard._write_config(
-                self.conf,
-                original,
-                original + "profile other 2\n",
-                before_publish=create_unrelated_backup_then_fail,
+                self.conf, original, toml_settings(self.lines + "profile other 2\n"), before_publish=fail
             )
-        self.assertEqual(backup.read_text(encoding="utf-8"), "operator backup\n")
+        self.assertEqual(self.backups(), [unrelated])
+        self.assertEqual(unrelated.read_text(encoding="utf-8"), "operator backup\n")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
 
     def require_hard_links(self) -> None:
@@ -298,7 +309,7 @@ class ConfigWriteTests(unittest.TestCase):
             mock.patch.object(onboard, "_rename_no_replace", side_effect=OSError("rename failed")),
             mock.patch.object(Path, "unlink", fail_temporary_cleanup),
             mock.patch("builtins.print") as warning,
-            self.assertRaisesRegex(OSError, "rename failed"),
+            self.assertRaisesRegex(ConfigError, "rename failed"),
         ):
             onboard._write_atomic(fresh, f"root {self.root}\n", require_absent=True)
         self.assertFalse(fresh.exists())
@@ -330,11 +341,14 @@ class ConfigWriteTests(unittest.TestCase):
         real_unlink(staged[0])
 
     def test_new_profile_and_repo_are_appended_and_backed_up(self) -> None:
-        self.assertTrue(onboard.add_mapping(self.conf, "newprof", 4, "app"))
+        original = self.conf.read_text(encoding="utf-8")
+        backup = onboard.add_mapping(self.conf, "newprof", 4, "app")
         config = parse_config(self.conf)
         self.assertEqual(config.profiles["newprof"].limit, 4)
         self.assertEqual(config.repos["app"].profile, "newprof")
-        self.assertTrue(self.conf.with_name("profiles.conf.bak").is_file())
+        self.assertEqual(self.backups(), [backup])
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
+        self.assertRegex(backup.name, r"^config\.\d{8}T\d{6}Z\.toml$")
 
     def test_resolve_repo_preserves_redundant_relative_tilde_prefix(self) -> None:
         repo = self.root / "~" / "app"
@@ -459,20 +473,6 @@ class ConfigWriteTests(unittest.TestCase):
             onboard._rename_no_replace(source, destination)
         renameat2.assert_called_once_with(-100, os.fsencode(source), -100, os.fsencode(destination), 1)
 
-    @unittest.skipIf(os.name == "nt", "Windows provides no-replace semantics through os.rename")
-    def test_first_run_fails_without_publishing_when_no_no_replace_primitive_exists(self) -> None:
-        import ctypes
-
-        missing = self.base / "first-run-no-primitive.conf"
-        with (
-            mock.patch.object(onboard.os, "link", side_effect=OSError("hard links unavailable")),
-            mock.patch.object(onboard.sys, "platform", "unsupported"),
-            mock.patch.object(ctypes, "CDLL", return_value=object()),
-            self.assertRaisesRegex(OSError, "no-replace publication"),
-        ):
-            onboard.ensure_config_root(missing, self.root)
-        self.assertFalse(missing.exists())
-
     def test_ensure_config_root_refuses_a_missing_or_relative_root(self) -> None:
         fresh = self.base / "bad-root.conf"
         with self.assertRaisesRegex(ConfigError, "absolute path"):
@@ -530,11 +530,13 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_same_mapping_twice_changes_nothing(self) -> None:
         onboard.add_mapping(self.conf, "team", 2, "app")
-        self.assertFalse(onboard.add_mapping(self.conf, "team", 2, "app"))
+        before = self.backups()
+        self.assertIsNone(onboard.add_mapping(self.conf, "team", 2, "app"))
+        self.assertEqual(self.backups(), before)
 
     def test_repo_mapped_to_another_profile_is_not_moved(self) -> None:
         onboard.add_mapping(self.conf, "team", 2, "app")
-        with self.assertRaises(ConfigError):
+        with self.assertRaisesRegex(ConfigError, "already mapped to profile 'team'.*To move it"):
             onboard.add_mapping(self.conf, "other", 2, "app")
 
     def test_invalid_profile_name_is_refused(self) -> None:
@@ -546,7 +548,9 @@ class ConfigWriteTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name, onboard.add_profile(self.conf, name, 2).profiles)
         onboard.add_mapping(self.conf, "_team", 2, "app")
-        self.assertIn("profile _team 2", self.conf.read_text(encoding="utf-8"))
+        self.assertIn(
+            '[profiles._team]\nreviews-per-hour = 2\nrepos = [\n  "app",\n]', self.conf.read_text(encoding="utf-8")
+        )
         for name in ("-team", "-1", "--", "-h"):
             with self.subTest(name=name), self.assertRaisesRegex(ConfigError, "profile names cannot start with '-'"):
                 onboard.add_mapping(self.conf, name, 2, "app")
@@ -555,10 +559,8 @@ class ConfigWriteTests(unittest.TestCase):
         result = onboard.add_profile(self.conf, "new_profile", 5)
         self.assertEqual(result.profiles["new_profile"].limit, 5)
         self.assertEqual(result.repos, {})
-        self.assertEqual(
-            self.conf.with_name("profiles.conf.bak").read_text(encoding="utf-8"),
-            f"root {self.root}\nprofile team 2\n",
-        )
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(encoding="utf-8"), toml_settings(self.lines))
 
     def test_add_profile_rejects_duplicate_name_invalid_name_and_bad_limit(self) -> None:
         for name, limit in [
@@ -579,7 +581,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_add_profile_rejects_a_settings_source_symlink_loop(self) -> None:
-        source = self.root / "profiles-alias.conf"
+        source = self.root / "settings-alias.toml"
         source.symlink_to(source.name)
         with self.assertRaisesRegex(ConfigError, "settings file changed"):
             onboard.add_profile(self.conf, "new_profile", 5, expected_source=source)
@@ -628,13 +630,13 @@ class ConfigWriteTests(unittest.TestCase):
         self.assertEqual(set(read_ids), {write_id}, "the profile read and publication share one lock acquisition")
 
         original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak").read_bytes()
+        backups = self.backups()
         real_parse = onboard.parse_config
 
         def reject_rendered(path: Path, *, text: str | None = None):
-            if text and "profile newer 2" in text:
+            if text and "[profiles.newer]" in text:
                 self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-                self.assertEqual(self.conf.with_name("profiles.conf.bak").read_bytes(), backup)
+                self.assertEqual(self.backups(), backups)
                 raise ConfigError("bad rendered config")
             return real_parse(path, text=text)
 
@@ -642,34 +644,43 @@ class ConfigWriteTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 onboard.add_profile(self.conf, "newer", 2)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertEqual(self.conf.with_name("profiles.conf.bak").read_bytes(), backup)
-
-    def test_add_mapping_preserves_lone_cr_when_appending(self) -> None:
-        self.conf.write_bytes(f"root {self.root}\rprofile team 2\r".encode())
-        self.assertTrue(onboard.add_mapping(self.conf, "team", 2, "app"))
-        contents = self.conf.read_bytes()
-        self.assertIn(b"repo app team\r", contents)
-        self.assertNotIn(b"\n", contents)
+        self.assertEqual(self.backups(), backups)
 
     def test_set_mapping_edits_only_matching_repo_and_accepts_spaces(self) -> None:
         spaced = self.root / "my app"
         (spaced / ".git").mkdir(parents=True)
-        original = f"# keep this\nroot {self.root}\nprofile team 2\nprofile other 3\nrepo app team\nrepo my app team\n"
-        self.conf.write_text(original, encoding="utf-8", newline="\n")
+        self.write(self.lines + "profile other 3\nrepo app team\nrepo my app team\n")
         result = onboard.set_mapping(self.conf, "my app", "other", "team")
         self.assertEqual(result.repos["my app"].profile, "other")
         self.assertEqual(
-            self.conf.read_text(encoding="utf-8"), original.replace("repo my app team", "repo my app other")
+            self.conf.read_text(encoding="utf-8"),
+            toml_settings(self.lines + "profile other 3\nrepo app team\nrepo my app other\n"),
         )
+
+    def test_writes_sort_profiles_and_repositories_and_drop_comments(self) -> None:
+        (self.root / "b-app" / ".git").mkdir(parents=True)
+        self.conf.write_text(
+            f"# a comment\nroot = {toml_path(self.root)}\n[profiles.zeta]\n"
+            'reviews-per-hour = 2\nrepos = ["other", "app"]\n'
+            "[profiles.Alpha]\nreviews-per-hour = 1\n",
+            encoding="utf-8",
+        )
+        onboard.add_mapping(self.conf, "beta", 3, "b-app")
+        text = self.conf.read_text(encoding="utf-8")
+        self.assertNotIn("# a comment", text)
+        self.assertLess(text.index("[profiles.Alpha]"), text.index("[profiles.beta]"))
+        self.assertLess(text.index("[profiles.beta]"), text.index("[profiles.zeta]"))
+        self.assertIn('repos = [\n  "app",\n  "other",\n]', text)
+        self.assertIn("[profiles.Alpha]\nreviews-per-hour = 1\nrepos = []", text)
 
     def test_set_mapping_adds_unmapped_record_and_is_idempotent(self) -> None:
         changed = onboard.set_mapping(self.conf, "app", "team", None)
         self.assertEqual(changed.repos["app"].profile, "team")
         before = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak").read_bytes()
+        backups = self.backups()
         onboard.set_mapping(self.conf, "app", "team", "team")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
-        self.assertEqual(self.conf.with_name("profiles.conf.bak").read_bytes(), backup)
+        self.assertEqual(self.backups(), backups)
 
     @unittest.skipIf(os.name == "nt", "POSIX symlink replacement")
     def test_set_mapping_rejects_a_checkout_symlink_changed_after_inspection(self) -> None:
@@ -687,22 +698,23 @@ class ConfigWriteTests(unittest.TestCase):
         current.symlink_to(self.root / "app", target_is_directory=True)
         expected = str(current.resolve())
         before = self.conf.read_text(encoding="utf-8")
-        real_write_atomic = onboard._write_atomic
+        real_write_backup = onboard._write_backup
         repointed = []
 
-        def repoint_after_backup_is_staged(path: Path, text: str, *args, **kwargs) -> None:
-            real_write_atomic(path, text, *args, **kwargs)
+        def repoint_after_backup_is_staged(path: Path, text: str) -> Path:
+            backup = real_write_backup(path, text)
             if not repointed:
                 repointed.append(path)
                 current.unlink()
                 current.symlink_to(self.root / "other", target_is_directory=True)
+            return backup
 
-        with mock.patch.object(onboard, "_write_atomic", side_effect=repoint_after_backup_is_staged):
+        with mock.patch.object(onboard, "_write_backup", side_effect=repoint_after_backup_is_staged):
             with self.assertRaisesRegex(ConfigError, "checkout changed"):
                 onboard.set_mapping(self.conf, "current", "team", None, expected_checkout=expected)
         self.assertEqual(len(repointed), 1, "the symlink must be repointed during staging")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
-        self.assertFalse(self.conf.with_name("profiles.conf.bak").exists())
+        self.assertEqual(self.backups(), [])
 
     @unittest.skipIf(os.name == "nt", "POSIX symlink replacement")
     def test_set_mapping_refuses_a_root_symlink_repointed_while_staging(self) -> None:
@@ -710,31 +722,32 @@ class ConfigWriteTests(unittest.TestCase):
             (self.base / name / "app" / ".git").mkdir(parents=True)
         current = self.base / "current"
         current.symlink_to(self.base / "A", target_is_directory=True)
-        self.conf.write_text(f"root {current}\nprofile team 2\n", encoding="utf-8", newline="\n")
+        self.write(f"root {current}\nprofile team 2\n")
         expected = str((current / "app").resolve())
         before = self.conf.read_text(encoding="utf-8")
-        real_write_atomic = onboard._write_atomic
+        real_write_backup = onboard._write_backup
         repointed = []
 
-        def repoint_after_backup_is_staged(path: Path, text: str, *args, **kwargs) -> None:
-            real_write_atomic(path, text, *args, **kwargs)
+        def repoint_after_backup_is_staged(path: Path, text: str) -> Path:
+            backup = real_write_backup(path, text)
             if not repointed:
                 repointed.append(path)
                 current.unlink()
                 current.symlink_to(self.base / "B", target_is_directory=True)
+            return backup
 
-        with mock.patch.object(onboard, "_write_atomic", side_effect=repoint_after_backup_is_staged):
+        with mock.patch.object(onboard, "_write_backup", side_effect=repoint_after_backup_is_staged):
             with self.assertRaisesRegex(ConfigError, "configured root changed"):
                 onboard.set_mapping(self.conf, "app", "team", None, expected_checkout=expected)
         self.assertEqual(len(repointed), 1, "the root symlink must be repointed during staging")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
-        self.assertFalse(self.conf.with_name("profiles.conf.bak").exists())
+        self.assertEqual(self.backups(), [])
 
     def test_set_mapping_rejects_a_changed_repository_key_under_a_new_root(self) -> None:
         new_root = self.root / "app"
         checkout = new_root / "nested"
         (checkout / ".git").mkdir(parents=True)
-        self.conf.write_text(f"root {new_root}\nprofile team 2\n", encoding="utf-8", newline="\n")
+        self.write(f"root {new_root}\nprofile team 2\n")
         with self.assertRaisesRegex(ConfigError, "repository key changed"):
             onboard.set_mapping(
                 self.conf,
@@ -745,62 +758,22 @@ class ConfigWriteTests(unittest.TestCase):
                 expected_repository="app/nested",
             )
 
-    def test_mapping_update_preserves_crlf_in_config_and_backup(self) -> None:
-        original = f"root {self.root}\r\nprofile team 2\r\nprofile other 3\r\nrepo app team\r\n".encode()
-        self.conf.write_bytes(original)
-        onboard.set_mapping(self.conf, "app", "other", "team")
-        self.assertEqual(self.conf.with_name("profiles.conf.bak").read_bytes(), original)
-        self.assertEqual(self.conf.read_bytes(), original.replace(b"repo app team\r\n", b"repo app other\r\n"))
-
     @unittest.skipIf(os.name == "nt", "Windows disallows trailing spaces in names")
     def test_add_mapping_refuses_a_key_that_would_not_round_trip(self) -> None:
         (self.root / "~app " / ".git").mkdir(parents=True)
         before = self.conf.read_text(encoding="utf-8")
-        with self.assertRaisesRegex(ConfigError, "cannot be represented in profiles.conf"):
+        with self.assertRaisesRegex(ConfigError, "cannot be stored in the settings file"):
             onboard.add_mapping(self.conf, "team", 2, "~app ")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
 
     def test_add_mapping_round_trips_tilde_prefixed_and_internal_space_keys(self) -> None:
         (self.root / "~app" / ".git").mkdir(parents=True)
         (self.root / "my app" / ".git").mkdir(parents=True)
-        self.assertTrue(onboard.add_mapping(self.conf, "team", 2, "~app"))
-        self.assertTrue(onboard.add_mapping(self.conf, "team", 2, "my app"))
+        self.assertIsNotNone(onboard.add_mapping(self.conf, "team", 2, "~app"))
+        self.assertIsNotNone(onboard.add_mapping(self.conf, "team", 2, "my app"))
         config = parse_config(self.conf)
         self.assertEqual(config.repos["~app"].profile, "team")
         self.assertEqual(config.repos["my app"].profile, "team")
-
-    def test_add_mapping_preserves_crlf_in_config(self) -> None:
-        original = f"root {self.root}\r\nprofile team 2\r\n".encode()
-        self.conf.write_bytes(original)
-        self.assertTrue(onboard.add_mapping(self.conf, "team", 2, "app"))
-        self.assertEqual(self.conf.read_bytes(), original + b"repo app team\r\n")
-
-    def test_add_profile_preserves_crlf_in_config(self) -> None:
-        original = f"root {self.root}\r\nprofile team 2\r\n".encode()
-        self.conf.write_bytes(original)
-        onboard.add_profile(self.conf, "new", 3)
-        self.assertEqual(self.conf.read_bytes(), original + b"profile new 3\r\n")
-
-    def test_config_append_ending_defaults_to_lf(self) -> None:
-        self.assertEqual(onboard._append_ending(""), "\n")
-
-    def test_mapping_update_preserves_lone_cr_and_missing_final_newline(self) -> None:
-        for ending in ("\r", ""):
-            with self.subTest(ending=ending):
-                original = f"root {self.root}\nprofile team 2\nprofile other 3\nrepo app team{ending}".encode()
-                self.conf.write_bytes(original)
-                onboard.set_mapping(self.conf, "app", "other", "team")
-                expected = f"root {self.root}\nprofile team 2\nprofile other 3\nrepo app other{ending}".encode()
-                self.assertEqual(self.conf.read_bytes(), expected)
-
-    def test_mapping_update_preserves_unicode_line_separator(self) -> None:
-        original = f"root {self.root}\nprofile team 2\nprofile other 3\nrepo app team\u2028# next record\n"
-        self.conf.write_text(original, encoding="utf-8", newline="\n")
-        onboard.set_mapping(self.conf, "app", "other", "team")
-        self.assertEqual(
-            self.conf.read_text(encoding="utf-8"),
-            original.replace("repo app team\u2028", "repo app other\u2028"),
-        )
 
     @unittest.skipIf(os.name == "nt", "Windows directory names cannot contain line breaks")
     def test_ensure_config_root_serializes_newlines_without_splitting_config(self) -> None:
@@ -817,34 +790,33 @@ class ConfigWriteTests(unittest.TestCase):
         decoded = self.base / "work"
         literal.mkdir()
         decoded.mkdir()
-        conf = self.base / "literal-root.conf"
+        conf = self.base / "profiles.conf"
         conf.write_text('root "work"\n', encoding="utf-8", newline="\n")
-        self.assertEqual(parse_config(conf).root, literal.resolve())
+        self.assertEqual(parse_legacy_config(conf).root, literal.resolve())
 
     @unittest.skipIf(os.name == "nt", "Windows strips trailing spaces from directory names")
-    def test_generated_root_json_round_trips_trailing_spaces(self) -> None:
+    def test_generated_root_round_trips_trailing_spaces(self) -> None:
         root = self.base / "work "
         root.mkdir()
-        conf = self.base / "spaced-root.conf"
+        conf = self.base / "spaced-root.toml"
         onboard.ensure_config_root(conf, root)
-        self.assertIn("root-json", conf.read_text(encoding="utf-8"))
+        self.assertIn(f'root = "{root}"', conf.read_text(encoding="utf-8"))
         self.assertEqual(parse_config(conf).root, root.resolve())
 
     @unittest.skipIf(os.name == "nt", "Windows directory names cannot contain quotes")
-    def test_generated_root_with_leading_quote_uses_a_literal_root_record(self) -> None:
-        root = self.base / '"worktrees'
+    def test_generated_root_escapes_quotes_and_backslashes(self) -> None:
+        root = self.base / '"work\\trees'
         root.mkdir()
-        conf = self.base / "quoted-root.conf"
+        conf = self.base / "quoted-root.toml"
         onboard.create_config(conf, root)
-        self.assertIn(f"root {root}\n", conf.read_text(encoding="utf-8"))
+        self.assertIn('\\"work\\\\trees', conf.read_text(encoding="utf-8"))
         self.assertEqual(parse_config(conf).root, root.resolve())
 
-    def test_ensure_config_root_serializes_unicode_line_separators(self) -> None:
+    def test_ensure_config_root_round_trips_unicode_line_separators(self) -> None:
         root = self.base / "work\u2028folder"
         root.mkdir()
-        conf = self.base / "unicode-line-root.conf"
+        conf = self.base / "unicode-line-root.toml"
         onboard.ensure_config_root(conf, root)
-        self.assertIn("root-json", conf.read_text(encoding="utf-8"))
         self.assertEqual(parse_config(conf).root, root.resolve())
 
     def test_ensure_config_root_returns_the_validated_config_without_rereading(self) -> None:
@@ -927,7 +899,7 @@ class ConfigWriteTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "Windows treats drive-prefixed names as rooted paths")
     def test_set_mapping_rejects_drive_prefixed_relative_checkout(self) -> None:
         (self.root / "C:app" / ".git").mkdir(parents=True)
-        with self.assertRaisesRegex(ConfigError, "cannot be represented"):
+        with self.assertRaisesRegex(ConfigError, "cannot be stored"):
             onboard.set_mapping(self.conf, "C:app", "team", None)
 
     @unittest.skipIf(os.name == "nt", "Windows disallows these checkout names")
@@ -935,15 +907,12 @@ class ConfigWriteTests(unittest.TestCase):
         for name in ("padded ", "projects\\app", "line\u2028break"):
             with self.subTest(name=name):
                 (self.root / name / ".git").mkdir(parents=True)
-                with self.assertRaisesRegex(ConfigError, "cannot be represented|without line breaks"):
+                with self.assertRaisesRegex(ConfigError, "cannot be stored|without line breaks"):
                     onboard.set_mapping(self.conf, f"./{name}", "team", None)
 
     def test_set_mapping_refuses_a_config_changed_between_parse_and_rewrite(self) -> None:
-        original = self.conf.read_text(encoding="utf-8") + "repo app team\n"
-        self.conf.write_text(original, encoding="utf-8", newline="\n")
-        onboard.add_profile(self.conf, "other", 2)
-        original = self.conf.read_text(encoding="utf-8")
-        changed = original.replace("repo app team", "repo app other")
+        self.write(self.lines + "profile other 2\nrepo app team\n")
+        changed = toml_settings(self.lines + "profile other 2\nrepo app other\n")
         real_read = onboard._read_config_text
         calls = 0
 
@@ -959,142 +928,140 @@ class ConfigWriteTests(unittest.TestCase):
                 onboard.set_mapping(self.conf, "app", "other", "team")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), changed)
 
-    def test_config_write_detects_manual_edit_after_backup_staging(self) -> None:
+    def other(self) -> str:
+        return toml_settings(self.lines + "profile other 2\n")
+
+    def test_config_write_detects_manual_edit_after_the_backup_is_written(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
         competing = original + "# manual edit\n"
-        backup = self.conf.with_name("profiles.conf.bak")
-        previous_backup = "previous backup\n"
-        backup.write_text(previous_backup, encoding="utf-8", newline="\n")
-        real_write = onboard._write_atomic
+        real_write_backup = onboard._write_backup
 
-        def competing_edit(path: Path, text: str, **kwargs) -> None:
-            real_write(path, text, **kwargs)
-            if path != self.conf and path.name.startswith(".profiles.conf.bak."):
-                self.conf.write_text(competing, encoding="utf-8", newline="\n")
+        def backup_then_edit(path: Path, text: str) -> Path:
+            backup = real_write_backup(path, text)
+            self.conf.write_text(competing, encoding="utf-8", newline="\n")
+            return backup
 
-        with mock.patch.object(onboard, "_write_atomic", side_effect=competing_edit):
+        with mock.patch.object(onboard, "_write_backup", side_effect=backup_then_edit):
             with self.assertRaisesRegex(ConfigError, "configuration changed"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
+                onboard._write_config(self.conf, original, self.other())
         self.assertEqual(self.conf.read_text(encoding="utf-8"), competing)
-        self.assertEqual(backup.read_text(encoding="utf-8"), previous_backup)
+        self.assertEqual(self.backups(), [], "a backup of an unpublished save is removed")
 
     def test_config_write_refuses_a_profile_added_by_the_publish_validator(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.unlink(missing_ok=True)
 
         def append_profile_during_validation() -> None:
             with self.conf.open("a", encoding="utf-8") as handle:
-                handle.write("profile team-b 5\n")
+                handle.write("\n[profiles.team-b]\nreviews-per-hour = 5\n")
 
         with self.assertRaisesRegex(ConfigError, "configuration changed"):
-            onboard._write_config(
-                self.conf,
-                original,
-                original + "profile other 2\n",
-                before_publish=append_profile_during_validation,
-            )
-        self.assertIn("profile team-b 5", self.conf.read_text(encoding="utf-8"))
-        self.assertFalse(backup.exists() or backup.is_symlink())
+            onboard._write_config(self.conf, original, self.other(), before_publish=append_profile_during_validation)
+        self.assertIn("[profiles.team-b]", self.conf.read_text(encoding="utf-8"))
+        self.assertEqual(self.backups(), [])
 
-    def test_config_write_warns_when_published_settings_leave_a_previous_backup_stage(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_unlink = Path.unlink
-        staged = []
+    def test_every_save_keeps_a_new_private_timestamped_backup(self) -> None:
+        first = self.conf.read_text(encoding="utf-8")
+        _, backup_one = onboard._write_config(self.conf, first, self.other())
+        second = self.conf.read_text(encoding="utf-8")
+        _, backup_two = onboard._write_config(self.conf, second, toml_settings(self.lines + "profile another 2\n"))
+        self.assertEqual(self.backups(), sorted([backup_one, backup_two]))
+        self.assertEqual(backup_one.read_text(encoding="utf-8"), first)
+        self.assertEqual(backup_two.read_text(encoding="utf-8"), second)
+        if os.name == "posix":
+            self.assertEqual((self.base / "backups").stat().st_mode & 0o777, 0o700)
+            self.assertEqual(backup_one.stat().st_mode & 0o777, 0o600)
 
-        def fail_staged_backup_cleanup(path: Path, *args, **kwargs) -> None:
-            if path.name.startswith(".profiles.conf.bak.previous."):
-                staged.append(path)
-                raise OSError("staged backup cleanup failed")
-            real_unlink(path, *args, **kwargs)
+    def test_backups_made_in_the_same_second_get_distinct_names(self) -> None:
+        moment = onboard.datetime(2026, 12, 22, 9, 30, 15, tzinfo=onboard.UTC)
+        with mock.patch.object(onboard, "datetime", wraps=onboard.datetime) as clock:
+            clock.now.return_value = moment
+            names = [onboard._write_backup(self.conf, f"version {n}\n").name for n in range(3)]
+        self.assertEqual(
+            names,
+            ["config.20261222T093015Z.toml", "config.20261222T093015Z-2.toml", "config.20261222T093015Z-3.toml"],
+        )
 
+    @unittest.skipIf(os.name == "nt", "Windows has no POSIX permission bits")
+    def test_an_existing_backup_folder_keeps_its_permissions(self) -> None:
+        folder = self.base / "backups"
+        folder.mkdir()
+        folder.chmod(0o775)
+        backup = onboard._write_backup(self.conf, "text\n")
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o775)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+    def test_backup_folder_permissions_are_left_to_windows(self) -> None:
+        fake_os = SimpleNamespace(**{**vars(os), "name": "nt"})
         with (
-            mock.patch.object(Path, "unlink", fail_staged_backup_cleanup),
-            mock.patch("builtins.print") as warning,
+            mock.patch.object(onboard, "os", fake_os),
+            mock.patch.object(onboard, "restrict") as restrict,
         ):
-            updated = onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(updated.profiles["other"].limit, 2)
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original + "profile other 2\n")
-        warning.assert_called_once()
-        self.assertIn("settings were published", warning.call_args.args[0])
-        self.assertEqual(len(staged), 1)
-        real_unlink(staged[0])
+            backup = onboard._write_backup(self.conf, "text\n")
+        restrict.assert_not_called()
+        self.assertEqual(backup.read_text(encoding="utf-8"), "text\n")
 
-        staged.clear()
+    def test_config_write_keeps_the_backup_when_the_result_cannot_be_read(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-
-        with (
-            mock.patch.object(Path, "unlink", fail_staged_backup_cleanup),
-            mock.patch("builtins.print", side_effect=OSError("stderr unavailable")),
-        ):
-            updated = onboard._write_config(self.conf, original, original + "profile another 2\n")
-        self.assertEqual(updated.profiles["another"].limit, 2)
-        self.assertEqual(len(staged), 1)
-        real_unlink(staged[0])
-
-    def test_config_write_keeps_backup_error_when_staged_cleanup_fails(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_unlink = Path.unlink
         real_replace = onboard.os.replace
-        staged = []
+        real_read = onboard._read_config_text
+        attempted = False
 
-        def fail_backup_publish(source: Path, destination: Path) -> None:
-            if (
-                destination == backup
-                and source.name.startswith(".profiles.conf.bak.")
-                and ".previous." not in source.name
-            ):
-                raise OSError("backup replacement failed")
+        def fail_config_publish(source: Path, destination: Path) -> None:
+            nonlocal attempted
+            if destination == self.conf:
+                attempted = True
+                raise OSError("replacement result unknown")
             real_replace(source, destination)
 
-        def fail_staged_backup_cleanup(path: Path, *args, **kwargs) -> None:
-            if path.name.startswith(".profiles.conf.bak.") and ".previous." not in path.name:
-                staged.append(path)
-                raise OSError("staged backup cleanup failed")
-            real_unlink(path, *args, **kwargs)
+        def unreadable_after_attempt(path: Path) -> str:
+            if attempted:
+                raise OSError("settings cannot be read")
+            return real_read(path)
 
         with (
-            mock.patch.object(onboard.os, "replace", side_effect=fail_backup_publish),
-            mock.patch.object(Path, "unlink", fail_staged_backup_cleanup),
-            mock.patch("builtins.print") as warning,
-            self.assertRaisesRegex(OSError, "backup replacement failed"),
+            mock.patch.object(onboard.os, "replace", side_effect=fail_config_publish),
+            mock.patch.object(onboard, "_read_config_text", side_effect=unreadable_after_attempt),
+            self.assertRaisesRegex(OSError, "replacement result unknown"),
         ):
-            onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertEqual(backup.read_text(encoding="utf-8"), "previous backup\n")
-        warning.assert_called_once()
-        self.assertIn("settings were not published", warning.call_args.args[0])
-        self.assertEqual(len(staged), 1)
-        real_unlink(staged[0])
+            onboard._write_config(self.conf, original, self.other())
+        [backup] = self.backups()
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
 
-        staged.clear()
+    def test_an_incomplete_backup_is_removed_and_nothing_is_published(self) -> None:
+        original = self.conf.read_text(encoding="utf-8")
+        real_fdopen = os.fdopen
+
+        def full_disk(fd: int, *args, **kwargs):
+            handle = real_fdopen(fd, *args, **kwargs)
+            wrapper = mock.MagicMock()
+            wrapper.__enter__.return_value.write.side_effect = OSError("disk full")
+            wrapper.__exit__.side_effect = lambda *_: handle.close()
+            return wrapper
+
         with (
-            mock.patch.object(onboard.os, "replace", side_effect=fail_backup_publish),
-            mock.patch.object(Path, "unlink", fail_staged_backup_cleanup),
-            mock.patch("builtins.print", side_effect=OSError("stderr unavailable")),
-            self.assertRaisesRegex(OSError, "backup replacement failed"),
+            mock.patch.object(onboard.os, "fdopen", side_effect=full_disk),
+            self.assertRaisesRegex(OSError, "disk full"),
         ):
-            onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(len(staged), 1)
-        real_unlink(staged[0])
-
-    def test_config_write_does_not_publish_settings_when_backup_cannot_be_replaced(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.mkdir()
-        with self.assertRaises(OSError):
-            onboard._write_config(self.conf, original, original + "profile other 2\n")
+            onboard._write_config(self.conf, original, self.other())
+        self.assertEqual(self.backups(), [])
         self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertTrue(backup.is_dir())
 
-    def test_config_write_restores_previous_backup_when_replacement_fails_before_publish(self) -> None:
+    def test_backup_gives_up_after_too_many_saves_in_one_second(self) -> None:
+        with (
+            mock.patch.object(onboard, "_publish_new", side_effect=FileExistsError),
+            self.assertRaisesRegex(ConfigError, "Too many settings backups"),
+        ):
+            onboard._write_backup(self.conf, "text\n")
+
+    def test_config_write_does_not_publish_when_the_backup_folder_cannot_be_made(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
+        (self.base / "backups").write_text("not a folder\n", encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "backups is not a folder. Move it away"):
+            onboard._write_config(self.conf, original, self.other())
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
+
+    def test_config_write_removes_its_backup_when_publication_fails(self) -> None:
+        original = self.conf.read_text(encoding="utf-8")
         real_replace = onboard.os.replace
 
         def fail_config_publish(source: Path, destination: Path) -> None:
@@ -1104,333 +1071,55 @@ class ConfigWriteTests(unittest.TestCase):
 
         with mock.patch.object(onboard.os, "replace", side_effect=fail_config_publish):
             with self.assertRaisesRegex(OSError, "config replacement failed"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
+                onboard._write_config(self.conf, original, self.other())
         self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertEqual(backup.read_text(encoding="utf-8"), "previous backup\n")
+        self.assertEqual(self.backups(), [])
 
-    def test_config_write_restores_a_dangling_backup_symlink_without_reading_target(self) -> None:
+    def test_config_write_keeps_the_interrupt_when_its_backup_cannot_be_removed(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        missing_target = self.base / "missing-previous-backup"
-        try:
-            backup.symlink_to(missing_target.name)
-        except OSError as exc:
-            unsupported = {errno.EACCES, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP}
-            if exc.errno in unsupported or getattr(exc, "winerror", None) == 1314:
-                self.skipTest("the runner cannot create symlinks")
-            raise
-        real_write_atomic = onboard._write_atomic
-
-        def fail_settings_publication(path: Path, *args, **kwargs):
-            if path == self.conf:
-                raise OSError("settings write failed")
-            return real_write_atomic(path, *args, **kwargs)
-
-        with mock.patch.object(onboard, "_write_atomic", side_effect=fail_settings_publication):
-            with self.assertRaisesRegex(OSError, "settings write failed"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertTrue(backup.is_symlink())
-        self.assertEqual(backup.readlink(), Path(missing_target.name))
-        self.assertFalse(missing_target.exists())
-
-    def test_config_write_restores_previous_backup_when_backup_replace_is_interrupted(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_replace = onboard.os.replace
-        interrupted = False
-
-        def publish_backup_then_interrupt(source: Path, destination: Path) -> None:
-            nonlocal interrupted
-            real_replace(source, destination)
-            if destination == backup and source.name.startswith(".profiles.conf.bak.") and not interrupted:
-                interrupted = True
-                raise KeyboardInterrupt
-
-        with mock.patch.object(onboard.os, "replace", side_effect=publish_backup_then_interrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertEqual(backup.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_restores_previous_backup_when_interrupted_after_backup_replace(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_write_atomic = onboard._write_atomic
-        backup_during_publish: list[str] = []
-
-        def interrupt_publication(path: Path, text: str, **kwargs) -> None:
-            if path == self.conf:
-                # The new backup is already in place here; Ctrl+C must still restore the previous one.
-                backup_during_publish.append(backup.read_text(encoding="utf-8"))
-                raise KeyboardInterrupt
-            real_write_atomic(path, text, **kwargs)
-
-        with mock.patch.object(onboard, "_write_atomic", side_effect=interrupt_publication):
-            with self.assertRaises(KeyboardInterrupt):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(backup_during_publish, [original])
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertEqual(backup.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_reports_backup_recovery_path_when_restore_fails(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_replace = onboard.os.replace
-        interrupted = False
-
-        def fail_restore(source: Path, destination: Path) -> None:
-            nonlocal interrupted
-            if destination == backup and source.name.startswith(".profiles.conf.bak.previous."):
-                raise OSError("restore failed")
-            real_replace(source, destination)
-            if destination == backup and source.name.startswith(".profiles.conf.bak.") and not interrupted:
-                interrupted = True
-                raise KeyboardInterrupt
-
-        with mock.patch.object(onboard.os, "replace", side_effect=fail_restore):
-            with self.assertRaisesRegex(ConfigError, "Recover it from") as error:
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        recovery_path = Path(str(error.exception).split("Recover it from ", 1)[1].rstrip("."))
-        self.assertEqual(recovery_path.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_keeps_staged_backup_when_publication_check_cannot_decode_settings(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_replace = onboard.os.replace
-
-        def corrupt_settings_then_fail_publication(source: Path, destination: Path) -> None:
-            if destination == self.conf:
-                self.conf.write_bytes(b"profile team-a \xff\xfe broken\n")
-                raise OSError("publication result unknown")
-            real_replace(source, destination)
-
-        with mock.patch.object(onboard.os, "replace", side_effect=corrupt_settings_then_fail_publication):
-            with self.assertRaisesRegex(ConfigError, "Recover the previous backup from") as error:
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        recovery_path = Path(str(error.exception).split("Recover the previous backup from ", 1)[1].rstrip("."))
-        self.assertTrue(recovery_path.is_file(), "the staged previous backup survives an undecodable settings file")
-        self.assertEqual(recovery_path.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_reports_failure_when_new_backup_cannot_be_removed_after_interrupt(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        real_replace = onboard.os.replace
+        real_write = onboard._write_atomic
         real_unlink = Path.unlink
 
-        def publish_then_interrupt(source: Path, destination: Path) -> None:
-            real_replace(source, destination)
-            if destination == backup and source.name.startswith(".profiles.conf.bak."):
+        def interrupt_before_publication(path: Path, text: str, **kwargs) -> None:
+            if path == self.conf:
                 raise KeyboardInterrupt
+            real_write(path, text, **kwargs)
 
         def fail_backup_unlink(path: Path, *args, **kwargs) -> None:
-            if path == backup:
-                raise OSError("backup cleanup failed")
+            if path.parent == self.base / "backups" and path.suffix != ".tmp":
+                raise OSError("backup removal failed")
             real_unlink(path, *args, **kwargs)
 
         with (
-            mock.patch.object(onboard.os, "replace", side_effect=publish_then_interrupt),
+            mock.patch.object(onboard, "_write_atomic", side_effect=interrupt_before_publication),
             mock.patch.object(Path, "unlink", fail_backup_unlink),
+            self.assertRaises(KeyboardInterrupt),
         ):
-            with self.assertRaisesRegex(OSError, "backup cleanup failed"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
+            onboard._write_config(self.conf, original, self.other())
         self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
+        [backup] = self.backups()
         self.assertEqual(backup.read_text(encoding="utf-8"), original)
 
-    def test_config_write_removes_new_backup_when_backup_replace_is_interrupted(self) -> None:
+    def test_config_write_keeps_the_backup_when_publication_may_have_happened(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
+        updated = self.other()
         real_replace = onboard.os.replace
-
-        def publish_backup_then_interrupt(source: Path, destination: Path) -> None:
-            real_replace(source, destination)
-            if destination == backup and source.name.startswith(".profiles.conf.bak."):
-                raise KeyboardInterrupt
-
-        with mock.patch.object(onboard.os, "replace", side_effect=publish_backup_then_interrupt):
-            with self.assertRaises(KeyboardInterrupt):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original)
-        self.assertFalse(backup.exists())
-
-    def test_config_write_keeps_backup_when_replace_published_then_raised(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        updated = original + "profile other 2\n"
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_replace = onboard.os.replace
-        real_unlink = Path.unlink
-        staged = []
 
         def publish_then_fail(source: Path, destination: Path) -> None:
             real_replace(source, destination)
             if destination == self.conf:
                 raise OSError("replacement result unknown")
 
-        def fail_previous_stage_cleanup(path: Path, *args, **kwargs) -> None:
-            if ".previous." in path.name:
-                staged.append(path)
-                raise OSError("previous backup cleanup failed")
-            real_unlink(path, *args, **kwargs)
-
-        with (
-            mock.patch.object(onboard.os, "replace", side_effect=publish_then_fail),
-            mock.patch.object(Path, "unlink", fail_previous_stage_cleanup),
-            mock.patch("builtins.print") as warning,
-        ):
+        with mock.patch.object(onboard.os, "replace", side_effect=publish_then_fail):
             with self.assertRaisesRegex(OSError, "replacement result unknown"):
                 onboard._write_config(self.conf, original, updated)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), updated)
+        [backup] = self.backups()
         self.assertEqual(backup.read_text(encoding="utf-8"), original)
-        warning.assert_called_once()
-        self.assertIn("settings were published", warning.call_args.args[0])
-        self.assertEqual(len(staged), 1)
-        real_unlink(staged[0])
 
-    def test_config_write_retains_previous_backup_when_publication_result_is_unknown(self) -> None:
+    def test_config_write_keeps_the_backup_if_publication_then_interrupts(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_replace = onboard.os.replace
-
-        def publish_competing_then_fail(source: Path, destination: Path) -> None:
-            if destination == self.conf:
-                self.conf.write_text(original + "# competing edit\n", encoding="utf-8", newline="\n")
-                raise OSError("replacement result unknown")
-            real_replace(source, destination)
-
-        with mock.patch.object(onboard.os, "replace", side_effect=publish_competing_then_fail):
-            with self.assertRaisesRegex(ConfigError, "Recover the previous backup from") as error:
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        recovery_path = Path(str(error.exception).split("Recover the previous backup from ", 1)[1].rstrip("."))
-        self.assertEqual(recovery_path.read_text(encoding="utf-8"), "previous backup\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), original + "# competing edit\n")
-
-    def test_config_write_retains_backup_when_publication_state_cannot_be_read(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_read = onboard._read_config_text
-        replacement_attempted = False
-        real_replace = onboard.os.replace
-
-        def fail_post_publication_read(path: Path) -> str:
-            if path == self.conf and replacement_attempted:
-                raise OSError("config cannot be read")
-            return real_read(path)
-
-        def fail_config_replace(source: Path, destination: Path) -> None:
-            nonlocal replacement_attempted
-            if destination == self.conf:
-                replacement_attempted = True
-                raise OSError("replacement result unknown")
-            real_replace(source, destination)
-
-        with (
-            mock.patch.object(onboard, "_read_config_text", side_effect=fail_post_publication_read),
-            mock.patch.object(onboard.os, "replace", side_effect=fail_config_replace),
-        ):
-            with self.assertRaisesRegex(ConfigError, "Recover the previous backup from") as error:
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        recovery_path = Path(str(error.exception).split("Recover the previous backup from ", 1)[1].rstrip("."))
-        self.assertTrue(replacement_attempted)
-        self.assertEqual(recovery_path.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_retains_backup_when_publication_state_cannot_be_decoded(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_read = onboard._read_config_text
-        replacement_attempted = False
-        real_replace = onboard.os.replace
-
-        def fail_post_publication_read(path: Path) -> str:
-            if path == self.conf and replacement_attempted:
-                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
-            return real_read(path)
-
-        def fail_config_replace(source: Path, destination: Path) -> None:
-            nonlocal replacement_attempted
-            if destination == self.conf:
-                replacement_attempted = True
-                raise OSError("replacement result unknown")
-            real_replace(source, destination)
-
-        with (
-            mock.patch.object(onboard, "_read_config_text", side_effect=fail_post_publication_read),
-            mock.patch.object(onboard.os, "replace", side_effect=fail_config_replace),
-        ):
-            with self.assertRaisesRegex(ConfigError, "Recover the previous backup from") as error:
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        recovery_path = Path(str(error.exception).split("Recover the previous backup from ", 1)[1].rstrip("."))
-        self.assertTrue(replacement_attempted)
-        self.assertEqual(recovery_path.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_propagates_unreadable_publication_without_a_previous_backup(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        real_read = onboard._read_config_text
-        replacement_attempted = False
-        real_replace = onboard.os.replace
-
-        def fail_post_publication_read(path: Path) -> str:
-            if path == self.conf and replacement_attempted:
-                raise OSError("config cannot be read")
-            return real_read(path)
-
-        def fail_config_replace(source: Path, destination: Path) -> None:
-            nonlocal replacement_attempted
-            if destination == self.conf:
-                replacement_attempted = True
-                raise OSError("replacement result unknown")
-            real_replace(source, destination)
-
-        with (
-            mock.patch.object(onboard, "_read_config_text", side_effect=fail_post_publication_read),
-            mock.patch.object(onboard.os, "replace", side_effect=fail_config_replace),
-        ):
-            with self.assertRaisesRegex(OSError, "config cannot be read"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertTrue(replacement_attempted)
-
-    def test_config_write_propagates_unknown_publication_without_a_previous_backup(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        real_replace = onboard.os.replace
-
-        def publish_competing_then_fail(source: Path, destination: Path) -> None:
-            if destination == self.conf:
-                self.conf.write_text(original + "# competing edit\n", encoding="utf-8", newline="\n")
-                raise OSError("replacement result unknown")
-            real_replace(source, destination)
-
-        with mock.patch.object(onboard.os, "replace", side_effect=publish_competing_then_fail):
-            with self.assertRaisesRegex(OSError, "replacement result unknown"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertIn("# competing edit", self.conf.read_text(encoding="utf-8"))
-
-    def test_config_write_removes_a_new_backup_when_settings_conflict(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        competing = original + "# manual edit\n"
-        real_write = onboard._write_atomic
-
-        def competing_edit(path: Path, text: str, **kwargs) -> None:
-            real_write(path, text, **kwargs)
-            if path != self.conf and path.name.startswith(".profiles.conf.bak."):
-                self.conf.write_text(competing, encoding="utf-8", newline="\n")
-
-        with mock.patch.object(onboard, "_write_atomic", side_effect=competing_edit):
-            with self.assertRaisesRegex(ConfigError, "configuration changed"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), competing)
-        self.assertFalse(self.conf.with_name("profiles.conf.bak").exists())
-
-    def test_config_write_keeps_the_pre_edit_backup_if_publication_then_interrupts(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        updated = original + "profile other 2\n"
-        backup = self.conf.with_name("profiles.conf.bak")
+        updated = self.other()
         real_write = onboard._write_atomic
 
         def publish_then_interrupt(path: Path, text: str, **kwargs) -> None:
@@ -1442,87 +1131,12 @@ class ConfigWriteTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 onboard._write_config(self.conf, original, updated)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), updated)
-        self.assertEqual(backup.read_text(encoding="utf-8"), original)
-
-    def test_config_write_preserves_staged_previous_backup_if_rollback_fails(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        competing = original + "# manual edit\n"
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_write = onboard._write_atomic
-        real_replace = onboard.os.replace
-
-        def competing_edit(path: Path, text: str, **kwargs) -> None:
-            if path == self.conf:
-                self.conf.write_text(competing, encoding="utf-8", newline="\n")
-            real_write(path, text, **kwargs)
-
-        def fail_restore(source: Path, destination: Path) -> None:
-            if destination == backup and source.name.startswith(".profiles.conf.bak.previous."):
-                raise OSError("restore failed")
-            real_replace(source, destination)
-
-        with (
-            mock.patch.object(onboard, "_write_atomic", side_effect=competing_edit),
-            mock.patch.object(onboard.os, "replace", side_effect=fail_restore),
-        ):
-            with self.assertRaisesRegex(ConfigError, "Recover it from") as error:
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        recovery_path = Path(str(error.exception).split("Recover it from ", 1)[1].rstrip("."))
-        self.assertEqual(recovery_path.read_text(encoding="utf-8"), "previous backup\n")
-
-    def test_config_write_reports_backup_rollback_failure_without_a_previous_backup(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        competing = original + "# manual edit\n"
-        backup = self.conf.with_name("profiles.conf.bak")
-        real_write = onboard._write_atomic
-        real_unlink = Path.unlink
-
-        def competing_edit(path: Path, text: str, **kwargs) -> None:
-            if path == self.conf:
-                self.conf.write_text(competing, encoding="utf-8", newline="\n")
-            real_write(path, text, **kwargs)
-
-        def fail_backup_unlink(path: Path, *args, **kwargs) -> None:
-            if path == backup:
-                raise OSError("backup removal failed")
-            real_unlink(path, *args, **kwargs)
-
-        with (
-            mock.patch.object(onboard, "_write_atomic", side_effect=competing_edit),
-            mock.patch.object(Path, "unlink", fail_backup_unlink),
-        ):
-            with self.assertRaisesRegex(OSError, "backup removal failed"):
-                onboard._write_config(self.conf, original, original + "profile other 2\n")
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), competing)
-        self.assertTrue(backup.exists())
-
-    def test_config_write_ignores_an_already_removed_staged_previous_backup(self) -> None:
-        original = self.conf.read_text(encoding="utf-8")
-        backup = self.conf.with_name("profiles.conf.bak")
-        backup.write_text("previous backup\n", encoding="utf-8", newline="\n")
-        real_unlink = Path.unlink
-        removed_staged_backup = False
-
-        def remove_then_report_missing(path: Path, *args, **kwargs) -> None:
-            nonlocal removed_staged_backup
-            if path.name.startswith(".profiles.conf.bak.previous."):
-                real_unlink(path, *args, **kwargs)
-                removed_staged_backup = True
-                raise FileNotFoundError(path)
-            real_unlink(path, *args, **kwargs)
-
-        with mock.patch.object(Path, "unlink", remove_then_report_missing):
-            updated = original + "profile other 2\n"
-            result = onboard._write_config(self.conf, original, updated)
-        self.assertTrue(removed_staged_backup)
-        self.assertIn("other", result.profiles)
-        self.assertEqual(self.conf.read_text(encoding="utf-8"), updated)
+        [backup] = self.backups()
         self.assertEqual(backup.read_text(encoding="utf-8"), original)
 
     def test_config_write_race_detection_is_best_effort_for_manual_edit_after_check(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        updated = original + "profile other 2\n"
+        updated = self.other()
         competing = original + "# manual edit in the check-to-replace window\n"
         real_replace = onboard.os.replace
 
@@ -1532,7 +1146,7 @@ class ConfigWriteTests(unittest.TestCase):
             real_replace(source, destination)
 
         with mock.patch.object(onboard.os, "replace", side_effect=edit_after_check):
-            result = onboard._write_config(self.conf, original, updated)
+            result, _ = onboard._write_config(self.conf, original, updated)
 
         self.assertIn("other", result.profiles)
         # Manual editors do not coordinate with Fluffle's lock; a write after the content check
@@ -1541,8 +1155,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_config_validation_failure_preserves_a_newer_manual_edit(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        updated = original + "unknown invalid\n"
-        competing = original + "profile editor-added 2\n"
+        competing = original + "# editor version\n"
 
         def editor_write_then_fail(_path: Path, *, text: str) -> None:
             self.conf.write_text(competing, encoding="utf-8", newline="\n")
@@ -1550,16 +1163,13 @@ class ConfigWriteTests(unittest.TestCase):
 
         with mock.patch.object(onboard, "parse_config", side_effect=editor_write_then_fail):
             with self.assertRaisesRegex(ConfigError, "invalid generated version"):
-                onboard._write_config(self.conf, original, updated)
+                onboard._write_config(self.conf, original, original + "unknown = 1\n")
         self.assertEqual(self.conf.read_text(encoding="utf-8"), competing)
+        self.assertEqual(self.backups(), [])
 
     def test_config_write_preserves_an_edit_after_validation(self) -> None:
         original = self.conf.read_text(encoding="utf-8")
-        updated = original + "# dashboard version\n"
         competing = original + "# editor version\n"
-        backup = self.conf.with_name(self.conf.name + ".bak")
-        previous_backup = "previous backup\n"
-        backup.write_text(previous_backup, encoding="utf-8", newline="\n")
 
         def validate_then_edit(_path: Path, *, text: str):
             config = parse_config(self.conf, text=text)
@@ -1568,9 +1178,251 @@ class ConfigWriteTests(unittest.TestCase):
 
         with mock.patch.object(onboard, "parse_config", side_effect=validate_then_edit):
             with self.assertRaisesRegex(ConfigError, "configuration changed"):
-                onboard._write_config(self.conf, original, updated)
+                onboard._write_config(self.conf, original, self.other())
         self.assertEqual(self.conf.read_text(encoding="utf-8"), competing)
-        self.assertEqual(backup.read_text(encoding="utf-8"), previous_backup)
+        self.assertEqual(self.backups(), [])
+
+    def test_convert_legacy_writes_toml_and_keeps_the_old_file(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy_text = f"# old\nroot {self.root}\nprofile team 2\nprofile other 3\nrepo app other\nrepo ./other team\n"
+        legacy.write_text(legacy_text, encoding="utf-8")
+        target = self.base / "converted" / "config.toml"
+        target.parent.mkdir()
+        config, backup = onboard.convert_legacy(legacy, target)
+        self.assertEqual(parse_config(target), config)
+        self.assertEqual({rel: m.profile for rel, m in config.repos.items()}, {"app": "other", "other": "team"})
+        self.assertEqual(legacy.read_text(encoding="utf-8"), legacy_text, "the old file stays for older builds")
+        self.assertEqual(backup.parent, self.base / "backups")
+        self.assertRegex(backup.name, r"^profiles\.\d{8}T\d{6}Z\.conf$")
+        self.assertEqual(backup.read_text(encoding="utf-8"), legacy_text)
+        with self.assertRaisesRegex(ConfigError, "already exists; nothing was converted"):
+            onboard.convert_legacy(legacy, target)
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
+    def test_convert_legacy_keeps_relative_folders_of_a_symlinked_file(self) -> None:
+        shared = self.base / "shared"
+        (shared / "code").mkdir(parents=True)
+        home = self.base / "settings"
+        home.mkdir()
+        (shared / "profiles.conf").write_text("root code\nstate state\nprofile team 2\n", encoding="utf-8")
+        legacy = home / "profiles.conf"
+        legacy.symlink_to(shared / "profiles.conf")
+        before = parse_legacy_config(legacy)
+        config, _ = onboard.convert_legacy(legacy, home / "config.toml")
+        self.assertEqual((config.root, config.state_dir), (before.root, before.state_dir))
+        self.assertEqual(config.root, (shared / "code").resolve())
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
+    def test_convert_legacy_reads_text_and_folders_from_one_file_when_a_symlink_moves(self) -> None:
+        for name in ("one", "two"):
+            (self.base / name / "code").mkdir(parents=True)
+            (self.base / name / "profiles.conf").write_text(f"root code\nprofile {name} 2\n", encoding="utf-8")
+        home = self.base / "settings"
+        home.mkdir()
+        legacy = home / "profiles.conf"
+        legacy.symlink_to(self.base / "one" / "profiles.conf")
+        real_document = onboard.legacy_document
+
+        def retarget_after_read(text: str) -> dict:
+            legacy.unlink()
+            legacy.symlink_to(self.base / "two" / "profiles.conf")
+            return real_document(text)
+
+        with mock.patch.object(onboard, "legacy_document", side_effect=retarget_after_read):
+            config, _ = onboard.convert_legacy(legacy, home / "config.toml")
+        self.assertEqual(list(config.profiles), ["one"])
+        self.assertEqual(config.root, (self.base / "one" / "code").resolve())
+
+    def test_convert_legacy_keeps_relative_and_home_folders_as_written(self) -> None:
+        legacy = self.base / "profiles.conf"
+        name = self.root.relative_to(self.base).as_posix()
+        legacy.write_text(f"root {name}\nstate ~/fluffle-state\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        onboard.convert_legacy(legacy, target)
+        text = target.read_text(encoding="utf-8")
+        self.assertIn(f'root = "{name}"', text)
+        self.assertIn('state = "~/fluffle-state"', text)
+        elsewhere = self.base / "elsewhere"
+        elsewhere.mkdir()
+        onboard.convert_legacy(legacy, elsewhere / "config.toml")
+        self.assertIn('state = "~/fluffle-state"', (elsewhere / "config.toml").read_text(encoding="utf-8"))
+
+    def test_convert_legacy_backs_up_the_exact_bytes(self) -> None:
+        legacy = self.base / "profiles.conf"
+        content = f"root {self.root}\r\nprofile team 2\r\n".encode()
+        legacy.write_bytes(content)
+        _, backup = onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual(backup.read_bytes(), content)
+
+    def test_convert_legacy_refuses_unreadable_or_invalid_old_settings(self) -> None:
+        target = self.base / "config-new.toml"
+        with self.assertRaisesRegex(ConfigError, "cannot read"):
+            onboard.convert_legacy(self.base / "missing.conf", target)
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nrepo app nobody\n", encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "line 2: repo maps to undefined profile"):
+            onboard.convert_legacy(legacy, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.backups(), [])
+
+    def test_a_backup_gets_its_name_only_when_it_is_complete(self) -> None:
+        seen = []
+        real_publish = onboard._publish_new
+
+        def record(staged: Path, path: Path) -> None:
+            seen.append((staged.read_text(encoding="utf-8"), path.exists()))
+            real_publish(staged, path)
+
+        with mock.patch.object(onboard, "_publish_new", side_effect=record):
+            backup = onboard._write_backup(self.conf, "text\n")
+        self.assertEqual(seen, [("text\n", False)])
+        self.assertEqual(list(backup.parent.iterdir()), [backup])
+
+    def limited_filesystem(self) -> contextlib.AbstractContextManager:
+        """A filesystem with neither hard links nor a rename that refuses to replace."""
+        stack = contextlib.ExitStack()
+        invalid = OSError(errno.EINVAL, "Invalid argument")
+        stack.enter_context(mock.patch.object(onboard.os, "link", side_effect=invalid))
+        stack.enter_context(mock.patch.object(onboard, "_rename_no_replace", side_effect=invalid))
+        return stack
+
+    @unittest.skipIf(os.name == "nt", "Windows provides no-replace semantics through os.rename")
+    def test_first_run_fails_without_publishing_when_no_no_replace_primitive_exists(self) -> None:
+        import ctypes
+
+        missing = self.base / "first-run-no-primitive.toml"
+        with (
+            mock.patch.object(onboard.os, "link", side_effect=OSError("hard links unavailable")),
+            mock.patch.object(onboard.sys, "platform", "unsupported"),
+            mock.patch.object(ctypes, "CDLL", return_value=object()),
+            self.assertRaisesRegex(ConfigError, "no-replace publication.*on another disk"),
+        ):
+            onboard.ensure_config_root(missing, self.root)
+        self.assertFalse(missing.exists())
+
+    def test_saves_work_on_a_limited_filesystem_but_conversion_refuses(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        moment = onboard.datetime(2026, 12, 22, 9, 30, 15, tzinfo=onboard.UTC)
+        with (
+            self.limited_filesystem(),
+            mock.patch.object(onboard, "datetime", wraps=onboard.datetime) as clock,
+        ):
+            clock.now.return_value = moment
+            backups = [onboard._write_backup(self.conf, f"version {n}\n") for n in range(2)]
+            onboard.add_profile(self.conf, "another", 2)
+            with self.assertRaisesRegex(ConfigError, "without a risk of replacing another file"):
+                onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual([path.read_text(encoding="utf-8") for path in backups], ["version 0\n", "version 1\n"])
+        self.assertIn("another", parse_config(self.conf).profiles)
+        self.assertEqual(len(list(backups[0].parent.iterdir())), 3, "two copies and the save; none from the refusal")
+        self.assertFalse((self.base / "config-new.toml").exists())
+
+    def test_convert_legacy_refuses_when_an_unlocked_old_file_changes(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        real_backup = onboard._write_backup
+
+        def another_account_saves(path: Path, text: str) -> Path:
+            with legacy.open("a", encoding="utf-8") as handle:
+                handle.write("profile late 1\n")
+            return real_backup(path, text)
+
+        with (
+            mock.patch.object(onboard.os, "access", return_value=False),
+            mock.patch.object(onboard, "_write_backup", side_effect=another_account_saves),
+            self.assertRaisesRegex(ConfigError, "changed during the conversion. Run the command again"),
+        ):
+            onboard.convert_legacy(legacy, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.backups(), [])
+
+    def test_a_failed_save_on_a_limited_filesystem_leaves_nothing_behind(self) -> None:
+        with (
+            self.limited_filesystem(),
+            mock.patch.object(onboard.os, "replace", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            onboard._write_backup(self.conf, "text\n")
+        self.assertEqual(list((self.base / "backups").iterdir()), [])
+
+    def test_convert_legacy_removes_its_backup_when_another_program_creates_the_settings_first(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        real_backup = onboard._write_backup
+
+        def created_meanwhile(path: Path, text: str) -> Path:
+            target.write_text("# someone else's file\n", encoding="utf-8")
+            return real_backup(path, text)
+
+        with (
+            mock.patch.object(onboard, "_write_backup", side_effect=created_meanwhile),
+            self.assertRaisesRegex(ConfigError, "was created while saving"),
+        ):
+            onboard.convert_legacy(legacy, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), "# someone else's file\n")
+        self.assertEqual(self.backups(), [])
+
+    def test_convert_legacy_includes_a_change_an_older_build_saves_first(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        real_lock = onboard.file_lock
+
+        @contextlib.contextmanager
+        def older_build_saves_before_we_get_the_lock(path: Path):
+            if path == legacy.resolve().with_name("profiles.conf.lock"):
+                with legacy.open("a", encoding="utf-8") as handle:
+                    handle.write("profile late 1\n")
+            with real_lock(path):
+                yield
+
+        with mock.patch.object(onboard, "file_lock", older_build_saves_before_we_get_the_lock):
+            config, _ = onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual(set(config.profiles), {"team", "late"})
+
+    def test_convert_legacy_works_when_the_old_folder_is_read_only(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        with mock.patch.object(onboard.os, "access", return_value=False):
+            config, _ = onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual(set(config.profiles), {"team"})
+        self.assertFalse((self.base / "profiles.conf.lock").exists())
+
+    def test_convert_legacy_keeps_its_backup_when_interrupted_after_publication(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        real_write = onboard._write_atomic
+
+        def interrupted(*args, **kwargs) -> None:
+            real_write(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(onboard, "_write_atomic", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            onboard.convert_legacy(legacy, target)
+        self.assertTrue(target.exists())
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_convert_legacy_reports_an_old_file_that_links_to_itself(self) -> None:
+        with (
+            mock.patch.object(onboard, "resolve_path", side_effect=RuntimeError("Symlink loop")),
+            self.assertRaisesRegex(ConfigError, "cannot read .*Symlink loop"),
+        ):
+            onboard.convert_legacy(self.base / "profiles.conf", self.base / "config-new.toml")
+
+    def test_convert_legacy_removes_its_backup_when_publication_fails(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        with (
+            mock.patch.object(onboard, "_write_atomic", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            onboard.convert_legacy(legacy, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.backups(), [])
 
     def test_set_mapping_refuses_the_configuration_root_itself(self) -> None:
         (self.root / ".git").mkdir()
@@ -1584,9 +1436,13 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "not a Git repository"):
             onboard.set_mapping(self.conf, "existing-not-git", "team", None)
         self.conf.write_text(
-            f"root {self.root}\nprofile team 2\nprofile other 2\nrepo app/. team\n", encoding="utf-8", newline="\n"
+            f'root = {toml_path(self.root)}\n[profiles.team]\nreviews-per-hour = 2\nrepos = ["app/."]\n'
+            "[profiles.other]\nreviews-per-hour = 2\n",
+            encoding="utf-8",
         )
         result = onboard.set_mapping(self.conf, "app", "other", "team")
+        self.assertEqual(result.repos, {"app": result.repos["app"]})
+        self.assertNotIn("app/.", self.conf.read_text(encoding="utf-8"))
         self.assertEqual(result.repos["app"].profile, "other")
 
     def test_set_mapping_holds_lock_and_restores_on_validation_failure(self) -> None:
@@ -1641,7 +1497,7 @@ class ConfigWriteTests(unittest.TestCase):
         injected_error = ConfigError("candidate validation rejected")
 
         def reject_return_mapping(path: Path, *, text: str | None = None):
-            if text is not None and "repo app team\n" in text:
+            if text is not None and '[profiles.team]\nreviews-per-hour = 2\nrepos = [\n  "app"' in text:
                 self.assertEqual(self.conf.read_text(encoding="utf-8"), changed)
                 raise injected_error
             return real_parse(path, text=text)
@@ -1655,14 +1511,14 @@ class ConfigWriteTests(unittest.TestCase):
     def test_create_config_refuses_to_overwrite(self) -> None:
         with self.assertRaises(ConfigError):
             onboard.create_config(self.conf, self.root)
-        fresh = self.base / "new" / "profiles.conf"
+        fresh = self.base / "new" / "config.toml"
         onboard.create_config(fresh, self.root)
         self.assertEqual(parse_config(fresh).root, self.root.resolve())
 
     @unittest.skipUnless(os.name == "posix", "POSIX directory permissions")
     def test_private_user_config_directory_is_owner_only(self) -> None:
         folder = self.base / ".fluffle"
-        config = folder / "profiles.conf"
+        config = folder / "config.toml"
         onboard.create_config(config, self.root, private_parent=True)
         self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
@@ -1675,8 +1531,9 @@ class AddCommandTests(unittest.TestCase):
         self.base = Path(self._tmp.name)
         self.root = self.base / "code"
         (self.root / "app" / ".git").mkdir(parents=True)
-        self.conf = self.base / "profiles.conf"
-        self.conf.write_text(f"root {self.root}\nprofile alice 3\n", encoding="utf-8", newline="\n")
+        self.conf = self.base / "config.toml"
+        self.lines = f"root {self.root}\nprofile alice 3\n"
+        self.conf.write_text(toml_settings(self.lines), encoding="utf-8", newline="\n")
 
     def run_add(self, *extra: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -1700,10 +1557,11 @@ class AddCommandTests(unittest.TestCase):
             mock.patch.object(onboard, "gh_identity", return_value=IDENTITY),
             mock.patch("fluffle.cli._logged_in", return_value=(True, None)),
         ):
-            rc, _ = self.run_add("--yes")
+            rc, output = self.run_add("--yes")
         self.assertEqual(rc, 0)
         config = parse_config(self.conf)
         self.assertEqual(config.repos["app"].profile, "alice")
+        self.assertIn("GitHub owner 'alice' is your GitHub account", output)
 
     def test_unrelated_owner_needs_an_explicit_profile(self) -> None:
         err = io.StringIO()
@@ -1725,7 +1583,7 @@ class AddCommandTests(unittest.TestCase):
             )
         self.assertEqual(rc, 2)
         self.assertIn("--profile", err.getvalue())
-        self.assertNotIn("repo app", self.conf.read_text(encoding="utf-8"))
+        self.assertEqual(parse_config(self.conf).repos, {})
 
     def test_gh_not_signed_in_still_allows_an_explicit_profile(self) -> None:
         with (
@@ -1738,8 +1596,7 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(parse_config(self.conf).repos["app"].profile, "alice")
 
     def test_add_maps_an_unmatched_github_owner_to_an_existing_coderabbit_profile(self) -> None:
-        with self.conf.open("a", encoding="utf-8") as handle:
-            handle.write("profile free-account 4\n")
+        self.conf.write_text(toml_settings(self.lines + "profile free-account 4\n"), encoding="utf-8")
         with (
             mock.patch.object(
                 onboard, "origin_slug", side_effect=AssertionError("owner lookup is not needed")
@@ -1766,7 +1623,7 @@ class AddCommandTests(unittest.TestCase):
         ):
             rc, _ = self.run_add()
         self.assertEqual(rc, 0)
-        self.assertNotIn("repo app", self.conf.read_text(encoding="utf-8"))
+        self.assertEqual(parse_config(self.conf).repos, {})
 
 
 class AliasTests(unittest.TestCase):
@@ -1790,9 +1647,9 @@ class SettingsRecordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
+            conf = base / "config.toml"
             conf.write_text(
-                f"root {base / 'code'}\nstate state-dir\ncontext colima-x\nprofile p 3\n",
+                toml_settings(f"root {base / 'code'}\nstate state-dir\ncontext colima-x\nprofile p 3\n"),
                 encoding="utf-8",
                 newline="\n",
             )
@@ -1806,8 +1663,8 @@ class SettingsRecordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\n", encoding="utf-8", newline="\n")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings(f"root {base / 'code'}\n"), encoding="utf-8", newline="\n")
             config = parse_config(conf)
             self.assertIsNone(config.state_dir)
             self.assertIsNone(config.docker_context)

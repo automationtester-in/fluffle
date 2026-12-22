@@ -18,6 +18,7 @@ from unittest import mock
 from fluffle import docker, review
 from fluffle.config import ConfigError, parse_config
 from fluffle.state import State
+from tests.support import toml_settings
 
 
 def _git_init(path: Path, *, commit: bool) -> None:
@@ -70,9 +71,9 @@ class Fixture:
         self.repo = self.code / "projects" / "app"
         self.repo.mkdir(parents=True)
         _git_init(self.repo, commit=True)
-        self.conf = self.base / "profiles.conf"
+        self.conf = self.base / "config.toml"
         self.conf.write_text(
-            f"root {self.code}\nprofile team-a 3\nprofile team-b 2\nrepo projects/app team-a\n",
+            toml_settings(f"root {self.code}\nprofile team-a 3\nprofile team-b 2\nrepo projects/app team-a\n"),
             encoding="utf-8",
         )
         self.config = parse_config(self.conf)
@@ -120,7 +121,9 @@ class SelectionTests(unittest.TestCase):
         wt.mkdir(parents=True)
         (wt / ".git").write_text("gitdir: /elsewhere\n", encoding="utf-8", newline="\n")
         self.fx.conf.write_text(
-            f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n", encoding="utf-8", newline="\n"
+            toml_settings(f"root {self.fx.code}\nprofile team-a 3\nrepo projects/wt team-a\n"),
+            encoding="utf-8",
+            newline="\n",
         )
         config = parse_config(self.fx.conf)
         self.assertEqual(review.select_repo(config, str(wt)).profile, "team-a")

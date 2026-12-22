@@ -12,6 +12,7 @@ from unittest import mock
 
 from fluffle.config import ConfigError, parse_config
 from fluffle.state import WINDOW_SECONDS, State, file_lock
+from tests.support import toml_settings
 
 
 class ConfigTests(unittest.TestCase):
@@ -24,33 +25,39 @@ class ConfigTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def write(self, text: str) -> Path:
-        path = self.base / "profiles.conf"
+        path = self.base / "config.toml"
         path.write_text(text, encoding="utf-8")
         return path
 
     def test_parses_valid_config(self) -> None:
-        cfg = parse_config(self.write("root code\nprofile a 3\nrepo projects/x a\n"))
+        cfg = parse_config(self.write('root = "code"\n[profiles.a]\nreviews-per-hour = 3\nrepos = ["projects/x"]\n'))
         self.assertEqual(cfg.profiles["a"].limit, 3)
         self.assertEqual(cfg.repos["projects/x"].profile, "a")
         self.assertEqual(cfg.root, (self.base / "code").resolve())
 
+    def test_converted_settings_parse_to_the_same_config(self) -> None:
+        cfg = parse_config(self.write(toml_settings("root code\nprofile a 3\nrepo projects/x a\n")))
+        self.assertEqual(cfg.profiles["a"].limit, 3)
+        self.assertEqual(cfg.repos["projects/x"].profile, "a")
+
     def test_comments_and_blank_lines_are_ignored(self) -> None:
-        cfg = parse_config(self.write("# note\n\nroot code\n  profile a 1  \n# more\n"))
+        cfg = parse_config(self.write('# note\n\nroot = "code"\n\n  [profiles.a]  \nreviews-per-hour = 1\n# more\n'))
         self.assertIn("a", cfg.profiles)
+        self.assertEqual(cfg.profiles["a"].limit, 1)
 
     def test_rejects_unsafe_repository_paths(self) -> None:
-        for bad in ["../escape", "/abs/path", "C:\\x", "a/../../b", "."]:
+        for bad in ["../escape", "/abs/path", "C:\\\\x", "a/../../b", "."]:
             with self.subTest(path=bad):
                 with self.assertRaises(ConfigError):
-                    parse_config(self.write(f"root code\nprofile a 3\nrepo {bad} a\n"))
+                    parse_config(self.write(f'root = "code"\n[profiles.a]\nreviews-per-hour = 3\nrepos = ["{bad}"]\n'))
 
     def test_rejects_bad_profiles(self) -> None:
         cases = {
-            "bad name": "root code\nprofile bad.name 3\n",
-            "zero limit": "root code\nprofile a 0\n",
-            "non-number limit": "root code\nprofile a many\n",
-            "duplicate": "root code\nprofile a 1\nprofile a 2\n",
-            "undefined profile": "root code\nprofile a 1\nrepo projects/x b\n",
+            "bad name": 'root = "code"\n[profiles."bad.name"]\nreviews-per-hour = 3\n',
+            "zero limit": 'root = "code"\n[profiles.a]\nreviews-per-hour = 0\n',
+            "non-number limit": 'root = "code"\n[profiles.a]\nreviews-per-hour = "many"\n',
+            "missing limit": 'root = "code"\n[profiles.a]\n',
+            "duplicate": 'root = "code"\n[profiles.a]\nreviews-per-hour = 1\n[profiles.a]\nreviews-per-hour = 2\n',
         }
         for label, text in cases.items():
             with self.subTest(label=label):
@@ -58,16 +65,16 @@ class ConfigTests(unittest.TestCase):
                     parse_config(self.write(text))
 
     def test_requires_existing_root(self) -> None:
-        with self.assertRaises(ConfigError):
-            parse_config(self.write("profile a 1\n"))
-        with self.assertRaises(ConfigError):
-            parse_config(self.write("root missing-dir\nprofile a 1\n"))
+        with self.assertRaisesRegex(ConfigError, "missing root"):
+            parse_config(self.write("[profiles.a]\nreviews-per-hour = 1\n"))
+        with self.assertRaisesRegex(ConfigError, "root directory does not exist"):
+            parse_config(self.write('root = "missing-dir"\n[profiles.a]\nreviews-per-hour = 1\n'))
 
-    def test_rejects_unknown_records_and_duplicate_mappings(self) -> None:
-        with self.assertRaises(ConfigError):
-            parse_config(self.write("root code\nmystery 1\n"))
-        with self.assertRaises(ConfigError):
-            parse_config(self.write("root code\nprofile a 1\nrepo x a\nrepo x a\n"))
+    def test_rejects_unknown_settings_and_duplicate_mappings(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "unknown setting 'mystery'"):
+            parse_config(self.write('root = "code"\nmystery = 1\n'))
+        with self.assertRaisesRegex(ConfigError, "listed twice under"):
+            parse_config(self.write('root = "code"\n[profiles.a]\nreviews-per-hour = 1\nrepos = ["x", "x"]\n'))
 
 
 class StateTests(unittest.TestCase):

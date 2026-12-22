@@ -261,7 +261,7 @@ def _degraded_data(
 ) -> dict:
     """Keep active review controls available when settings cannot be parsed."""
     data = collect(config, state, tz, docker_context=docker_context, recovery_pool=recovery_pool)
-    data["settings_error"] = f"Dashboard settings could not be read. Fix profiles.conf: {error}"
+    data["settings_error"] = f"Dashboard settings could not be read. Fix the settings file: {error}"
     data["profiles"] = []
     data["setup"] = {"ready": False, "root": str(config.root), "profiles": {}}
     return data
@@ -362,7 +362,7 @@ def _resolved_report_path(state: State, relative: str | None, report_root: Path 
     return state.report_file(relative, data_root=report_root)
 
 
-_MISSING_SETTINGS_ERROR = "profiles.conf is missing. Restore it or restart the dashboard before changing setup."
+_MISSING_SETTINGS_ERROR = onboard.MISSING_SETTINGS
 
 
 def _settings_file_ready(path: Path) -> bool:
@@ -384,7 +384,7 @@ def _settings_file_ready(path: Path) -> bool:
 
 
 def _effective_state_dir(config: Config) -> Path:
-    """The state folder a settings file selects: its 'state' record, else the default that _load uses."""
+    """The state folder a settings file selects: its 'state' setting, else the default that _load uses."""
     from fluffle.cli import user_state_dir  # imported here because cli imports this module
 
     try:
@@ -424,15 +424,15 @@ def make_handler(
     # settings_loaded is True when the CLI read the file before this handler was built.
     settings_seen = settings_loaded or settings_ready
     # The Docker context the dashboard started with, taken from the caller's config before any re-read. Without an
-    # explicit override, the caller copied it from profiles.conf, so a changed 'context' record needs a restart.
+    # explicit override, the caller copied it from the settings file, so a changed 'context' setting needs a restart.
     startup_docker_context = config.docker_context
 
     def ensure_restart_settings_unchanged(current: Config) -> None:
         # Refused changes leave the startup config in place, so history, stop and recovery keep their folder and context.
         if state_dir_override is None and _effective_state_dir(current) != startup_state_dir:
-            raise ConfigError("the state directory changed in profiles.conf; restart the dashboard to apply it")
+            raise ConfigError("the state directory changed in the settings file; restart the dashboard to apply it")
         if not docker_context_override and current.docker_context != startup_docker_context:
-            raise ConfigError("the Docker context changed in profiles.conf; restart the dashboard to apply it")
+            raise ConfigError("the Docker context changed in the settings file; restart the dashboard to apply it")
 
     if settings_ready:
         try:
@@ -1223,7 +1223,7 @@ def make_handler(
                 else "This checkout path cannot be represented as a saved request.",
                 "mapping_reason": "This checkout is the configured root and cannot be mapped."
                 if rel == "."
-                else "This checkout path cannot be represented in profiles.conf."
+                else "This checkout path cannot be stored in the settings file."
                 if not mapping_eligible
                 else "",
                 "mapping": mapped.profile if mapped else None,
@@ -3302,7 +3302,7 @@ $("start-btn").addEventListener("click", () => {
   const repo = $("start-repo").value;
   if (DATA.settings_error) {
     updateStartButton();
-    actCheckout("Settings could not be read. Restore profiles.conf before starting.");
+    actCheckout("Settings could not be read. Restore the settings file before starting.");
     return;
   }
   if (!repo.trim()) { act("Type a repository path first."); return; }
@@ -4170,7 +4170,7 @@ $("groups").addEventListener("click", async (event) => {
       const inspectionPath = repo.startsWith("~") ? "./" + repo : repo;
       const check = await inspectRepository(inspectionPath);
       if (DATA.settings_error) {
-        throw new Error("Dashboard settings became invalid. Fix profiles.conf before setting up a review.");
+        throw new Error("Dashboard settings became invalid. Fix the settings file before setting up a review.");
       }
       if (draftAtStart !== groupDraftId || routeAtStart !== location.hash
           || navigationAtStart !== navigationGeneration) return;
