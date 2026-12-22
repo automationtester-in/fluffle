@@ -51,6 +51,9 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
 - Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/config.toml`. Fluffle does not
   discover a settings file in the current directory. Earlier versions of the settings are kept in
   `backups/` next to the settings file (`~/.fluffle/backups/` by default) with owner-only modes.
+  Fluffle does not change the permissions of a `backups` folder that already exists. If you keep
+  settings elsewhere next to one, make sure other users cannot write to it: they could replace or
+  remove the backups.
 - `fluffle setup` creates the default `~/.fluffle` with mode 0700. Fluffle also creates state
   directories and files with owner-only modes on first use, and rewrites `dashboard.html` atomically
   as a private file. `dashboard.html` contains repository names and results.

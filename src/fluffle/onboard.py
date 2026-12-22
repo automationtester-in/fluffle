@@ -278,20 +278,12 @@ def _write_atomic(
             raise ConfigError("The configuration changed. Check the repository again before saving.")
         if require_absent:
             try:
-                os.link(tmp, path)
+                _publish_new(tmp, path)
                 published = True
             except FileExistsError:
                 raise ConfigError(
                     "The configuration was created while saving. Read it again before making changes."
                 ) from None
-            except OSError:
-                try:
-                    _rename_no_replace(tmp, path)
-                    published = True
-                except FileExistsError:
-                    raise ConfigError(
-                        "The configuration was created while saving. Read it again before making changes."
-                    ) from None
         else:
             if publication is not None:
                 publication[0] = "uncertain"
@@ -312,6 +304,16 @@ def _write_atomic(
                 pass
 
 
+def _publish_new(staged: Path, path: Path) -> None:
+    """Give a finished file its name. Raises FileExistsError instead of replacing anything."""
+    try:
+        os.link(staged, path)
+    except FileExistsError:
+        raise
+    except OSError:  # no hard links on this filesystem
+        _rename_no_replace(staged, path)
+
+
 def _write_backup(config_file: Path, original: str) -> Path:
     """Keep a copy of the settings as they were before this save, under a new timestamped name.
 
@@ -329,21 +331,23 @@ def _write_backup(config_file: Path, original: str) -> Path:
             restrict(folder, 0o700)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     stem, suffix = config_file.stem, config_file.suffix
-    for attempt in range(1, 1000):
-        backup = folder / (f"{stem}.{stamp}{suffix}" if attempt == 1 else f"{stem}.{stamp}-{attempt}{suffix}")
-        try:
-            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        except FileExistsError:
-            continue
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-                handle.write(original)
-        except BaseException:
-            # A truncated copy must not be mistaken for an earlier version of the settings.
-            with contextlib.suppress(OSError):
-                backup.unlink()
-            raise
-        return backup
+    # The copy gets its timestamped name only when it is complete, so a name in this folder always
+    # stands for a whole earlier version, even if the process is killed while writing. mkstemp makes it 0600.
+    fd, staged_name = tempfile.mkstemp(dir=folder, prefix=".", suffix=".tmp")
+    staged = Path(staged_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(original)
+        for attempt in range(1, 1000):
+            backup = folder / (f"{stem}.{stamp}{suffix}" if attempt == 1 else f"{stem}.{stamp}-{attempt}{suffix}")
+            try:
+                _publish_new(staged, backup)
+            except FileExistsError:
+                continue
+            return backup
+    finally:
+        with contextlib.suppress(OSError):
+            staged.unlink()
     raise ConfigError(f"Too many settings backups were made this second in {folder}. Try again.")
 
 
@@ -642,18 +646,28 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
     try:
         # Resolve once, so the text and its relative folders come from the same file even if a symlink moves.
         source = resolve_path(legacy)
-        with source.open(encoding="utf-8", newline="") as handle:
-            text = handle.read()
-    except (OSError, RuntimeError, UnicodeDecodeError) as exc:
+    except (OSError, RuntimeError) as exc:
         raise ConfigError(f"cannot read {legacy}: {exc}") from None
-    doc = legacy_document(text)
-    # Relative folders were read from the old file's real location, which a symlink can put elsewhere.
-    if source.parent != resolve_path(config_file.parent):
-        for key in ("root", "state"):
-            if key in doc and not doc[key].startswith("~"):
-                doc[key] = str(source.parent / doc[key])
-    with file_lock(config_file.with_name(config_file.name + ".lock")):
-        if config_file.exists() or config_file.is_symlink():
+    # Older builds save under this lock. Holding it from the read to the end means a change they make is
+    # either converted or made after config.toml exists. A folder we cannot write to cannot hold the lock.
+    old_lock = (
+        file_lock(source.with_name(source.name + ".lock"))
+        if os.access(source.parent, os.W_OK)
+        else contextlib.nullcontext()
+    )
+    with old_lock, file_lock(config_file.with_name(config_file.name + ".lock")):
+        try:
+            with source.open(encoding="utf-8", newline="") as handle:
+                text = handle.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"cannot read {legacy}: {exc}") from None
+        doc = legacy_document(text)
+        # Relative folders were read from the old file's real location, which a symlink can put elsewhere.
+        if source.parent != resolve_path(config_file.parent):
+            for key in ("root", "state"):
+                if key in doc and not doc[key].startswith("~"):
+                    doc[key] = str(source.parent / doc[key])
+        if os.path.lexists(config_file):
             raise ConfigError(f"{config_file} already exists; nothing was converted")
         updated = render_settings(doc)
         config = parse_config(config_file, text=updated)
@@ -661,6 +675,9 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
         try:
             _write_atomic(config_file, updated, require_absent=True)
         except BaseException:
-            backup.unlink(missing_ok=True)
+            # An interrupt can arrive after config.toml got its name. Then the conversion happened: keep the copy.
+            if not os.path.lexists(config_file):
+                with contextlib.suppress(OSError):
+                    backup.unlink()
             raise
         return config, backup

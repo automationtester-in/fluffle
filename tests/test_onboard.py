@@ -1063,7 +1063,7 @@ class ConfigWriteTests(unittest.TestCase):
 
     def test_backup_gives_up_after_too_many_saves_in_one_second(self) -> None:
         with (
-            mock.patch.object(onboard.os, "open", side_effect=FileExistsError),
+            mock.patch.object(onboard, "_publish_new", side_effect=FileExistsError),
             self.assertRaisesRegex(ConfigError, "Too many settings backups"),
         ):
             onboard._write_backup(self.conf, "text\n")
@@ -1101,7 +1101,7 @@ class ConfigWriteTests(unittest.TestCase):
             real_write(path, text, **kwargs)
 
         def fail_backup_unlink(path: Path, *args, **kwargs) -> None:
-            if path.parent == self.base / "backups":
+            if path.parent == self.base / "backups" and path.suffix != ".tmp":
                 raise OSError("backup removal failed")
             real_unlink(path, *args, **kwargs)
 
@@ -1279,6 +1279,66 @@ class ConfigWriteTests(unittest.TestCase):
             onboard.convert_legacy(legacy, target)
         self.assertFalse(target.exists())
         self.assertEqual(self.backups(), [])
+
+    def test_a_backup_gets_its_name_only_when_it_is_complete(self) -> None:
+        seen = []
+        real_publish = onboard._publish_new
+
+        def record(staged: Path, path: Path) -> None:
+            seen.append((staged.read_text(encoding="utf-8"), path.exists()))
+            real_publish(staged, path)
+
+        with mock.patch.object(onboard, "_publish_new", side_effect=record):
+            backup = onboard._write_backup(self.conf, "text\n")
+        self.assertEqual(seen, [("text\n", False)])
+        self.assertEqual(list(backup.parent.iterdir()), [backup])
+
+    def test_convert_legacy_includes_a_change_an_older_build_saves_first(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        real_lock = onboard.file_lock
+
+        @contextlib.contextmanager
+        def older_build_saves_before_we_get_the_lock(path: Path):
+            if path == legacy.resolve().with_name("profiles.conf.lock"):
+                with legacy.open("a", encoding="utf-8") as handle:
+                    handle.write("profile late 1\n")
+            with real_lock(path):
+                yield
+
+        with mock.patch.object(onboard, "file_lock", older_build_saves_before_we_get_the_lock):
+            config, _ = onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual(set(config.profiles), {"team", "late"})
+
+    def test_convert_legacy_works_when_the_old_folder_is_read_only(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        with mock.patch.object(onboard.os, "access", return_value=False):
+            config, _ = onboard.convert_legacy(legacy, self.base / "config-new.toml")
+        self.assertEqual(set(config.profiles), {"team"})
+        self.assertFalse((self.base / "profiles.conf.lock").exists())
+
+    def test_convert_legacy_keeps_its_backup_when_interrupted_after_publication(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        real_write = onboard._write_atomic
+
+        def interrupted(*args, **kwargs) -> None:
+            real_write(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(onboard, "_write_atomic", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            onboard.convert_legacy(legacy, target)
+        self.assertTrue(target.exists())
+        self.assertEqual(len(self.backups()), 1)
+
+    def test_convert_legacy_reports_an_old_file_that_links_to_itself(self) -> None:
+        with (
+            mock.patch.object(onboard, "resolve_path", side_effect=RuntimeError("Symlink loop")),
+            self.assertRaisesRegex(ConfigError, "cannot read .*Symlink loop"),
+        ):
+            onboard.convert_legacy(self.base / "profiles.conf", self.base / "config-new.toml")
 
     def test_convert_legacy_removes_its_backup_when_publication_fails(self) -> None:
         legacy = self.base / "profiles.conf"

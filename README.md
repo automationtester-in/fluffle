@@ -555,7 +555,7 @@ for building and verifying distributions before publishing.
 - **A large review fails with exit 137 or `Killed` in its log:** the container probably hit its
   memory limit. Raise `memory` in [`runner-limits`](#container-resource-limits), or narrow the scope.
 - **`range of CPUs is from 0.01 to 1.00`:** the Docker VM has fewer CPUs than `runner-limits` asks
-  for. Set `runner-limits cpus=1` or give the VM more CPUs.
+  for. Set `cpus = 1` under `[runner-limits]` in `config.toml`, or give the VM more CPUs.
 - **Ledger and run index disagree:** the ledger is written by the container when a review starts. The run index is written by the host when a run ends. A run that fails before the container starts appears in neither.
 
 ## License
