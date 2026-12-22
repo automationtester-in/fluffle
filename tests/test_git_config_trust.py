@@ -354,11 +354,11 @@ class HostileSubmoduleTests(unittest.TestCase):
 
     def test_a_submodule_reusing_a_trusted_driver_name_keeps_the_persons_filter(self) -> None:
         """The person's global filter still cleans the parent's files; the submodule's version of it never runs."""
-        trusted = self.ws.base / "trusted-filter"
-        trusted.write_text("#!/bin/sh\nsed s/raw/cleaned/\n", encoding="utf-8")
-        trusted.chmod(0o700)
+        script = self.ws.base / "persons-filter"
+        script.write_text("#!/bin/sh\nsed s/raw/cleaned/\n", encoding="utf-8")
+        script.chmod(0o700)
         Path(os.environ["GIT_CONFIG_GLOBAL"]).write_text(
-            f'[filter "embedded"]\n\tclean = {trusted}\n\trequired\n', encoding="utf-8"
+            f'[filter "embedded"]\n\tclean = {script}\n\trequired\n', encoding="utf-8"
         )
         (self.repo / ".gitattributes").write_text("*.dat filter=embedded\n", encoding="utf-8")
         (self.repo / "parent.dat").write_text("raw\n", encoding="utf-8")
