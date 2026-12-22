@@ -468,7 +468,22 @@ def _logged_in(context: str | None, state: State, profile: str) -> tuple[bool, s
     return docker.probe_status(context, docker.IMAGE_TAG, state.auth_home(profile))
 
 
+def reject_api_key_args(args: list[str]) -> None:
+    """Refuse a CodeRabbit API key typed into `login` or `upstream` arguments.
+
+    Those arguments go to the host `docker` command line, where `ps` and `docker inspect` show them.
+    """
+    if any(arg == "--api-key" or arg.startswith("--api-key=") for arg in args):
+        raise ConfigError(
+            "Do not pass --api-key here: the key would appear on the docker command line, where other local "
+            "users can read it. Give reviews a key with `fluffle review REPO --api-key-file PATH` (or `-` for "
+            f"standard input) or the {review.API_KEY_ENV} environment variable, or sign in with `fluffle login "
+            "PROFILE` in a browser. No container was started."
+        )
+
+
 def cmd_login(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    reject_api_key_args(args.login_args)
     config.profile(args.profile)
     state.ensure_profile(args.profile)
     docker.build_image(context, docker.IMAGE_TAG, _source_dir())
@@ -539,7 +554,10 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
     if args.write_repo and args.repo is None:
         raise ConfigError("--write-repo requires --repo REPO.")
     config.profile(args.profile)
+    reject_api_key_args(upstream_args)
     repo = _resolve_repo(config, args.repo) if args.repo is not None else None
+    if repo is not None:
+        review.reject_state_inside_checkout(state, repo)
     # Decide the metadata mount once, before the image build, so a change during the build cannot silently drop it.
     common_dir = None
     if repo is not None:

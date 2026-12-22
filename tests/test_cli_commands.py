@@ -423,6 +423,54 @@ class ParsingTests(unittest.TestCase):
                 self.assertEqual(run(ws.argv("upstream", "team-a", "--", flag))[0], 0)
                 self.assertEqual(launch.call_args.args[0][-2:], ["upstream", flag])
 
+    def test_login_and_upstream_refuse_an_api_key_on_the_docker_command_line(self) -> None:
+        ws = Workspace(self)
+        key = "synthetic-" + "value"
+        cases = (
+            ["login", "team-a", "--", "--api-key", key],
+            ["login", "team-a", "--", f"--api-key={key}"],
+            ["upstream", "team-a", "--", "auth", "login", "--api-key", key],
+            ["upstream", "--repo", "projects/app", "team-a", "--", "auth", "login", f"--api-key={key}"],
+        )
+        with (
+            mock.patch.object(docker, "build_image") as build,
+            mock.patch.object(docker, "run_container") as launch,
+            mock.patch.object(docker, "probe_status") as probe,
+        ):
+            for argv in cases:
+                with self.subTest(argv=argv[:2]):
+                    rc, output = run(ws.argv(*argv))
+                    self.assertEqual(rc, cli.EXIT_USAGE)
+                    self.assertIn("Do not pass --api-key here", output.errtext)
+                    self.assertIn("--api-key-file", output.errtext)
+                    self.assertNotIn(key, output.text + output.errtext)
+        build.assert_not_called()
+        launch.assert_not_called()
+        probe.assert_not_called()
+
+    def test_review_and_upstream_refuse_a_checkout_that_holds_the_state_folder(self) -> None:
+        ws = Workspace(self)
+        repo = ws.root / "projects" / "app"
+        for state_dir in (repo / ".fluffle-state", repo):
+            argv = ["--config", str(ws.conf), "--state-dir", str(state_dir)]
+            cases = (
+                ["review", "projects/app", "--dry-run", "--", "--uncommitted"],
+                ["review", "projects/app"],
+                ["upstream", "--repo", "projects/app", "team-a", "--", "config"],
+            )
+            for case in cases:
+                with (
+                    self.subTest(state=state_dir.name, case=case[:2]),
+                    mock.patch.object(docker, "build_image"),
+                    mock.patch.object(docker, "run_container") as launch,
+                ):
+                    rc, output = run([*argv, *case])
+                    self.assertEqual(rc, cli.EXIT_USAGE)
+                    self.assertIn("state folder", output.errtext)
+                    self.assertIn("Move the state folder outside the repository", output.errtext)
+                    self.assertNotIn("--mount", output.text)
+                    launch.assert_not_called()
+
     def test_help_after_a_positional_does_not_load_profile_settings(self) -> None:
         for argv in (["review", "repo", "--help"], ["login", "team-a", "-h"]):
             with self.subTest(argv=argv), mock.patch.object(cli, "_load") as load:

@@ -33,6 +33,7 @@ case "$1" in
       git -C /repo status --porcelain >/dev/null </dev/null
       git -C /repo diff >/dev/null </dev/null
       git -C /repo add --all </dev/null
+      git -C /repo log -1 --format=%H >/dev/null </dev/null
     fi
     shift
     case "$*" in
@@ -232,6 +233,105 @@ rc=0
 output=$(REQUEST_ID=unreadable-config "$runner" review 2>&1) || rc=$?
 test "$rc" -eq 64
 grep -F "Could not read this checkout's Git config (git exit 128)" <<<"$output"
+test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
+test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
+test ! -e "$marker"
+
+# Submodules at any depth, absorbed (.git/modules/...) or embedded (sub/.git), and a signed HEAD cannot run
+# programs either: each submodule's own config applies inside it, and `log.showSignature` runs `gpg.program`.
+sed -i '$d' /repo/.git/config
+any_git() { git -c safe.directory='*' -c protocol.file.allow=always -c user.name=synthetic \
+  -c user.email=synthetic@example.com "$@"; }
+for name in absorbed deep embedded gpg; do
+  printf '#!/bin/sh\necho "%s" >> %s\ncat\n' "$name" "$marker" > "$hostile/$name"
+  chmod 0755 "$hostile/$name"
+done
+for name in absorbed deep embedded; do
+  any_git init --quiet "$stub_dir/$name-source"
+  printf '*.txt filter=%s\n' "$name" > "$stub_dir/$name-source/.gitattributes"
+  printf 'submodule file\n' > "$stub_dir/$name-source/file.txt"
+  any_git -C "$stub_dir/$name-source" add .
+  any_git -C "$stub_dir/$name-source" commit --quiet -m "$name"
+done
+any_git -C "$stub_dir/absorbed-source" submodule add --quiet "$stub_dir/deep-source" deep
+any_git -C "$stub_dir/absorbed-source" commit --quiet -m 'nested submodule'
+any_git -C /repo submodule add --quiet "$stub_dir/absorbed-source" absorbed
+any_git -C /repo submodule update --init --recursive --quiet
+any_git clone --quiet "$stub_dir/embedded-source" /repo/embedded
+any_git -C /repo add embedded 2>/dev/null
+any_git -C /repo commit --quiet -m 'submodules'
+any_git -C /repo/absorbed config filter.absorbed.clean "$hostile/absorbed"
+any_git -C /repo/absorbed/deep config filter.deep.clean "$hostile/deep"
+any_git -C /repo/embedded config filter.embedded.clean "$hostile/embedded"
+test -f /repo/.git/modules/absorbed/config
+test -f /repo/.git/modules/absorbed/modules/deep/config
+test -d /repo/embedded/.git
+tree=$(any_git -C /repo rev-parse 'HEAD^{tree}')
+parent=$(any_git -C /repo rev-parse HEAD)
+signed=$(printf 'tree %s\nparent %s\nauthor synthetic <synthetic@example.com> 0 +0000\ncommitter synthetic <synthetic@example.com> 0 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n synthetic\n -----END PGP SIGNATURE-----\n\nsigned\n' \
+  "$tree" "$parent" | any_git -C /repo hash-object -t commit -w --stdin)
+any_git -C /repo update-ref HEAD "$signed"
+hostile_config log.showSignature true
+hostile_config gpg.program "$hostile/gpg"
+# A new timestamp with the same size makes Git reread each file through its clean filter.
+touch_submodules() { touch /repo/absorbed/file.txt /repo/absorbed/deep/file.txt /repo/embedded/file.txt; }
+# Prove the fixture is hostile: plain Git runs every one of these programs.
+touch_submodules
+any_git -C /repo status --porcelain >/dev/null </dev/null
+any_git -C /repo log -1 --format=%H >/dev/null </dev/null
+for name in absorbed deep embedded gpg; do grep -Fx "$name" "$marker"; done
+rm "$marker"
+touch_submodules
+output=$(TEST_GIT_PROBE=1 REQUEST_ID=hostile-submodules "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+test ! -e "$marker"
+
+# Folder names may end with a newline. `absorbed<newline>` is a different folder from `absorbed`, and submodules
+# nested below it are still found, so neither one's filter runs.
+newline_module=$'/repo/absorbed\n'
+any_git clone --quiet "$stub_dir/absorbed-source" "$newline_module"
+any_git clone --quiet "$stub_dir/deep-source" "$newline_module/deep"
+any_git -C /repo add -- "$newline_module" 2>/dev/null
+any_git -C /repo ls-files --stage -z | grep -zqF $'absorbed\n'
+any_git -C "$newline_module" config filter.absorbed.clean ''
+for name in newline newline-deep; do
+  printf '#!/bin/sh\necho "%s" >> %s\ncat\n' "$name" "$marker" > "$hostile/$name"
+  chmod 0755 "$hostile/$name"
+done
+printf '*.txt filter=newline\n' > "$newline_module/.gitattributes"
+any_git -C "$newline_module" config filter.newline.clean "$hostile/newline"
+printf '*.txt filter=newline-deep\n' > "$newline_module/deep/.gitattributes"
+any_git -C "$newline_module/deep" config filter.newline-deep.clean "$hostile/newline-deep"
+touch_newline_modules() { touch "$newline_module/file.txt" "$newline_module/deep/file.txt"; }
+# Prove the fixture is hostile, then that the runner's environment runs neither.
+touch_newline_modules
+any_git -C /repo status --porcelain >/dev/null </dev/null
+for name in newline newline-deep; do grep -Fx "$name" "$marker"; done
+rm "$marker"
+touch_submodules
+touch_newline_modules
+output=$(TEST_GIT_PROBE=1 REQUEST_ID=newline-submodules "$runner" review 2>&1)
+grep -Fx 'stored login used' <<<"$output"
+test ! -e "$marker"
+# Unreadable config in either one is refused before admission.
+for folder in "$newline_module" "$newline_module/deep"; do
+  cp "$folder/.git/config" "$stub_dir/saved-config"
+  printf '[broken\n' >> "$folder/.git/config"
+  rc=0
+  output=$(REQUEST_ID=unreadable-newline-config "$runner" review 2>&1) || rc=$?
+  test "$rc" -eq 64
+  grep -F "Could not read this checkout's Git config" <<<"$output"
+  cp "$stub_dir/saved-config" "$folder/.git/config"
+done
+
+# A submodule config Git cannot read leaves its drivers unknown, so the runner refuses it.
+printf '[broken\n' >> /repo/.git/modules/absorbed/modules/deep/config
+ledger_count=$(wc -l < /reviews/.ledger)
+review_count=$(wc -l < "$TEST_REVIEW_LOG")
+rc=0
+output=$(REQUEST_ID=unreadable-submodule-config "$runner" review 2>&1) || rc=$?
+test "$rc" -eq 64
+grep -F "Could not read this checkout's Git config" <<<"$output"
 test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
 test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
 test ! -e "$marker"

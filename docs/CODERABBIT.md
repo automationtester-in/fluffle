@@ -72,7 +72,8 @@ unless you specify `--persist-home`. `auth login`, `auth logout`, and `auth org`
 changes to the selected profile automatically. Repository mounts are read-only unless you
 specify `--write-repo`. A mounted repository is available as `/repo`, including when you pass
 a file path to CodeRabbit. Host tools, other directories, and other profiles stay outside
-the container.
+the container. Fluffle refuses `--api-key` here, because these arguments reach the `docker`
+command line, and refuses a `--repo` that contains the state folder.
 
 ## Command coverage
 

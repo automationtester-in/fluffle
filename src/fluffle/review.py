@@ -77,6 +77,20 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
     return Selection(repo=repo, rel=rel, profile=profile)
 
 
+def reject_state_inside_checkout(state: State, repo: Path) -> None:
+    """Refuse a checkout that holds the state folder, which keeps every profile's sign-in and API key files.
+
+    The runner mounts the checkout, so those files would be readable inside the container, and part of an
+    `--uncommitted` review unless Git ignores them. Saved requests use the same rule.
+    """
+    if state.root.resolve().is_relative_to(repo.resolve()):
+        raise ConfigError(
+            f"The Fluffle state folder {state.root} is inside {repo}, so the runner would see every profile's "
+            "sign-in. Move the state folder outside the repository (the `state` line in profiles.conf, or "
+            "--state-dir), then retry. No container was started."
+        )
+
+
 def git_common_dir(repo: Path) -> Path | None:
     """The Git metadata directory a checkout may mount read-only, or None (see admit_metadata)."""
     return admit_metadata(repo).mount
@@ -198,7 +212,10 @@ def strip_separator(args: list[str]) -> list[str]:
 def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
     """Best-effort count of files in the scope, used only for a warning."""
     if "--uncommitted" in review_args:
-        out = _git(repo, "status", "--porcelain=v1", "--untracked-files=all", working_files=True)
+        # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
+        out = _git(
+            repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty", working_files=True
+        )
         return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
     for index, arg in enumerate(review_args):
         base: str | None = None
@@ -770,6 +787,7 @@ def _run_review(
     )
     # Grouped requests supply their frozen checkout and keep the original repository in history.
     sel = selection or select_repo(config, repo_arg, profile_override)
+    reject_state_inside_checkout(state, sel.repo)
     review_args = pin_uncommitted_base(sel.repo, review_args)
     profile = config.profile(sel.profile)
     # CodeRabbit resolves the branch from HEAD. By default we still run the review: the attempt

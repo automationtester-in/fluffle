@@ -53,11 +53,16 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
 - An API key comes from `--api-key-file PATH`, `--api-key-file -` (standard input), or
   `FLUFFLE_CODERABBIT_API_KEY`. It reaches the container as a private read-only file that is
   removed after the review, never in the `docker` command line, `docker inspect`, logs, or
-  evidence. The deprecated `--api-key VALUE` warns and uses the same file.
-- Programs named by a reviewed checkout's own Git config (`core.fsmonitor`, hooks, filters,
-  textconv, the pager, credential helpers) do not run in Fluffle's host Git calls or in the
-  runner. A checkout that sets an external diff command, or whose Git config cannot be read, is
-  refused.
+  evidence. The deprecated `--api-key VALUE` warns and uses the same file. `fluffle login` and
+  `fluffle upstream` refuse `--api-key` and `--api-key=KEY`, whose value would reach the `docker`
+  command line.
+- Programs named by a reviewed checkout's own Git config, or by the config of any populated
+  submodule at any depth (`core.fsmonitor`, hooks, filters, textconv, signature programs such as
+  `gpg.program` with `log.showSignature`, the pager, credential helpers), do not run in Fluffle's
+  host Git calls or in the runner. A checkout or submodule that sets an external diff command, or
+  whose Git config cannot be read, is refused.
+- `fluffle review` and `fluffle upstream --repo` refuse a checkout that contains the state folder,
+  as grouped requests already did, so the runner never mounts other profiles' sign-ins.
 - `review`, `batch`, and grouped requests share one exit-code table (see
   [Features](docs/FEATURES.md#exit-codes)).
 - Linked worktrees are supported. Git LFS files and edits inside submodules are refused before a
