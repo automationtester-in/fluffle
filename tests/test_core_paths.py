@@ -18,6 +18,7 @@ from fluffle.config import (
     DEFAULT_RUNNER_LIMITS,
     ConfigError,
     RunnerLimits,
+    _shell_quote,
     legacy_document,
     load_document,
     parse_config,
@@ -242,6 +243,12 @@ class ConfigErrorTests(unittest.TestCase):
         self.check_toml(
             '[profiles.a]\nreviews-per-hour = 1\nrepos = ["x", "./x"]\n', "repository 'x' is listed twice under 'a'"
         )
+
+    def test_shell_quoting_covers_both_kinds_of_shell(self) -> None:
+        self.assertEqual(_shell_quote("/srv/a&b/config.toml", posix=True), "'/srv/a&b/config.toml'")
+        self.assertEqual(_shell_quote(r"C:\work&notes\config.toml", posix=False), r'"C:\work&notes\config.toml"')
+        self.assertEqual(_shell_quote(r"C:\my work\config.toml", posix=False), r'"C:\my work\config.toml"')
+        self.assertEqual(_shell_quote(r"C:\work\config.toml", posix=False), r"C:\work\config.toml")
 
     def test_the_suggested_setup_command_quotes_the_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

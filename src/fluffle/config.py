@@ -7,7 +7,6 @@ import os
 import re
 import shlex
 import stat
-import subprocess
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -175,10 +174,16 @@ def legacy_settings(config_file: Path) -> Path | None:
     return legacy if legacy.is_file() else None
 
 
+def _shell_quote(path: str, *, posix: bool = os.name == "posix") -> str:
+    """Quote a path to paste into a shell. Windows names cannot hold a double quote, so wrapping is enough."""
+    if posix:
+        return shlex.quote(path)
+    return path if re.fullmatch(r"[\w:\\/.~-]+", path) else f'"{path}"'
+
+
 def _setup_command(config_file: Path) -> str:
     """The setup command for these settings, quoted for a shell. --config is a global option, so it comes first."""
-    path = str(config_file)
-    return f"fluffle --config {shlex.quote(path) if os.name == 'posix' else subprocess.list2cmdline([path])} setup"
+    return f"fluffle --config {_shell_quote(str(config_file))} setup"
 
 
 def legacy_message(legacy: Path, config_file: Path, *, default: bool = False) -> str:
