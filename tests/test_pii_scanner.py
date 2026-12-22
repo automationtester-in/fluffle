@@ -88,6 +88,8 @@ class ScannerTests(unittest.TestCase):
             "backups/config.20261222T093015Z.toml",
             "backups/config.20261222T093015Z-2.toml",
             "backups/profiles.20261222T093015Z.conf",
+            "backups/settings.20261222T093015Z.ini",
+            "backups/settings.20261222T093015Z",
             "keys/id.pem",
             "runs.csv",
         ]:

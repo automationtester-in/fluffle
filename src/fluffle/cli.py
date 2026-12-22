@@ -1152,11 +1152,15 @@ def _install_origin() -> str | None:
 def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> bool:
     """Offer to convert old-format settings to config.toml. True when the conversion succeeded."""
     question = f"Convert the old-format settings in {legacy} to {settings.name}?"
-    try:
-        convert = not args.check and (args.yes or Confirm.ask(question, default=True, console=console))
-    except EOFError:
-        print("\n[INFO] No terminal to ask on. Pass --yes to convert without a question.")
-        convert = False
+    convert = args.yes and not args.check
+    if not args.check and not args.yes:
+        try:
+            # Piped input could hold a blank line, which would accept the default without anyone answering.
+            convert = sys.stdin.isatty() and Confirm.ask(question, default=True, console=console)
+        except EOFError:
+            convert = False
+        if not sys.stdin.isatty():
+            print("[INFO] No terminal to ask on. Pass --yes to convert without a question.")
     if not convert:
         print(f"[FAIL] {legacy_message(legacy, settings, default=_is_default_settings(settings))}")
         return False
@@ -1282,9 +1286,11 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
 
     backup = onboard.add_mapping(config.config_file, profile, limit, rel)
     config = parse_config(config.config_file)
-    console.print(f"[green]Onboarded.[/] {rel} → {profile}. Saved in {config.config_file}.")
-    # cmd_add returned above for a checkout that is already mapped, so this save always made a backup.
-    console.print(f"[dim]The previous settings are in {backup}.[/]")
+    if backup is None:  # another command saved the same mapping while this one was asking
+        console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{profile}[/].")
+    else:
+        console.print(f"[green]Onboarded.[/] {rel} → {profile}. Saved in {config.config_file}.")
+        console.print(f"[dim]The previous settings are in {backup}.[/]")
     login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
     if context:
         login_args += ["--docker-context", context]

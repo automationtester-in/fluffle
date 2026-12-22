@@ -69,8 +69,9 @@ FORBIDDEN_NAMES = {
     ".runs.lock",
     ".ledger",
 }
-# Timestamped copies that Fluffle keeps of its settings, such as config.20261222T093015Z.toml.
-SETTINGS_BACKUP_RE = re.compile(r".+\.\d{8}T\d{6}Z(?:-\d+)?\.(?:toml|conf)")
+# Timestamped copies that Fluffle keeps of its settings, such as config.20261222T093015Z.toml. They keep
+# the suffix of the settings file, which --config lets a person choose or leave out.
+SETTINGS_BACKUP_RE = re.compile(r".+\.\d{8}T\d{6}Z(?:-\d+)?(?:\.[^.]+)?")
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".csv")
 # Files that are allowed to contain the forbidden-looking words above.
 SCANNER_EXEMPT = {"scripts/check_pii.py", "tests/test_pii_scanner.py"}

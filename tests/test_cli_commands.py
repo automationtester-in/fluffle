@@ -1801,6 +1801,22 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
         self.assertFalse((self.ws.base / "backups").exists())
 
+    def test_add_reports_a_mapping_that_another_command_saved_first(self) -> None:
+        real_add_mapping = onboard.add_mapping
+
+        def saved_by_another_command(*args):
+            real_add_mapping(*args)
+            return real_add_mapping(*args)
+
+        with (
+            mock.patch.object(onboard, "add_mapping", side_effect=saved_by_another_command),
+            mock.patch.object(cli, "_logged_in", return_value=(True, None)),
+        ):
+            rc, cap = run(self.ws.argv("add", str(self.new_repo), "--profile", "team-b", "--yes"))
+        self.assertEqual(rc, 0)
+        self.assertIn("Already onboarded", cap.text)
+        self.assertNotIn("None", cap.text)
+
     def test_add_names_the_settings_file_and_the_backup_of_the_previous_settings(self) -> None:
         before = self.ws.conf.read_text(encoding="utf-8")
         with (
@@ -2009,6 +2025,7 @@ class LegacySettingsTests(unittest.TestCase):
         for patcher in (
             mock.patch.object(cli, "user_config_dir", return_value=self.home),
             mock.patch.dict(os.environ, {"FLUFFLE_CONFIG": ""}),
+            mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: True)),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -2058,10 +2075,17 @@ class LegacySettingsTests(unittest.TestCase):
         self.assertNotIn("does not exist", cap.text)
 
     def test_setup_without_a_terminal_declines_the_conversion(self) -> None:
-        with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):
+        with mock.patch.object(cli.sys, "stdin", io.StringIO("\n")):
             rc, cap = run(["setup"])
         self.assertEqual(rc, 1)
         self.assertIn("Pass --yes to convert without a question", cap.text)
+        self.assertFalse(self.settings.exists())
+
+    def test_closing_the_input_at_the_question_declines_the_conversion(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[FAIL] Fluffle now keeps settings in config.toml", cap.text)
         self.assertFalse(self.settings.exists())
 
     def test_setup_converts_the_old_file_and_keeps_it(self) -> None:

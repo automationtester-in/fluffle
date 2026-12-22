@@ -19,8 +19,12 @@ provisioning and serving. Assign each reviewer account to one worker. Create a p
 temporary checkout directory on a filesystem separate from worker state and give it a size limit
 or quota. Pass that directory as `--checkout-root`. Expanded Git objects and checkouts can consume
 more space than the submission limit. A full checkout filesystem leaves job state writable.
-Worker commands that serve reviews require `--checkout-root`. Update existing forced commands
+Worker commands that serve reviews require `--checkout-root`. Add it to existing forced commands
 before upgrading the worker.
+A worker with old-format settings (`profiles.conf`) needs its forced command changed after the
+upgrade, not before. Stop accepting submissions, upgrade Fluffle, run
+`fluffle --config /etc/fluffle/config.toml setup` as the worker account to convert the settings, then
+point `--config` in the forced command at `config.toml`.
 Monitor free space on both filesystems along with the review queue.
 
 Use a dedicated OpenSSH client key. On the worker, install only its public key

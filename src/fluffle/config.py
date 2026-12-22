@@ -403,7 +403,8 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
             text = config_file.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise ConfigError(f"cannot read {config_file}: {exc}") from None
-    return build_config(load_document(text, config_file), config_file, source_path)
+    # Advice names the path the person selected; relative folders still resolve from the real file.
+    return build_config(load_document(text, source_path), config_file, source_path)
 
 
 def _toml_string(value: str) -> str:

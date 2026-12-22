@@ -187,7 +187,7 @@ class ConfigErrorTests(unittest.TestCase):
             legacy = base / "profiles.conf"
             with self.assertRaises(ConfigError) as ctx:
                 parse_config(legacy, text="root code\n")
-            target = base.resolve() / "config.toml"
+            target = base.absolute() / "config.toml"
             self.assertIn(f"Point --config or FLUFFLE_CONFIG at {target} instead.", str(ctx.exception))
             conf.unlink()
             with self.assertRaises(ConfigError) as ctx:
@@ -197,6 +197,17 @@ class ConfigErrorTests(unittest.TestCase):
                 f"then point --config or FLUFFLE_CONFIG at {target}.",
                 str(ctx.exception),
             )
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
+    def test_conversion_advice_names_the_selected_path_of_a_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "custom.conf").write_text("root code\n", encoding="utf-8")
+            legacy = base / "profiles.conf"
+            legacy.symlink_to(base / "custom.conf")
+            with self.assertRaisesRegex(ConfigError, "Convert it with") as ctx:
+                parse_config(legacy)
+            self.assertIn(f"{legacy.absolute()} uses the old profiles.conf format", str(ctx.exception))
 
     def test_a_missing_config_toml_next_to_an_old_profiles_conf_asks_for_setup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
