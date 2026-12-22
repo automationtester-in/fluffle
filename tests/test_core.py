@@ -73,7 +73,7 @@ class ConfigTests(unittest.TestCase):
     def test_rejects_unknown_settings_and_duplicate_mappings(self) -> None:
         with self.assertRaisesRegex(ConfigError, "unknown setting 'mystery'"):
             parse_config(self.write('root = "code"\nmystery = 1\n'))
-        with self.assertRaisesRegex(ConfigError, "listed under both"):
+        with self.assertRaisesRegex(ConfigError, "listed twice under"):
             parse_config(self.write('root = "code"\n[profiles.a]\nreviews-per-hour = 1\nrepos = ["x", "x"]\n'))
 
 

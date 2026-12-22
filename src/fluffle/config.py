@@ -181,12 +181,19 @@ def _setup_command(config_file: Path) -> str:
     return f"fluffle --config {shlex.quote(path) if os.name == 'posix' else subprocess.list2cmdline([path])} setup"
 
 
-def legacy_message(legacy: Path, config_file: Path) -> str:
-    setup = "fluffle setup" if config_file.parent.name == ".fluffle" else _setup_command(config_file)
+def legacy_message(legacy: Path, config_file: Path, *, default: bool = False) -> str:
+    """How to convert old settings. ``default`` means a plain 'fluffle setup' selects this same file."""
+    setup = "fluffle setup" if default else _setup_command(config_file)
     return (
         f"Fluffle now keeps settings in {config_file.name}, and {legacy} uses the old format. "
         f"Run `{setup}` to convert it. The old file stays in place for older Fluffle builds."
     )
+
+
+_BACKSLASH_HINT = (
+    "In double quotes a backslash starts an escape such as \\t; "
+    "write a Windows path in single quotes, for example 'C:\\code', or with forward slashes"
+)
 
 
 def _looks_legacy(text: str) -> bool:
@@ -210,13 +217,17 @@ def load_document(text: str, config_file: Path | None = None) -> dict:
                 if config_file is not None and config_file.name == LEGACY_FILE_NAME
                 else None
             )
-            hint = (
-                f"Convert it with `{_setup_command(target)}`."
-                if target is not None
-                else f"Name it {LEGACY_FILE_NAME}, then run `fluffle --config <its folder>/{SETTINGS_FILE_NAME} setup`."
-            )
+            if target is None:
+                hint = (
+                    f"Name it {LEGACY_FILE_NAME}, then run `fluffle --config <its folder>/{SETTINGS_FILE_NAME} setup`."
+                )
+            elif target.exists():
+                hint = f"Point --config or FLUFFLE_CONFIG at {target} instead."
+            else:
+                hint = f"Convert it with `{_setup_command(target)}`, then point --config or FLUFFLE_CONFIG at {target}."
             raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
-        raise ConfigError(f"the settings file is not valid TOML: {exc}") from None
+        hint = f". {_BACKSLASH_HINT}" if "\\" in text else ""
+        raise ConfigError(f"the settings file is not valid TOML: {exc}{hint}") from None
 
 
 def _text(value: object, what: str) -> str:
@@ -230,6 +241,8 @@ def _text(value: object, what: str) -> str:
 def _limit_token(key: str, value: object) -> str:
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise ConfigError(f'runner-limits: {key} must be a value such as "4g", 2 or 1024, or "none"')
+    if len(str(value).split()) != 1:
+        raise ConfigError(f"runner-limits: {key} must be one value without spaces; got {value!r}")
     return f"{key}={value}"
 
 
@@ -243,7 +256,7 @@ def check_document(doc: dict) -> None:
     _text(doc["root"], "root")
     if "state" in doc:
         _text(doc["state"], "state")
-    if "context" in doc and len(_text(doc["context"], "context").split()) != 1:
+    if "context" in doc and _text(doc["context"], "context").split() != [doc["context"]]:
         raise ConfigError('context must be one Docker context name, for example "colima"')
     limits = doc.get("runner-limits", {})
     if not isinstance(limits, dict):
@@ -292,6 +305,8 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
         profiles[name] = Profile(name=name, limit=table["reviews-per-hour"])
         for raw in table.get("repos", []):
             rel = safe_repository_key(raw)
+            if rel in repos and repos[rel].profile == name:
+                raise ConfigError(f"repository '{rel}' is listed twice under '{name}'; keep one")
             if rel in repos:
                 raise ConfigError(
                     f"repository '{rel}' is listed under both '{repos[rel].profile}' and '{name}'; keep one"
@@ -306,7 +321,8 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
         root = root.resolve()
         root_mode = root.stat().st_mode
     except FileNotFoundError:
-        raise ConfigError(f"root directory does not exist: {root}") from None
+        hint = f". {_BACKSLASH_HINT}" if any(ord(char) < 0x20 for char in root_raw) else ""
+        raise ConfigError(f"root directory does not exist: {root}{hint}") from None
     except OSError as exc:
         raise ConfigError(
             f"root is not accessible: {exc}. Check that this user can read that directory, "

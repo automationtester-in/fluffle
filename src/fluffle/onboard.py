@@ -318,9 +318,13 @@ def _write_backup(config_file: Path, original: str) -> Path:
     Backups are never replaced or deleted by Fluffle, so every earlier version stays available.
     """
     folder = config_file.parent / BACKUP_DIR_NAME
-    folder.mkdir(mode=0o700, exist_ok=True)
-    if os.name == "posix":
-        restrict(folder, 0o700)
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        pass  # It may hold other things next to a custom settings file, so its permissions are left alone.
+    else:
+        if os.name == "posix":
+            restrict(folder, 0o700)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     stem, suffix = config_file.stem, config_file.suffix
     for attempt in range(1, 1000):
@@ -634,16 +638,17 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
     The old file stays in place so older Fluffle builds that share the folder keep working.
     """
     try:
-        text = legacy.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        # Resolve once, so the text and its relative folders come from the same file even if a symlink moves.
+        source = resolve_path(legacy)
+        text = source.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, UnicodeDecodeError) as exc:
         raise ConfigError(f"cannot read {legacy}: {exc}") from None
     doc = legacy_document(text)
     # Relative folders were read from the old file's real location, which a symlink can put elsewhere.
-    old_folder = resolve_path(legacy).parent
-    if old_folder != resolve_path(config_file.parent):
+    if source.parent != resolve_path(config_file.parent):
         for key in ("root", "state"):
             if key in doc and not doc[key].startswith("~"):
-                doc[key] = str(old_folder / doc[key])
+                doc[key] = str(source.parent / doc[key])
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         if config_file.exists() or config_file.is_symlink():
             raise ConfigError(f"{config_file} already exists; nothing was converted")

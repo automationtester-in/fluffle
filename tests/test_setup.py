@@ -559,6 +559,11 @@ class RunSetupTests(unittest.TestCase):
             "[INFO] No settings file yet. Run `fluffle add <repo>` to create it and add your first repository."
         )
 
+    def test_old_settings_waiting_for_conversion_are_not_reported_as_absent(self) -> None:
+        (self.home / "profiles.conf").write_text("root /tmp/example\n", encoding="utf-8")
+        self.run_setup()
+        self.assertFalse([line for line in self.lines if "No settings file yet" in line])
+
     # Runner image
 
     def test_image_is_not_built_in_check_mode(self) -> None:

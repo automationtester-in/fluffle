@@ -1116,7 +1116,7 @@ def cmd_doctor(args: argparse.Namespace, config: Config | None, state: State | N
     ok, detail = docker.check_daemon(context)
     report("PASS" if ok else "FAIL", f"Docker daemon: {detail}")
 
-    settings_path = _config_path(args).resolve()
+    settings_path = _selected_settings(args).resolve()
     report("PASS", f"settings file: {settings_path}")
     if config is None:
         report("FAIL", "the settings file could not be loaded (see check-config)")
@@ -1152,8 +1152,13 @@ def _install_origin() -> str | None:
 def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> bool:
     """Offer to convert old-format settings to config.toml. True when the conversion succeeded."""
     question = f"Convert the old-format settings in {legacy} to {settings.name}?"
-    if args.check or not (args.yes or Confirm.ask(question, default=True, console=console)):
-        print(f"[FAIL] {legacy_message(legacy, settings)}")
+    try:
+        convert = not args.check and (args.yes or Confirm.ask(question, default=True, console=console))
+    except EOFError:
+        print("\n[INFO] No terminal to ask on. Pass --yes to convert without a question.")
+        convert = False
+    if not convert:
+        print(f"[FAIL] {legacy_message(legacy, settings, default=_is_default_settings(settings))}")
         return False
     try:
         _, backup = onboard.convert_legacy(legacy, settings)
@@ -1166,7 +1171,7 @@ def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> b
 
 
 def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
-    settings = _config_path(args).expanduser().resolve()
+    settings = _selected_settings(args).resolve()
     settings_valid = True
     settings_explicit = args.config is not None or bool(os.environ.get("FLUFFLE_CONFIG"))
     repository_mapped = False
@@ -1524,18 +1529,26 @@ def user_config_dir(platform: str = os.name, env: Mapping[str, str] = os.environ
     return Path.home() / ".fluffle"
 
 
-def _config_path(args: argparse.Namespace) -> Path:
+def _selected_settings(args: argparse.Namespace) -> Path:
     """--config, then $FLUFFLE_CONFIG, then the user config folder."""
     if args.config:
-        path = Path(args.config).expanduser()
-    elif os.environ.get("FLUFFLE_CONFIG"):
-        path = Path(os.environ["FLUFFLE_CONFIG"]).expanduser()
-    else:
-        path = user_config_dir() / SETTINGS_FILE_NAME
+        return Path(args.config).expanduser()
+    if os.environ.get("FLUFFLE_CONFIG"):
+        return Path(os.environ["FLUFFLE_CONFIG"]).expanduser()
+    return user_config_dir() / SETTINGS_FILE_NAME
+
+
+def _is_default_settings(path: Path) -> bool:
+    return path.resolve() == (user_config_dir() / SETTINGS_FILE_NAME).resolve()
+
+
+def _config_path(args: argparse.Namespace) -> Path:
+    """The selected settings file. Refuses while old-format settings wait for conversion."""
+    path = _selected_settings(args)
     legacy = legacy_settings(path)
-    if legacy is not None and args.command != "setup":
+    if legacy is not None:
         # Refuse to start over with empty settings while old-format ones exist; setup converts them.
-        raise ConfigError(legacy_message(legacy, path))
+        raise ConfigError(legacy_message(legacy, path, default=_is_default_settings(path)))
     return path
 
 

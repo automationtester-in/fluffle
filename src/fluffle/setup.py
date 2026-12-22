@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fluffle import docker, gitenv
-from fluffle.config import SETTINGS_FILE_NAME
+from fluffle.config import SETTINGS_FILE_NAME, legacy_settings
 
 Which = Callable[[str], str | None]
 Ask = Callable[[str], bool]
@@ -210,7 +210,7 @@ def run_setup(
 
     if settings.is_file():
         out(f"[PASS] settings file: {settings}")
-    else:
+    elif legacy_settings(settings) is None:
         out(f"[INFO] No settings file yet. Run `{NEXT_STEP_COMMAND}` to create it and add your first repository.")
 
     if running and not check_only:

@@ -996,6 +996,15 @@ class ConfigWriteTests(unittest.TestCase):
             ["config.20261222T093015Z.toml", "config.20261222T093015Z-2.toml", "config.20261222T093015Z-3.toml"],
         )
 
+    @unittest.skipIf(os.name == "nt", "Windows has no POSIX permission bits")
+    def test_an_existing_backup_folder_keeps_its_permissions(self) -> None:
+        folder = self.base / "backups"
+        folder.mkdir()
+        folder.chmod(0o775)
+        backup = onboard._write_backup(self.conf, "text\n")
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o775)
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
     def test_backup_folder_permissions_are_left_to_windows(self) -> None:
         fake_os = SimpleNamespace(**{**vars(os), "name": "nt"})
         with (
@@ -1217,6 +1226,27 @@ class ConfigWriteTests(unittest.TestCase):
         config, _ = onboard.convert_legacy(legacy, home / "config.toml")
         self.assertEqual((config.root, config.state_dir), (before.root, before.state_dir))
         self.assertEqual(config.root, (shared / "code").resolve())
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
+    def test_convert_legacy_reads_text_and_folders_from_one_file_when_a_symlink_moves(self) -> None:
+        for name in ("one", "two"):
+            (self.base / name / "code").mkdir(parents=True)
+            (self.base / name / "profiles.conf").write_text(f"root code\nprofile {name} 2\n", encoding="utf-8")
+        home = self.base / "settings"
+        home.mkdir()
+        legacy = home / "profiles.conf"
+        legacy.symlink_to(self.base / "one" / "profiles.conf")
+        real_document = onboard.legacy_document
+
+        def retarget_after_read(text: str) -> dict:
+            legacy.unlink()
+            legacy.symlink_to(self.base / "two" / "profiles.conf")
+            return real_document(text)
+
+        with mock.patch.object(onboard, "legacy_document", side_effect=retarget_after_read):
+            config, _ = onboard.convert_legacy(legacy, home / "config.toml")
+        self.assertEqual(list(config.profiles), ["one"])
+        self.assertEqual(config.root, (self.base / "one" / "code").resolve())
 
     def test_convert_legacy_keeps_relative_and_home_folders_as_written(self) -> None:
         legacy = self.base / "profiles.conf"

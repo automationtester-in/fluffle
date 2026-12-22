@@ -8,6 +8,8 @@
 
 # Folder that holds your repositories. Repository paths below are relative to it.
 # A relative root is resolved from this file's folder.
+# On Windows, use single quotes ('C:\code') or forward slashes ("C:/code"): in double quotes a
+# backslash starts an escape.
 root = "/path/to/your/code"
 
 # Optional. Where reports, credentials and quota data live (default: ~/.fluffle/state).

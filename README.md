@@ -385,13 +385,18 @@ repos = [                     # paths under root
 ]
 ```
 
+On Windows, write paths in single quotes (`root = 'C:\code'`) or with forward slashes
+(`root = "C:/code"`). In double quotes, TOML reads a backslash as the start of an escape.
+
 Fluffle rewrites the file whenever it saves a change: profiles and repositories are sorted, and
 comments are not kept. The previous version is always kept in `backups/` next to the file.
 
 **Settings from an older Fluffle.** Earlier builds used a line-based `profiles.conf`. If
 `~/.fluffle/config.toml` is missing and `~/.fluffle/profiles.conf` exists, Fluffle asks you to run
 `fluffle setup`, which converts it. The old file stays in place for older builds that share the
-folder, and a copy goes into `backups/`.
+folder, and a copy goes into `backups/`. For a file elsewhere, run
+`fluffle --config <its folder>/config.toml setup`, then point `--config` or `FLUFFLE_CONFIG` at
+that `config.toml`.
 
 - Profile names start with a letter, digit, or `_`, then use letters, digits, `-`, and `_` (64 characters at most). Fluffle
   refuses two names that differ only in case, because macOS and Windows defaults would give them

@@ -132,7 +132,7 @@ class ConfigErrorTests(unittest.TestCase):
             '[profiles.p]\nreviews-per-hour = 3\nrepos = ["/abs"]\n': "must be relative to root: /abs",
             '[profiles.p]\nreviews-per-hour = 3\nrepos = [""]\n': "must be relative to root",
             '[profiles.p]\nreviews-per-hour = 3\nrepos = ["projects/a", "projects/a"]\n': (
-                "repository 'projects/a' is listed under both 'p' and 'p'; keep one"
+                "repository 'projects/a' is listed twice under 'p'; keep one"
             ),
             '[profiles.p]\nreviews-per-hour = 3\nrepos = ["projects/a"]\n'
             '[profiles.q]\nreviews-per-hour = 3\nrepos = ["projects/./a"]\n': (
@@ -185,8 +185,15 @@ class ConfigErrorTests(unittest.TestCase):
             legacy = base / "profiles.conf"
             with self.assertRaises(ConfigError) as ctx:
                 parse_config(legacy, text="root code\n")
+            target = base.resolve() / "config.toml"
+            self.assertIn(f"Point --config or FLUFFLE_CONFIG at {target} instead.", str(ctx.exception))
+            conf.unlink()
+            with self.assertRaises(ConfigError) as ctx:
+                parse_config(legacy, text="root code\n")
             self.assertIn(
-                f"Convert it with `fluffle --config {base.resolve() / 'config.toml'} setup`", str(ctx.exception)
+                f"Convert it with `fluffle --config {target} setup`, "
+                f"then point --config or FLUFFLE_CONFIG at {target}.",
+                str(ctx.exception),
             )
 
     def test_a_missing_config_toml_next_to_an_old_profiles_conf_asks_for_setup(self) -> None:
@@ -200,6 +207,17 @@ class ConfigErrorTests(unittest.TestCase):
             self.assertIn("Fluffle now keeps settings in config.toml", message)
             self.assertIn(f"Run `fluffle --config {conf.absolute()} setup` to convert it", message)
             self.assertTrue((base / "profiles.conf").exists())
+
+    def test_a_windows_path_in_double_quotes_gets_a_hint(self) -> None:
+        self.check_toml('root = "C:\\Users\\you\\code"\n', "write a Windows path in single quotes", root=False)
+        self.check_toml('root = "C:\\temp\\new"\n', "write a Windows path in single quotes", root=False)
+
+    def test_limits_context_and_repositories_must_be_single_values(self) -> None:
+        self.check_toml('[runner-limits]\nmemory = "4g pids=none"\n', "memory must be one value without spaces")
+        self.check_toml('context = " colima "\n', "context must be one Docker context name")
+        self.check_toml(
+            '[profiles.a]\nreviews-per-hour = 1\nrepos = ["x", "./x"]\n', "repository 'x' is listed twice under 'a'"
+        )
 
     def test_the_suggested_setup_command_quotes_the_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

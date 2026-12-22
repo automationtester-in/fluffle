@@ -2031,6 +2031,29 @@ class LegacySettingsTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn(f"Run `fluffle --config {other / 'config.toml'} setup` to convert it", cap.errtext)
 
+    def test_another_folder_named_like_the_default_is_still_named_in_the_setup_command(self) -> None:
+        other = self.ws.base / "other" / ".fluffle"
+        other.mkdir(parents=True)
+        (other / "profiles.conf").write_text(self.legacy_text, encoding="utf-8")
+        rc, cap = run(["--config", str(other / "config.toml"), "list"])
+        self.assertEqual(rc, 2)
+        self.assertIn(f"Run `fluffle --config {other / 'config.toml'} setup` to convert it", cap.errtext)
+
+    def test_doctor_finishes_its_report(self) -> None:
+        with mock.patch.object(cli.docker, "check_daemon", return_value=(True, "27.0")):
+            rc, cap = run(["doctor"])
+        self.assertEqual(rc, 1)
+        self.assertEqual((cap.text + cap.errtext).count("uses the old format"), 1)
+        self.assertIn("[FAIL] the settings file could not be loaded", cap.text)
+        self.assertIn("Dockerfile present", cap.text)
+
+    def test_setup_without_a_terminal_declines_the_conversion(self) -> None:
+        with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Pass --yes to convert without a question", cap.text)
+        self.assertFalse(self.settings.exists())
+
     def test_setup_converts_the_old_file_and_keeps_it(self) -> None:
         with mock.patch.object(cli.Confirm, "ask", return_value=True) as confirm:
             rc, cap = run(["setup"])

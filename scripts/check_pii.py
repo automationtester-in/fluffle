@@ -69,6 +69,8 @@ FORBIDDEN_NAMES = {
     ".runs.lock",
     ".ledger",
 }
+# Timestamped copies that Fluffle keeps of its settings, such as config.20261222T093015Z.toml.
+SETTINGS_BACKUP_RE = re.compile(r".+\.\d{8}T\d{6}Z(?:-\d+)?\.(?:toml|conf)")
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".csv")
 # Files that are allowed to contain the forbidden-looking words above.
 SCANNER_EXEMPT = {"scripts/check_pii.py", "tests/test_pii_scanner.py"}
@@ -185,7 +187,7 @@ def forbidden_path(path: str) -> Finding | None:
         f"/{part}" in f"/{normalized}" for part in FORBIDDEN_PATH_PARTS
     ):
         return Finding(path, 0, "state-file", "local state must not be committed")
-    if name in FORBIDDEN_NAMES or name.endswith(FORBIDDEN_SUFFIXES):
+    if name in FORBIDDEN_NAMES or name.endswith(FORBIDDEN_SUFFIXES) or SETTINGS_BACKUP_RE.fullmatch(name):
         return Finding(path, 0, "forbidden-file", "credential, config, or data file name")
     return None
 
