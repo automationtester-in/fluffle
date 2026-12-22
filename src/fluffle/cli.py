@@ -375,7 +375,7 @@ def split_review_args(args: argparse.Namespace) -> None:
         if tok == "--":
             remaining.extend(tokens[i:])
             break
-        # A deprecated --api-key stays here; run_review takes it out before Docker sees it.
+        # An --api-key stays here so cmd_review refuses it, after `--` too.
         if tok == "--preflight":
             args.preflight = True
         elif tok == "--wait":
@@ -696,8 +696,11 @@ def _local_time(stamp: str) -> str:
 
 
 def cmd_review(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
-    if args.api_key_file is not None and review.extract_api_key(args.review_args)[1] is not None:
-        raise ConfigError("Pass the API key one way. Keep --api-key-file and remove --api-key.")
+    # Refuse before reading a key from standard input or a file.
+    review.reject_inline_api_key(args.review_args)
+    api_key = review.read_api_key(args.api_key_file)
+    if not args.dry_run:
+        review.warn_api_key_exposure(api_key)
     return review.run_review(
         config,
         state,
@@ -711,7 +714,7 @@ def cmd_review(args: argparse.Namespace, config: Config, state: State, context: 
         source_dir=_source_dir(),
         preflight=args.preflight,
         request_id=os.environ.get(DASHBOARD_REQUEST_ID_ENV),
-        api_key=review.read_api_key(args.api_key_file),
+        api_key=api_key,
     )
 
 
@@ -994,10 +997,11 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
         settings_loaded=getattr(args, "settings_loaded", False),
         docker_context_override=bool(_docker_context(args)),
     )
-    url = f"http://127.0.0.1:{args.port}/?token={server.dashboard_token}"
-    print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
+    address = f"http://127.0.0.1:{args.port}/"
+    url = f"{address}?token={server.dashboard_token}"
     try:
         with ExitStack() as stack:
+            opened = False
             if args.open:
                 # Browser launchers expose their arguments. Keep the URL in a private file
                 # until shutdown because the browser may read it after open() returns.
@@ -1006,7 +1010,17 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
                     "w", dir=folder, suffix=".html", encoding="utf-8", delete=False
                 ) as page:
                     page.write(f'<!doctype html><meta http-equiv="refresh" content="0;url={url}">')
-                webbrowser.open(Path(page.name).as_uri())
+                opened = webbrowser.open(Path(page.name).as_uri())
+                if not opened:
+                    print("Could not open a browser. Open this URL yourself.")
+            if opened:
+                # The browser has the token through the redirect page; keep it out of terminal scrollback.
+                print(
+                    f"Dashboard running at {address} (loopback only). Opened it in your browser. Press Ctrl+C to stop."
+                )
+            else:
+                print(f"Dashboard running at {url} (loopback only). Press Ctrl+C to stop.")
+                print("Keep this URL secret: anyone who has it can read reports and start reviews until you stop it.")
             server.serve_forever()
     except KeyboardInterrupt:
         pass
@@ -1025,6 +1039,7 @@ def cmd_batch(args: argparse.Namespace, config: Config, state: State, context: s
     profiles = {job: review.select_repo(config, job.repo, job.profile_override).profile for job in jobs}
     source = _source_dir()
     api_key = review.read_api_key(args.api_key_file)
+    review.warn_api_key_exposure(api_key)
 
     cancellation = Event()
 

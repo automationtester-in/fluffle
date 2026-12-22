@@ -36,7 +36,7 @@ class ReviewFlagTests(unittest.TestCase):
         self.assertFalse(args.wait)
         self.assertEqual(args.review_args, ["--dry-run", "--wait"])
 
-    def test_api_key_is_passed_through_to_coderabbit(self) -> None:
+    def test_api_key_is_left_in_the_review_arguments_for_the_review_command_to_refuse(self) -> None:
         args = parse("/repo", "--api-key", "value-1", "--uncommitted")
         self.assertEqual(args.review_args, ["--api-key", "value-1", "--uncommitted"])
 

@@ -53,9 +53,11 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
 - An API key comes from `--api-key-file PATH`, `--api-key-file -` (standard input), or
   `FLUFFLE_CODERABBIT_API_KEY`. It reaches the container as a private read-only file that is
   removed after the review, never in the `docker` command line, `docker inspect`, logs, or
-  evidence. The deprecated `--api-key VALUE` warns and uses the same file. `fluffle login` and
-  `fluffle upstream` refuse `--api-key` and `--api-key=KEY`, whose value would reach the `docker`
-  command line.
+  evidence. A key typed as `--api-key VALUE` or `--api-key=VALUE` is refused before any container
+  starts, in `review` (also after `--`), in `batch` jobs files, and in `login` and `upstream`. Refusal
+  does not undo typing it: replace a key left in shell history or a jobs file. On a Linux host, `review` and
+  `batch` warn once that CodeRabbit sees the key on its command line inside the container, where
+  other local users can read it while the review runs.
 - Programs named by a reviewed checkout's own Git config, or by the config of any populated
   submodule at any depth (`core.fsmonitor`, hooks, filters, textconv, signature programs such as
   `gpg.program` with `log.showSignature`, the pager, credential helpers), do not run in Fluffle's
@@ -98,6 +100,9 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
 - History pages show 25 finished reviews at a time, with search and sorting across all of them.
 - Every endpoint requires a random per-launch token and checks `Host`. POST requests also need the
   `X-Fluffle` header and same-origin `Origin` and `Sec-Fetch-Site`. Report text is inserted as text.
+  With `--open`, the terminal shows the address without the token, unless no browser could be
+  opened. A connection that sends nothing
+  for 30 seconds is dropped, so idle connections cannot hold server threads.
 
 ### Optional review checks
 

@@ -1017,7 +1017,7 @@ class RunReviewBranchTests(unittest.TestCase):
             self.assertEqual(
                 self.call(
                     request_id="evidence-1",
-                    review_args=["--base-commit", base, "-t", "committed", "--agent", "--api-key", "synthetic"],
+                    review_args=["--base-commit", base, "-t", "committed", "--agent"],
                 ),
                 0,
             )

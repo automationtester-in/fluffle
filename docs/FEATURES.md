@@ -48,7 +48,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Feature | Command | Notes |
 | --- | --- | --- |
 | One review | `fluffle review REPO [--profile NAME] [--wait] [--preflight] [--dry-run] [--max-files N] [--api-key-file PATH] [CodeRabbit options]` | Mounts the live checkout read-only. CodeRabbit options such as `--base`, `--dir`, `--uncommitted`, and `--agent` pass through. |
-| API key | `--api-key-file PATH`, `--api-key-file -` (standard input), or `FLUFFLE_CODERABBIT_API_KEY` | Mounted read-only into the container from a private file under `secrets/.api-keys/` in the state folder, removed when the review ends (a later review sweeps folders left by a hard kill after an hour); only its path is in the container's environment. Never in the `docker` command line, `docker inspect`, the run index, evidence, or logs. The deprecated `--api-key VALUE` warns and uses the same file. `login` and `upstream` refuse `--api-key`, which would put the key on the `docker` command line. |
+| API key | `--api-key-file PATH`, `--api-key-file -` (standard input), or `FLUFFLE_CODERABBIT_API_KEY` | Mounted read-only into the container from a private file under `secrets/.api-keys/` in the state folder, removed when the review ends (a later review sweeps folders left by a hard kill after an hour); only its path is in the container's environment. Never in the `docker` command line, `docker inspect`, the run index, evidence, or logs. A typed `--api-key VALUE` or `--api-key=VALUE` is refused in `review` (also after `--`), `batch` jobs files, `login`, and `upstream`, before any container starts. On a Linux host, `review` and `batch` warn once that CodeRabbit sees the key on its command line. |
 | Dry run | `--dry-run` | Prints the container command. A key shows only as the `<temporary-key-file>` mount. |
 | Scope checks | automatic | Refuses a checkout that contains the state folder, broken worktree metadata, and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
@@ -124,7 +124,10 @@ page on `127.0.0.1` (port 8765 by default).
   a saved request whose input was pruned, with Retry and Add disabled.
 - Search, filter and sort standalone history across pages of 25 reviews. Request and attempt IDs
   persist across launches. Their private links expire when the server stops.
-- `--serve --open` launches a temporary redirect page to keep the token out of process arguments.
+- `--serve --open` launches a temporary redirect page to keep the token out of process arguments,
+  and prints the address without the token. Without `--open`, or when no browser opens, the printed
+  URL carries the token.
+- A connection that sends nothing for 30 seconds is dropped. The page polls; nothing streams.
 - Security: loopback only, random per-launch token on every endpoint, `Host` check, and
   same-origin `Origin` plus `Sec-Fetch-Site` checks on POST. CSP uses a per-page nonce; report
   text is inserted as text. Keep the printed access URL private.
@@ -161,8 +164,8 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - CodeRabbit containers have no CPU, memory, or process limits. The limits in the
   [review policy](SCANNERS.md#limits-and-evidence) apply to optional checks.
 - With an API key, the pinned CodeRabbit CLI receives it as `--api-key` inside the container. On
-  a Linux host, other local processes can read it from the process list while the review runs.
-  Prefer browser sign-in on shared machines.
+  a Linux host, other local users can read it from the process list while the review runs;
+  `review` and `batch` print a warning there. Prefer browser sign-in on shared machines.
 
 ## Optional review checks
 

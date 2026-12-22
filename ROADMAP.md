@@ -219,6 +219,8 @@ In order.
    `docker inspect`).
    AC: a canary-key test finds the key nowhere in captured argv, `docker inspect` output, or the
    state folder. `login` and `upstream` refuse `--api-key`, whose value would reach `docker` argv.
+   `review` and `batch` jobs refuse a typed `--api-key` too, and Linux hosts get a warning that
+   CodeRabbit sees the key on its command line inside the container.
 10. [x] **Git config from the reviewed checkout.** Decide and document the trust model: repo-local
     Git settings (for example `core.fsmonitor`) can run commands when Git runs on that
     checkout. Harden Fluffle's own host Git calls and the runner's Git environment.
