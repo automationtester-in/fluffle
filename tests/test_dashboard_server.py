@@ -112,6 +112,37 @@ class RequestChecksTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(json.loads(body)["error"], "missing action header")
 
+    def test_a_refusal_reads_the_body_instead_of_resetting_the_connection(self) -> None:
+        """Closing with an unread body resets the connection, and on Windows the client can lose the answer."""
+        body = b"x" * (dashboard.MAX_BODY_BYTES + 1)
+        token = f"X-Fluffle: 1\r\nX-Fluffle-Token: {self.srv.token}\r\n"
+        origin = f"Origin: {self.srv.base}\r\nSec-Fetch-Site: same-origin\r\n"
+        for headers, status in (("", 403), ("X-Fluffle: 1\r\n", 403), (token, 403), (token + origin, 413)):
+            with (
+                self.subTest(headers=headers),
+                socket.create_connection(("127.0.0.1", self.srv.port), timeout=5) as client,
+            ):
+                head = f"POST /api/start HTTP/1.1\r\nHost: 127.0.0.1:{self.srv.port}\r\nContent-Length: {len(body)}\r\n"
+                client.sendall(f"{head}{headers}\r\n".encode() + body)
+                reply = b""
+                while chunk := client.recv(4096):
+                    reply += chunk
+                self.assertTrue(reply.startswith(f"HTTP/1.0 {status} ".encode()), reply[:80])
+                # Linux delivers the answer despite a reset, so look for the reset itself.
+                client.sendall(b"y")
+
+    def test_a_refused_body_that_never_arrives_does_not_hold_the_connection(self) -> None:
+        with (
+            mock.patch.object(dashboard, "DISCARD_SECONDS", 0.1),
+            socket.create_connection(("127.0.0.1", self.srv.port), timeout=5) as client,
+        ):
+            head = f"POST /api/start HTTP/1.1\r\nHost: 127.0.0.1:{self.srv.port}\r\nContent-Length: 9\r\n\r\n"
+            client.sendall(head.encode())
+            reply = b""
+            while chunk := client.recv(4096):
+                reply += chunk
+        self.assertIn(b"missing action header", reply)
+
     def test_an_idle_connection_is_dropped_and_the_server_keeps_answering(self) -> None:
         self.assertEqual(self.srv.server.RequestHandlerClass.timeout, dashboard.HANDLER_TIMEOUT_SECONDS)
         self.assertEqual(dashboard.HANDLER_TIMEOUT_SECONDS, 30)
