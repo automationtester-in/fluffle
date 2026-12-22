@@ -193,7 +193,7 @@ class ConfigErrorTests(unittest.TestCase):
             with self.assertRaises(ConfigError) as ctx:
                 parse_config(legacy, text="root code\n")
             self.assertIn(
-                f"Convert it with `fluffle --config {target} setup`, "
+                f"Convert it with `fluffle --config {_shell_quote(str(target))} setup`, "
                 f"then point --config or FLUFFLE_CONFIG at {target}.",
                 str(ctx.exception),
             )
@@ -207,7 +207,7 @@ class ConfigErrorTests(unittest.TestCase):
                 parse_config(conf)
             message = str(ctx.exception)
             self.assertIn("Fluffle now keeps settings in config.toml", message)
-            self.assertIn(f"Run `fluffle --config {conf.absolute()} setup` to convert it", message)
+            self.assertIn(f"Run `fluffle --config {_shell_quote(str(conf.absolute()))} setup` to convert it", message)
             self.assertTrue((base / "profiles.conf").exists())
 
     def test_a_windows_path_in_double_quotes_gets_a_hint(self) -> None:

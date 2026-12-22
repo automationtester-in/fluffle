@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from fluffle import cli, dashboard, docker, onboard, policy, review
-from fluffle.config import ConfigError
+from fluffle.config import ConfigError, _shell_quote
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, State, utc_iso
 from tests.support import Workspace, toml_settings
@@ -2029,7 +2029,9 @@ class LegacySettingsTests(unittest.TestCase):
         (other / "profiles.conf").write_text(self.legacy_text, encoding="utf-8")
         rc, cap = run(["--config", str(other / "config.toml"), "list"])
         self.assertEqual(rc, 2)
-        self.assertIn(f"Run `fluffle --config {other / 'config.toml'} setup` to convert it", cap.errtext)
+        self.assertIn(
+            f"Run `fluffle --config {_shell_quote(str(other / 'config.toml'))} setup` to convert it", cap.errtext
+        )
 
     def test_another_folder_named_like_the_default_is_still_named_in_the_setup_command(self) -> None:
         other = self.ws.base / "other" / ".fluffle"
@@ -2037,7 +2039,9 @@ class LegacySettingsTests(unittest.TestCase):
         (other / "profiles.conf").write_text(self.legacy_text, encoding="utf-8")
         rc, cap = run(["--config", str(other / "config.toml"), "list"])
         self.assertEqual(rc, 2)
-        self.assertIn(f"Run `fluffle --config {other / 'config.toml'} setup` to convert it", cap.errtext)
+        self.assertIn(
+            f"Run `fluffle --config {_shell_quote(str(other / 'config.toml'))} setup` to convert it", cap.errtext
+        )
 
     def test_doctor_finishes_its_report(self) -> None:
         with mock.patch.object(cli.docker, "check_daemon", return_value=(True, "27.0")):
