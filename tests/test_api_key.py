@@ -168,7 +168,7 @@ class ApiKeyReviewTests(unittest.TestCase):
             with self.subTest(linux=shares), mock.patch.object(review, "host_shares_process_list", return_value=shares):
                 rc, cap, _launch = self.review("--api-key-file", str(self.key_file(self.key)))
                 self.assertEqual(rc, 0, cap.errtext)
-                self.assertEqual(cap.errtext.count(review.API_KEY_PROCESS_LIST_WARNING), expected)
+                self.assertEqual(cap.errtext.count(review.PROCESS_LIST_WARNING), expected)
                 self.assertNotIn(self.key, cap.errtext)
         with mock.patch.object(review, "host_shares_process_list", return_value=True):
             with mock.patch.object(docker, "build_image"), mock.patch.object(docker, "run_container", return_value=0):
@@ -180,7 +180,7 @@ class ApiKeyReviewTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0, cap.errtext)
             self.assertNotIn("process list", cap.errtext)
-        warning = review.API_KEY_PROCESS_LIST_WARNING
+        warning = review.PROCESS_LIST_WARNING
         self.assertEqual(len(warning.splitlines()), 1)
         self.assertIn("fluffle login PROFILE", warning)
         # Docker Desktop on macOS and Windows runs containers in a separate VM.
@@ -274,7 +274,7 @@ class ApiKeyBatchTests(unittest.TestCase):
             rc, cap = run(self.ws.argv("batch", str(self.jobs)))
         self.assertEqual(rc, 0, cap.errtext)
         self.assertEqual(run_review.call_count, 2)
-        self.assertEqual(cap.errtext.count(review.API_KEY_PROCESS_LIST_WARNING), 1)
+        self.assertEqual(cap.errtext.count(review.PROCESS_LIST_WARNING), 1)
 
     def test_a_jobs_file_with_an_inline_key_is_refused_before_any_job_runs(self) -> None:
         key = canary()

@@ -237,7 +237,7 @@ When using a key, keep these limits in mind.
 3. Fluffle refuses a key typed as `--api-key VALUE` or `--api-key=VALUE`, in `review` (also after
    `--`), in a `batch` jobs file, and in `login` and `upstream`, before any container starts. A typed
    key would stay in your shell history or the jobs file and in the process list. Give the key as
-   shown above, or sign the profile in through the browser.
+   shown above, or sign the profile in through the browser. Replace a key you have already typed.
 
 If a login stops working, `fluffle status <profile>` shows it as not signed in. Sign in again, or pass a current API key.
 

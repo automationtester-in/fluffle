@@ -125,7 +125,8 @@ page on `127.0.0.1` (port 8765 by default).
 - Search, filter and sort standalone history across pages of 25 reviews. Request and attempt IDs
   persist across launches. Their private links expire when the server stops.
 - `--serve --open` launches a temporary redirect page to keep the token out of process arguments,
-  and prints the address without the token. Without `--open`, the printed URL carries the token.
+  and prints the address without the token. Without `--open`, or when no browser opens, the printed
+  URL carries the token.
 - A connection that sends nothing for 30 seconds is dropped. The page polls; nothing streams.
 - Security: loopback only, random per-launch token on every endpoint, `Host` check, and
   same-origin `Origin` plus `Sec-Fetch-Site` checks on POST. CSP uses a per-page nonce; report

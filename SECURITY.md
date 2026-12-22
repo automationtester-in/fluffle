@@ -27,7 +27,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   carry this bearer token. Keep that URL private: anyone who obtains it can read reports and start
   reviews until the server stops. Restarting the server creates a new token.
   `--serve --open` passes only a temporary redirect file URL to the browser launcher and prints the
-  address without the token. Keep your temporary folder private. The browser can retain the
+  address without the token; if no browser opens, it prints the full URL instead, with a reminder to
+  keep it secret. Keep your temporary folder private. The browser can retain the
   dashboard URL in its history. A connection that sends nothing for 30 seconds is dropped.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
   sends to CodeRabbit, and they have network access.
@@ -65,7 +66,8 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   the container process's command line while the review runs; `review` and `batch` print a warning
   there. The browser sign-in flow avoids this exposure. Fluffle refuses a key typed as `--api-key`
   or `--api-key=VALUE` in `review`, `batch` jobs files, `login`, and `upstream`, before any container
-  starts, because a typed key stays in shell history or the jobs file and in the process list.
+  starts. Refusal does not undo typing it: the key may already be in shell history, the jobs file, or
+  a process listing, so replace it.
 
 If a credential leaks, revoke it with the provider, sign in again, and remove the exposed
 material from any shared Git history or copies.

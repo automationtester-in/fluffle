@@ -54,8 +54,8 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
   `FLUFFLE_CODERABBIT_API_KEY`. It reaches the container as a private read-only file that is
   removed after the review, never in the `docker` command line, `docker inspect`, logs, or
   evidence. A key typed as `--api-key VALUE` or `--api-key=VALUE` is refused before any container
-  starts, in `review` (also after `--`), in `batch` jobs files, and in `login` and `upstream`, so it
-  never lands in shell history, a jobs file, or the process list. On a Linux host, `review` and
+  starts, in `review` (also after `--`), in `batch` jobs files, and in `login` and `upstream`. Refusal
+  does not undo typing it: replace a key left in shell history or a jobs file. On a Linux host, `review` and
   `batch` warn once that CodeRabbit sees the key on its command line inside the container, where
   other local users can read it while the review runs.
 - Programs named by a reviewed checkout's own Git config, or by the config of any populated

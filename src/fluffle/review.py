@@ -30,7 +30,7 @@ EXIT_RATE_LIMITED = 76  # CodeRabbit's own plan limit refused the review; no Flu
 _WAIT_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 DEFAULT_MAX_FILES = 150  # CodeRabbit rejects larger reviews
 API_KEY_ENV = "FLUFFLE_CODERABBIT_API_KEY"
-API_KEY_PROCESS_LIST_WARNING = (
+PROCESS_LIST_WARNING = (
     "warning: CodeRabbit receives the API key on its command line inside the container, so other users of this "
     "machine can see it in the process list while the review runs. On a shared machine, use `fluffle login PROFILE` "
     "to sign in with a browser instead."
@@ -391,7 +391,7 @@ def host_shares_process_list() -> bool:
 def warn_api_key_exposure(api_key: str | None) -> None:
     """Say, once per command, that a review key is visible in the process list on a Linux host."""
     if api_key is not None and host_shares_process_list():
-        print(API_KEY_PROCESS_LIST_WARNING, file=sys.stderr)
+        print(PROCESS_LIST_WARNING, file=sys.stderr)
 
 
 def redact_command(cmd: list[str]) -> list[str]:

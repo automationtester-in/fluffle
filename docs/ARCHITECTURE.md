@@ -227,7 +227,8 @@ Removal records are written even when a later prune stage fails.
   For `--serve --open`, the browser launcher receives a file URL. A redirect page in a private
   temporary directory carries the dashboard URL. The server keeps the file available for
   asynchronous browser startup and removes it on normal shutdown or Ctrl+C. With `--open` the
-  terminal shows only the address, without the token.
+  terminal shows only the address, without the token, unless the launcher reports that no browser
+  opened; then it prints the full URL.
   The handler sets a 30-second socket timeout (`HANDLER_TIMEOUT_SECONDS`): each connection serves one
   HTTP/1.0 request and the page polls rather than streams, so an idle connection is dropped instead
   of holding a server thread.

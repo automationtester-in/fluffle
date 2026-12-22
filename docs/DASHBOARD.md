@@ -2,8 +2,9 @@
 
 Use `fluffle dashboard --serve` for the live dashboard on loopback (port 8765 by default).
 The terminal prints a per-launch access URL. With `--open`, the browser opens a private temporary
-page that redirects to this URL. If your browser blocks the redirect, use the printed URL.
-Treat this URL as a password. Anyone who has it can use the live dashboard until the server stops.
+page that redirects to this URL, and the terminal prints only the address without its token. If your
+browser blocks the redirect, stop the server and run `fluffle dashboard --serve` without `--open`.
+Treat the access URL as a password. Anyone who has it can use the live dashboard until the server stops.
 Use `fluffle dashboard` to write a read-only HTML snapshot to the state folder.
 The live dashboard can start and stop reviews, stream logs, and open reports.
 [User journeys](USER-JOURNEYS.md#shipped) · [Features](FEATURES.md#dashboard)
@@ -13,8 +14,9 @@ request. POST requests also require an exact same-origin `Origin` and `Sec-Fetch
 Keep the access URL private. A user or program that obtains it can read reports and start reviews
 until the server stops; restarting creates a new token. `fluffle dash --serve` prints the URL with
 its token. With `--open`, the browser receives it through a private redirect file and the terminal
-shows only the address, unless no browser could be opened. A connection that sends nothing for 30 seconds is dropped; the page polls
-for data and logs, so no request needs to stay open longer.
+shows only the address, unless no browser could be opened; then it prints the full URL. A connection
+that sends nothing for 30 seconds is dropped; the page polls for data and logs, so no request needs
+to stay open longer.
 
 ## Layout
 
