@@ -270,6 +270,7 @@ class ConfigErrorTests(unittest.TestCase):
         self.assertEqual(_shell_quote("/srv/a&b/config.toml", posix=True), "'/srv/a&b/config.toml'")
         self.assertEqual(_shell_quote(r"C:\work&notes\config.toml", posix=False), r'"C:\work&notes\config.toml"')
         self.assertEqual(_shell_quote(r"C:\my work\config.toml", posix=False), r'"C:\my work\config.toml"')
+        self.assertEqual(_shell_quote(r"C:\$team\it's\config.toml", posix=False), r"'C:\$team\it''s\config.toml'")
         self.assertEqual(_shell_quote(r"C:\work\config.toml", posix=False), r"C:\work\config.toml")
 
     def test_the_suggested_setup_command_quotes_the_path(self) -> None:
