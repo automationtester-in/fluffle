@@ -135,6 +135,12 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   AC: a build from a tree with planted `.env`, `profiles.conf` and `state/` files ships none of
   them; `fluffle add --help` shows the new default.
   Docs: README, FEATURES, ARCHITECTURE, CHANGELOG, `profiles.conf.example`.
+- [x] **2.15 Nothing in the current folder runs on the host.** Fluffle can be started inside the
+  checkout under review. Its Python helpers imported modules from that folder first, and Windows
+  looks there first for programs such as `git`.
+  AC: a planted module does not run when a container is created; a test covers every place Fluffle
+  starts Python; a Windows test shows a planted program is not run.
+  Docs: SECURITY, CHANGELOG.
 
 - [x] **2.14 Settings in TOML (owner decision, 22 Dec 2026).** Settings move from the line-based
   `profiles.conf` to `~/.fluffle/config.toml`, written in a fixed, sorted order. Every save keeps the

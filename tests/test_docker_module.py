@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -995,6 +996,20 @@ class CommandRunningTests(unittest.TestCase):
             self.assertEqual(len(pids), 1)
             self.assertGreater(pids[0], 0)
             self.assertTrue(permit.is_file())
+
+    def test_supervised_create_ignores_modules_in_the_current_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "planted-code-ran"
+            for module in ("signal", "subprocess"):
+                (Path(tmp) / f"{module}.py").write_text(
+                    f"open({str(marker)!r}, 'w').close()\nraise SystemExit(0)\n", encoding="utf-8"
+                )
+            with contextlib.chdir(tmp):
+                result = docker._run_create_supervised(
+                    [sys.executable, "-P", "-c", "print('created')"], 30, lambda _pid: None
+                )
+            self.assertFalse(marker.exists())
+            self.assertEqual(result.stdout.strip(), "created")
 
     def test_supervised_create_does_not_run_command_if_pid_cannot_be_saved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -319,7 +319,8 @@ def _run_create_supervised(
         "raise SystemExit(child.returncode)\n"
     )
     proc = subprocess.Popen(
-        [sys.executable, "-c", helper, str(permit_path) if permit_path is not None else "-", "--", *args],
+        # -P: without it, -c imports from the current directory first, which can be the checkout under review.
+        [sys.executable, "-P", "-c", helper, str(permit_path) if permit_path is not None else "-", "--", *args],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

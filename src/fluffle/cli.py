@@ -884,6 +884,7 @@ def _github_login() -> str:
 def _launch_worker(args: argparse.Namespace, config: Config, state: State, context: str, run_id: str) -> None:
     command = [
         sys.executable,
+        "-P",  # without it, -m imports from the current directory first, which can be the checkout under review
         "-m",
         "fluffle.cli",
         "--config",
@@ -983,6 +984,7 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
     # The dashboard's start button runs the same command line, so it uses the same config, state and context.
     prefix = [
         sys.executable,
+        "-P",  # without it, -m imports from the current directory first, which can be the checkout under review
         "-m",
         "fluffle",
         "--config",
@@ -1571,6 +1573,9 @@ def _first_run_repo(repo_arg: str) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if os.name == "nt":  # pragma: no cover - Windows only: CreateProcess otherwise tries the current directory first
+        # The current directory can be the checkout under review, which must not supply git, docker or gh.
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
         args = parse_argv(sys.argv[1:] if argv is None else argv)
         if args.command == "completion":
