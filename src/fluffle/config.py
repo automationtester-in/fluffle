@@ -212,9 +212,10 @@ def _looks_legacy(text: str) -> bool:
 
 def load_document(text: str, config_file: Path | None = None) -> dict:
     """Parse settings text as TOML. Old-format text is refused with the way to convert it."""
+    text = text.removeprefix("\ufeff")  # Windows PowerShell 5.1 writes this mark in front of UTF-8 text.
     try:
         return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # tomllib lets huge numbers and deep nesting escape as these
         if _looks_legacy(text):
             where = f"{config_file} uses" if config_file is not None else "These settings use"
             target = (
@@ -232,8 +233,9 @@ def load_document(text: str, config_file: Path | None = None) -> dict:
                 hint = f"Convert it with `{_setup_command(target)}`, then point --config or FLUFFLE_CONFIG at {target}."
             raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
         # Only the line that failed counts: a correct Windows path elsewhere is not the problem.
-        failed = re.search(r"at line (\d+)", str(exc))
-        line = text.split("\n")[int(failed[1]) - 1] if failed else ""
+        # An error without a position is at the end of the document.
+        failed = re.search(r"\(at line (\d+), column \d+\)$", str(exc))
+        line = text.split("\n")[int(failed[1]) - 1] if failed else text.rstrip().rpartition("\n")[2]
         hint = f". {_BACKSLASH_HINT}" if "\\" in line else ""
         raise ConfigError(f"the settings file is not valid TOML: {exc}{hint}") from None
 
@@ -249,6 +251,13 @@ def _text(value: object, what: str) -> str:
 def _escape_hint(value: str) -> str:
     """Explain a path that holds control characters, which a double-quoted Windows path turns into."""
     return f". {_BACKSLASH_HINT}" if any(ord(char) < 0x20 for char in value) else ""
+
+
+def _refuse_escapes(value: str, what: str, *, windows: bool = os.name == "nt") -> None:
+    """Windows names cannot hold control characters, so there one is always a mistyped backslash."""
+    hint = _escape_hint(value) if windows else ""
+    if hint:
+        raise ConfigError(f"{what} contains a control character{hint}")
 
 
 def _limit_token(key: str, value: object) -> str:
@@ -268,9 +277,7 @@ def check_document(doc: dict) -> None:
         raise ConfigError('missing root: add a line such as root = "/path/to/your/code"')
     _text(doc["root"], "root")
     if "state" in doc:
-        hint = _escape_hint(_text(doc["state"], "state"))
-        if hint:
-            raise ConfigError(f"state contains a control character{hint}")
+        _refuse_escapes(_text(doc["state"], "state"), "state")
     if "context" in doc and _text(doc["context"], "context").split() != [doc["context"]]:
         raise ConfigError('context must be one Docker context name, for example "colima"')
     limits = doc.get("runner-limits", {})
@@ -297,9 +304,7 @@ def check_document(doc: dict) -> None:
         if not isinstance(repos, list) or not all(isinstance(repo, str) for repo in repos):
             raise ConfigError(f"profile '{name}': repos must be a list of paths in quotes")
         for repo in repos:
-            hint = _escape_hint(repo)
-            if hint:
-                raise ConfigError(f"profile '{name}': repository {repo!r} contains a control character{hint}")
+            _refuse_escapes(repo, f"profile '{name}': repository {repo!r}")
 
 
 def build_config(doc: dict, config_file: Path, source_path: Path | None = None) -> Config:
@@ -461,7 +466,7 @@ def legacy_document(text: str) -> dict:
     doc: dict = {}
     profiles: dict[str, dict] = {}
     repo_rows: list[tuple[int, str, str]] = []
-    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+    for lineno, raw_line in enumerate(text.removeprefix("\ufeff").splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue

@@ -402,7 +402,7 @@ that `config.toml`.
   refuses two names that differ only in case, because macOS and Windows defaults would give them
   one credential folder and one report folder. The name `evidence`, in any letter case, is reserved for Fluffle's
   review evidence. Stop active reviews for the existing profile before migrating it. Rename the
-  profile's `[profiles.NAME]` table in `config.toml`, then copy `secrets/<original-name>` to `secrets/<new-name>` using the exact spelling
+  profile's `[profiles.NAME]` table in `config.toml` (or, before `fluffle setup` converts it, its lines in `profiles.conf`), then copy `secrets/<original-name>` to `secrets/<new-name>` using the exact spelling
   chosen for the new profile. Create `data/<new-name>` with owner-only access and copy the old
   profile's `.ledger` and `.coderabbit-limit.json`, if present, into it to preserve quota history.
   Use the original profile's exact spelling to locate those files. Keep existing reports and

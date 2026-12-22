@@ -18,6 +18,7 @@ from fluffle.config import (
     DEFAULT_RUNNER_LIMITS,
     ConfigError,
     RunnerLimits,
+    _refuse_escapes,
     _shell_quote,
     legacy_document,
     load_document,
@@ -224,12 +225,33 @@ class ConfigErrorTests(unittest.TestCase):
         with mock.patch.object(Path, "stat", windows_stat):
             self.check_toml('root = "C:\\temp\\new"\n', "write a Windows path in single quotes", root=False)
 
-    def test_escapes_in_state_and_repositories_are_refused(self) -> None:
-        self.check_toml('state = "D:\\temp"\n', "state contains a control character")
-        self.check_toml(
-            '[profiles.a]\nreviews-per-hour = 1\nrepos = ["team\\new"]\n',
-            "profile 'a': repository 'team\\new' contains a control character",
-        )
+    def test_control_characters_in_names_are_refused_only_on_windows(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "state contains a control character.*single quotes"):
+            _refuse_escapes("D:\temp", "state", windows=True)
+        _refuse_escapes("D:\\temp", "state", windows=True)
+        _refuse_escapes("/srv/ta\tb", "state", windows=False)
+
+    @unittest.skipIf(os.name == "nt", "Windows names cannot hold a tab")
+    def test_conversion_keeps_a_repository_whose_name_holds_a_tab(self) -> None:
+        text = toml_settings("root /tmp\nprofile a 1\nrepo ta\tb a\n")
+        self.assertEqual(load_document(text)["profiles"]["a"]["repos"], ["ta\tb"])
+
+    def test_every_malformed_toml_text_is_a_config_error(self) -> None:
+        for text in (
+            "[profiles.a]\nreviews-per-hour = " + "9" * 5000 + "\n",
+            "root = " + "[" * 5000,
+            '["at line 999"]\n["at line 999"]\n',
+        ):
+            with self.subTest(text=text[:30]), self.assertRaisesRegex(ConfigError, "not valid TOML"):
+                load_document(text)
+
+    def test_an_unfinished_path_at_the_end_of_the_file_gets_the_hint(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "write a Windows path in single quotes"):
+            load_document('root = "C:\\"')
+
+    def test_a_byte_order_mark_is_accepted(self) -> None:
+        self.assertEqual(load_document('\ufeffroot = "code"\n'), {"root": "code"})
+        self.assertEqual(legacy_document("\ufeffroot code\n"), {"root": "code"})
 
     def test_the_backslash_hint_is_only_for_the_line_that_failed(self) -> None:
         with self.assertRaises(ConfigError) as ctx:
