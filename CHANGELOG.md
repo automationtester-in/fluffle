@@ -18,6 +18,16 @@
   another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
   and a repository outside the root or a missing root folder points to `fluffle root set`.
 
+### Saved review requests
+
+- `fluffle request show` and `fluffle request list` print tables. **Scripts that read their JSON must
+  now pass `--json`**, which writes the same JSON as before. An attempt whose worker died shows as
+  "worker exited".
+- `fluffle request start --detach` hands the reviews to a background worker and returns. Follow them
+  with `request show`, stop them with `request stop`, and retry them as usual. Exit code 0 means that
+  the worker took over, not that the reviews passed.
+- `fluffle request start --help` and `request add --help` explain `--base` and `--profile`.
+
 ## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of

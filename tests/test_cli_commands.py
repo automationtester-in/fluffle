@@ -158,8 +158,8 @@ class RequestCommandTests(unittest.TestCase):
             factory.return_value.store.list.return_value = [request]
             factory.return_value.store.read.return_value = request
             factory.return_value.store.runs.return_value = []
-            self.assertEqual(run(ws.argv("request", "list"))[0], 0)
-            self.assertEqual(run(ws.argv("request", "show", "req-saved"))[0], 0)
+            self.assertEqual(run(ws.argv("request", "list", "--json"))[0], 0)
+            self.assertEqual(run(ws.argv("request", "show", "req-saved", "--json"))[0], 0)
 
     def test_request_list_skips_a_damaged_record_and_warns_on_stderr(self) -> None:
         ws = Workspace(self)
@@ -176,7 +176,7 @@ class RequestCommandTests(unittest.TestCase):
         damaged = store.create(repo, "projects/bad", base="HEAD")
         (store.records / damaged["id"] / "request.json").write_text('{"id":', encoding="utf-8")
 
-        rc, output = run(ws.argv("request", "list"))
+        rc, output = run(ws.argv("request", "list", "--json"))
 
         self.assertEqual(rc, 0, output.errtext)
         self.assertEqual([row["id"] for row in json.loads(output.text)], [valid["id"]])
@@ -228,9 +228,9 @@ class RequestCommandTests(unittest.TestCase):
             manager.stop.return_value = {"run-attempt": True}
             for args in (
                 ["start", "projects/app", "--base", "HEAD", "--profile", "team-a", "--wait"],
-                ["list"],
+                ["list", "--json"],
                 ["_execute", "req-saved", "run-attempt"],
-                ["show", "req-saved"],
+                ["show", "req-saved", "--json"],
                 ["add", "req-saved", "--profile", "team-a", "--wait"],
                 ["retry", "req-saved", "run-attempt", "--wait"],
                 ["stop", "req-saved", "run-attempt"],
@@ -2813,7 +2813,7 @@ class PruneCommandTests(unittest.TestCase):
                     rc, output = run(self.ws.argv("request", *args))
                     self.assertEqual(rc, 2)
                     self.assertIn("expired and was pruned", output.errtext)
-            rc, output = run(self.ws.argv("request", "show", request["id"]))
+            rc, output = run(self.ws.argv("request", "show", request["id"], "--json"))
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(output.text)["request"]["input_expired_at"], "2026-01-01T00:00:00Z")
         self.assertEqual(len(store.runs(request["id"])), 1)
@@ -2822,6 +2822,163 @@ class PruneCommandTests(unittest.TestCase):
         rc, output = run([])
         self.assertEqual(rc, 0)
         self.assertIn("fluffle prune --dry-run", output.text)
+
+
+class RequestOutputTests(unittest.TestCase):
+    """Tables and JSON for saved requests, and reviews handed to a background worker."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.enterContext(mock.patch.object(docker, "active_context", return_value="active-ctx"))
+        self.repo = self.ws.root / "projects/app"
+        git(self.repo, "init", "--template=")
+        git(self.repo, "config", "user.email", "alice@example.com")
+        git(self.repo, "config", "user.name", "alice-example")
+        git(self.repo, "config", "core.hooksPath", str(self.ws.base / "disabled-hooks"))
+        (self.repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+        git(self.repo, "add", "tracked.txt")
+        git(self.repo, "commit", "-qm", "base")
+        self.store = RequestStore(self.ws.state)
+
+    def saved(self, *profiles: str, **options) -> tuple[dict, list[dict]]:
+        return self.store.create_with_runs(
+            self.repo, "projects/app", profiles=list(profiles), **{"base": "HEAD", **options}
+        )
+
+    def show(self, *args: str, width: int = 200) -> str:
+        with mock.patch.object(cli, "console", cli.Console(width=width, color_system=None)):
+            rc, cap = run(self.ws.argv("request", *args))
+        self.assertEqual(rc, 0, cap.errtext)
+        return cap.text
+
+    def start(self, *extra: str) -> tuple[int, Captured]:
+        argv = ("request", "start", "projects/app", "--base", "HEAD", "--profile", "team-a", "--detach", *extra)
+        return run(self.ws.argv(*argv))
+
+    def test_json_is_the_saved_record(self) -> None:
+        request, _ = self.saved("team-a")
+        runs = self.store.runs(request["id"])
+        self.assertEqual(
+            self.show("show", request["id"], "--json"),
+            json.dumps({"request": request, "runs": runs}, sort_keys=True) + "\n",
+        )
+        self.assertEqual(self.show("list", "--json"), json.dumps([request], sort_keys=True) + "\n")
+
+    def test_show_lists_attempts_with_reasons_and_retries(self) -> None:
+        request, (first, _) = self.saved("team-a", "team-b")
+        self.store.update_run(
+            request["id"], first["id"], status="failure", reason="no [bold] output", docker_cleanup_confirmed=True
+        )
+        (retry,) = self.store.add_runs(request["id"], ["team-a"], retry_of=first["id"])
+        text = self.show("show", request["id"])
+        for expected in (request["id"], "projects/app", f"{request['base'][:12]}..{request['head'][:12]}"):
+            self.assertIn(expected, text)
+        self.assertRegex(text, rf"{first['id']} .*team-a .*failure .*no \[bold\] output")
+        self.assertRegex(text, rf"{retry['id']} .*pending .*Retry of {first['id']}")
+        self.assertNotIn("Saved input", text)
+
+    def test_ids_stay_whole_on_a_narrow_terminal(self) -> None:
+        request, (attempt,) = self.saved("team-a")
+        self.store.update_run(request["id"], attempt["id"], profile="long-profile-name-" * 3, reason="why " * 30)
+        for width in (60, 80):
+            with self.subTest(width=width):
+                self.assertIn(attempt["id"], self.show("show", request["id"], width=width))
+                self.assertIn(request["id"], self.show("list", width=width))
+
+    def test_show_describes_local_edits_expired_input_and_no_attempts(self) -> None:
+        (self.repo / "new.txt").write_text("new\n", encoding="utf-8")
+        request, _ = self.saved(local=True, include_untracked=True)
+        with cli.retention.file_lock(self.store.lock):
+            self.store.expire_input(request["id"], "2026-01-01T00:00:00Z")
+        text = self.show("show", request["id"])
+        self.assertIn(f"local edits and new files on {request['head'][:12]}", text)
+        self.assertIn("cannot be reviewed again", text)
+        self.assertIn("No attempts yet", text)
+        request, _ = self.saved(local=True)
+        self.assertIn(f"local edits on {request['head'][:12]}", self.show("show", request["id"]))
+
+    def test_list_counts_attempts_and_survives_a_damaged_attempt_record(self) -> None:
+        self.assertIn("No review requests yet", self.show("list"))
+        counted, (first, second, _) = self.saved("team-a", "team-b", "team-c")
+        for attempt in (first, second):
+            self.store.update_run(counted["id"], attempt["id"], status="complete")
+        empty, _ = self.saved()
+        damaged, _ = self.saved("team-a")
+        (self.store.records / damaged["id"] / "runs.json").write_text("[1", encoding="utf-8")
+        text = self.show("list")
+        self.assertRegex(text, rf"{counted['id']} .*projects/app .*2 complete, 1 pending")
+        self.assertRegex(text, rf"{empty['id']} .*none")
+        self.assertRegex(text, rf"{damaged['id']} .*unreadable")
+
+    def test_help_explains_base_and_profile(self) -> None:
+        for action, expected in (
+            ("start", ("branch, tag or commit to compare HEAD with", "repeat it for several profiles", "--detach")),
+            ("add", ("configured profile that reviews the saved change",)),
+        ):
+            with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+                cli.main(["request", action, "--help"])
+            text = " ".join(output.getvalue().split())
+            for phrase in expected:
+                with self.subTest(action=action, phrase=phrase):
+                    self.assertIn(phrase, text)
+
+    def test_detach_hands_the_attempts_to_a_real_worker_that_records_its_result(self) -> None:
+        real_spawn = dashboard.spawn
+
+        def spawn(argv, log_dir, **options):
+            # Only the worker loses PATH, so it cannot find docker and records that failure.
+            with mock.patch.dict(os.environ, {"PATH": str(self.ws.base / "no-programs")}):
+                launch = real_spawn(argv, log_dir, **options)
+            self.addCleanup(dashboard._LAUNCHES.pop, launch, None)
+            return launch
+
+        with (
+            mock.patch.object(dashboard, "spawn", side_effect=spawn) as launched,
+            mock.patch.object(cli.grouped.GroupedReviews, "execute") as execute,
+        ):
+            rc, cap = self.start("--profile", "team-b", "--wait")
+        self.assertEqual(rc, 0, cap.errtext)
+        execute.assert_not_called()
+        saved = json.loads(cap.text)
+        request_id, run_ids = saved["request"]["id"], [row["id"] for row in saved["runs"]]
+        argv = launched.call_args.args[0]
+        self.assertEqual(argv[-6:], ["_execute", request_id, *run_ids, "--await-launch", "--wait"])
+        self.assertIn("-P", argv)
+        self.assertIn(f"fluffle request show {request_id}", cap.errtext)
+        self.assertIn(f"fluffle request stop {request_id}", cap.errtext)
+        log_path, worker = next(reversed(dashboard._LAUNCHES.values()))
+        self.assertEqual(worker.wait(timeout=60), 1, log_path.read_text(encoding="utf-8"))
+        for row in self.store.runs(request_id):
+            self.assertEqual((row["status"], row["launch_pid"]), ("failure", worker.pid), row)
+
+    def test_a_detached_attempt_can_be_stopped_and_recovered(self) -> None:
+        def handoff(_argv, _log_dir, *, on_start):
+            on_start(os.getpid())
+
+        with mock.patch.object(dashboard, "spawn", side_effect=handoff):
+            _, cap = self.start()
+        saved = json.loads(cap.text)
+        request_id, run_id = saved["request"]["id"], saved["runs"][0]["id"]
+        with mock.patch.object(cli.grouped, "pid_alive", return_value=False):
+            text = self.show("show", request_id)
+            self.assertRegex(text, rf"{run_id} .*worker exited .*Retry this attempt")
+            self.assertIn("1 worker exited", self.show("list"))
+            with mock.patch.object(cli.grouped.GroupedReviews, "execute", return_value=0):
+                rc, cap = run(self.ws.argv("request", "retry", request_id, run_id))
+        self.assertEqual(rc, 0, cap.errtext)
+        (retry,) = json.loads(cap.text)
+        rc, cap = run(self.ws.argv("request", "stop", request_id))
+        self.assertEqual(json.loads(cap.text)[retry["id"]]["status"], "stopped")
+        self.assertEqual([row["status"] for row in self.store.runs(request_id)], ["failure", "stopped"])
+
+    def test_a_failed_launch_settles_the_attempts_and_exits_with_failure(self) -> None:
+        with mock.patch.object(dashboard, "spawn", side_effect=OSError("no processes left")):
+            rc, cap = self.start()
+        self.assertEqual(rc, 1)
+        self.assertIn("Could not launch the review worker. Retry the attempt. (no processes left)", cap.errtext)
+        (row,) = self.store.runs(json.loads(cap.text)["request"]["id"])
+        self.assertEqual(row["status"], "failure")
+        self.assertIn("Could not launch the review worker", row["reason"])
 
 
 class PathLookupTests(unittest.TestCase):

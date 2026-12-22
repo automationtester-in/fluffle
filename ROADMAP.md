@@ -224,7 +224,7 @@ In order.
 6. [x] **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
    `profile set-limit`, and `root set`, using the existing lock, backup, and rollback.
    `fluffle add --profile other` on a mapped repo offers to remap instead of failing.
-7. [ ] **Readable request output.** Tables for `request show` and `request list`, `--json` for
+7. [x] **Readable request output.** Tables for `request show` and `request list`, `--json` for
    the current output, help text for `--base` and `--profile`, and `request start --detach`.
 8. [x] **Container resource limits.** Configurable `--memory`, `--cpus`, and `--pids-limit`
    with safe defaults. AC: the flags appear in the review command; docs explain sizing for
