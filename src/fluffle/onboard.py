@@ -314,6 +314,18 @@ def _publish_new(staged: Path, path: Path) -> None:
         _rename_no_replace(staged, path)
 
 
+def _copy_new(staged: Path, path: Path) -> None:
+    """Copy a finished file to a new name, for filesystems that can neither link nor rename without replacing."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(staged.read_bytes())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            path.unlink()
+        raise
+
+
 def _write_backup(config_file: Path, original: str) -> Path:
     """Keep a copy of the settings as they were before this save, under a new timestamped name.
 
@@ -341,7 +353,12 @@ def _write_backup(config_file: Path, original: str) -> Path:
         for attempt in range(1, 1000):
             backup = folder / (f"{stem}.{stamp}{suffix}" if attempt == 1 else f"{stem}.{stamp}-{attempt}{suffix}")
             try:
-                _publish_new(staged, backup)
+                try:
+                    _publish_new(staged, backup)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    _copy_new(staged, backup)
             except FileExistsError:
                 continue
             return backup
@@ -674,9 +691,10 @@ def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
         backup = _write_backup(legacy, text)
         try:
             _write_atomic(config_file, updated, require_absent=True)
-        except BaseException:
+        except BaseException as exc:
             # An interrupt can arrive after config.toml got its name. Then the conversion happened: keep the copy.
-            if not os.path.lexists(config_file):
+            # A ConfigError means another program created that file first, so nothing was converted.
+            if isinstance(exc, ConfigError) or not os.path.lexists(config_file):
                 with contextlib.suppress(OSError):
                     backup.unlink()
             raise

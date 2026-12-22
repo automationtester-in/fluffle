@@ -1293,6 +1293,40 @@ class ConfigWriteTests(unittest.TestCase):
         self.assertEqual(seen, [("text\n", False)])
         self.assertEqual(list(backup.parent.iterdir()), [backup])
 
+    def test_backups_work_where_files_cannot_be_linked_or_renamed_without_replacing(self) -> None:
+        moment = onboard.datetime(2026, 12, 22, 9, 30, 15, tzinfo=onboard.UTC)
+        with (
+            mock.patch.object(onboard, "_publish_new", side_effect=OSError(errno.EINVAL, "Invalid argument")),
+            mock.patch.object(onboard, "datetime", wraps=onboard.datetime) as clock,
+        ):
+            clock.now.return_value = moment
+            backups = [onboard._write_backup(self.conf, f"version {n}\n") for n in range(2)]
+            with (
+                mock.patch.object(Path, "read_bytes", side_effect=OSError("disk full")),
+                self.assertRaisesRegex(OSError, "disk full"),
+            ):
+                onboard._write_backup(self.conf, "text\n")
+        self.assertEqual([path.read_text(encoding="utf-8") for path in backups], ["version 0\n", "version 1\n"])
+        self.assertEqual(sorted(backups[0].parent.iterdir()), sorted(backups))
+
+    def test_convert_legacy_removes_its_backup_when_another_program_creates_the_settings_first(self) -> None:
+        legacy = self.base / "profiles.conf"
+        legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")
+        target = self.base / "config-new.toml"
+        real_backup = onboard._write_backup
+
+        def created_meanwhile(path: Path, text: str) -> Path:
+            target.write_text("# someone else's file\n", encoding="utf-8")
+            return real_backup(path, text)
+
+        with (
+            mock.patch.object(onboard, "_write_backup", side_effect=created_meanwhile),
+            self.assertRaisesRegex(ConfigError, "was created while saving"),
+        ):
+            onboard.convert_legacy(legacy, target)
+        self.assertEqual(target.read_text(encoding="utf-8"), "# someone else's file\n")
+        self.assertEqual(self.backups(), [])
+
     def test_convert_legacy_includes_a_change_an_older_build_saves_first(self) -> None:
         legacy = self.base / "profiles.conf"
         legacy.write_text(f"root {self.root}\nprofile team 2\n", encoding="utf-8")

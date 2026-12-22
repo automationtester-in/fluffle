@@ -23,8 +23,10 @@ Worker commands that serve reviews require `--checkout-root`. Add it to existing
 before upgrading the worker.
 A worker with old-format settings (`profiles.conf`) needs its forced command changed after the
 upgrade, not before. Stop accepting submissions, upgrade Fluffle, run
-`fluffle --config /etc/fluffle/config.toml setup` as the worker account to convert the settings, then
-point `--config` in the forced command at `config.toml`.
+`fluffle --config /etc/fluffle/config.toml --docker-context rootless setup --yes` as the worker
+account, then point `--config` in the forced command at `config.toml`. The conversion writes
+`config.toml`, a lock file and `backups/`, so that account needs write access to `/etc/fluffle` while
+it runs. Setup also rebuilds the runner image, which then needs a new approved ID.
 Monitor free space on both filesystems along with the review queue.
 
 Use a dedicated OpenSSH client key. On the worker, install only its public key
