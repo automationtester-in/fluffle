@@ -38,8 +38,8 @@ Only change the product name, package, or command when the owner explicitly asks
 | `src/fluffle/gitenv.py` | Environment for Git commands in checkouts Fluffle does not own. |
 | `src/fluffle/docker.py` | Every runtime Docker call. No other module in `src/fluffle` runs `docker` (`setup.py` runs install and start commands; CI calls Docker directly). |
 | `src/fluffle/state.py` | Files on disk: ledger, run index, live state, locks. |
-| `src/fluffle/config.py` | `profiles.conf` parsing and validation. |
-| `src/fluffle/onboard.py` | GitHub identity from `gh`, remote parsing, the `profiles.conf` write. |
+| `src/fluffle/config.py` | `config.toml` parsing, validation and rendering; conversion from the old `profiles.conf`. |
+| `src/fluffle/onboard.py` | GitHub identity from `gh`, remote parsing, settings writes and backups. |
 | `src/fluffle/policy.py` | The private review policy (`reviewers.toml`): which optional checks run, shared snapshots and diffs, result reuse, measurements. |
 | `src/fluffle/scanners.py` | Fixed command lines and output parsers for each optional scanner. |
 | `src/fluffle/admission.py` | Cross-process admission: waits for CPU and free memory before starting heavy work. |
@@ -65,8 +65,9 @@ Only change the product name, package, or command when the owner explicitly asks
 | `docs/PR-AGENT.md`, `docs/REVIEWER-RESEARCH.md`, `docs/REMOTE-EXECUTION.md` | Research and pilots for future work. |
 | `ROADMAP.md` | The ordered plan. Work items in order; each has acceptance checks. |
 
-Settings and state for a real user live **outside** the repository: `profiles.conf` (default
-`~/.fluffle/profiles.conf`) and the private state folder (default `~/.fluffle/state`). Never commit either.
+Settings and state for a real user live **outside** the repository: `config.toml` (default
+`~/.fluffle/config.toml`, with earlier versions in `~/.fluffle/backups/`) and the private state folder
+(default `~/.fluffle/state`). Never commit either.
 
 ## Commands you will use
 

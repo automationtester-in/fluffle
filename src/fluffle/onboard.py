@@ -4,13 +4,12 @@ The rule is simple. If the repository's GitHub owner is the account gh is signed
 organization that account belongs to, the repository can be onboarded to a profile named after
 that owner without any more questions. Anything else needs an explicit --profile.
 
-Only profiles.conf is changed. CodeRabbit sign-in stays a separate, browser-based step: the
+Only the settings file (config.toml) is changed. CodeRabbit sign-in stays a separate, browser-based step: the
 runner cannot tell which CodeRabbit account a browser signs in with, so it asks you to confirm.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -20,14 +19,19 @@ import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from datetime import UTC, datetime
+from pathlib import Path
 
 from fluffle.config import (
+    BACKUP_DIR_NAME,
     PROFILE_NAME,
     RESERVED_PROFILE_NAMES,
     Config,
     ConfigError,
+    legacy_document,
+    load_document,
     parse_config,
+    render_settings,
     resolve_path,
     safe_repository_key,
 )
@@ -35,6 +39,7 @@ from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
 
 GH_TIMEOUT_SECONDS = 20
+MISSING_SETTINGS = "The settings file is missing. Restore it or restart the dashboard before changing setup."
 # scp-like (git@host:owner/name), ssh:// and https:// remotes. The host may be an SSH alias from ~/.ssh/config.
 _REMOTE = re.compile(
     r"^(?:(?:ssh://)?(?:[^@/\s]+@)?(?P<host1>[A-Za-z0-9_.-]+)[:/]"
@@ -226,7 +231,7 @@ def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     except ValueError:
         raise ConfigError(
             f"{candidate} is outside the root folder {root}. "
-            "Change 'root' in profiles.conf to a folder that contains it."
+            "Change root in the settings file to a folder that contains it."
         ) from None
     return candidate
 
@@ -306,124 +311,68 @@ def _write_atomic(
                 pass
 
 
+def _write_backup(config_file: Path, original: str) -> Path:
+    """Keep a copy of the settings as they were before this save, under a new timestamped name.
+
+    Backups are never replaced or deleted by Fluffle, so every earlier version stays available.
+    """
+    folder = config_file.parent / BACKUP_DIR_NAME
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if os.name == "posix":
+        restrict(folder, 0o700)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stem, suffix = config_file.stem, config_file.suffix
+    for attempt in range(1, 1000):
+        backup = folder / (f"{stem}.{stamp}{suffix}" if attempt == 1 else f"{stem}.{stamp}-{attempt}{suffix}")
+        try:
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(original)
+        return backup
+    raise ConfigError(f"Too many settings backups were made this second in {folder}. Try again.")
+
+
 def _write_config(
     config_file: Path, original: str, updated: str, *, before_publish: Callable[[], None] | None = None
-) -> Config:
+) -> tuple[Config, Path]:
     """Back up and write a config, detecting some concurrent edits on a best-effort basis.
 
     The lock used by callers coordinates Fluffle writers only. Manual editors do not participate,
     so an edit that lands after the final content check can be overwritten by atomic replacement.
+    Returns the new settings and the backup of the previous ones.
     """
     if _read_config_text(config_file) != original:
         raise ConfigError("The configuration changed. Check the repository again before saving.")
     parsed_update = parse_config(config_file, text=updated)
-    backup = config_file.with_name(config_file.name + ".bak")
-    fd, staged_name = tempfile.mkstemp(dir=config_file.parent, prefix=f".{backup.name}.", suffix=".tmp")
-    os.close(fd)
-    staged_backup = Path(staged_name)
-    staged_previous: Path | None = None
-    preserve_previous_stage = False
-    config_published = False
+    backup = _write_backup(config_file, original)
+    publication = ["not-published"]
     try:
-        _write_atomic(staged_backup, original)
-        if backup.exists() or backup.is_symlink():
-            fd, previous_name = tempfile.mkstemp(
-                dir=config_file.parent, prefix=f".{backup.name}.previous.", suffix=".tmp"
-            )
-            os.close(fd)
-            staged_previous = Path(previous_name)
-            if backup.is_symlink():
-                staged_previous.unlink()
-                os.symlink(backup.readlink(), staged_previous)
-            else:
-                shutil.copy2(backup, staged_previous)
-        if before_publish is not None:
-            before_publish()
-        # before_publish re-parses the settings file and may see an edit, so compare the content
-        # again after it and before the backup is replaced. This narrows the race only: a manual
-        # edit made between this read and os.replace is still not detected, because manual
-        # editors do not share the Fluffle lock.
-        if _read_config_text(config_file) != original:
-            raise ConfigError("The configuration changed. Check the repository again before saving.")
-        # The backup replacement and the publication share one handler, so any BaseException raised after
-        # the backup has been replaced (including Ctrl+C before publication starts) restores the previous backup.
-        publication = ["not-published"]
-        try:
-            os.replace(staged_backup, backup)
-            _write_atomic(
-                config_file,
-                updated,
-                expected_current=original,
-                publication=publication,
-                before_publish=before_publish,
-            )
-            config_published = True
-        except BaseException:
-            if publication[0] == "published":
-                config_published = True
-                raise
-            if publication[0] == "uncertain":
-                try:
-                    current = _read_config_text(config_file)
-                except (OSError, UnicodeError, ConfigError) as exc:
-                    preserve_previous_stage = staged_previous is not None
-                    if preserve_previous_stage:
-                        raise ConfigError(
-                            "The configuration publication result is unknown. "
-                            f"Recover the previous backup from {staged_previous}."
-                        ) from exc
-                    raise
-                if current != original and current != updated:
-                    preserve_previous_stage = staged_previous is not None
-                    if preserve_previous_stage:
-                        raise ConfigError(
-                            "The configuration publication result is unknown. "
-                            f"Recover the previous backup from {staged_previous}."
-                        ) from None
-                    raise
-                if current == updated:
-                    config_published = True
-                    raise
-            # Keep the staged previous backup if the restore is interrupted, so it can still be recovered.
-            preserve_previous_stage = staged_previous is not None
+        _write_atomic(
+            config_file,
+            updated,
+            expected_current=original,
+            publication=publication,
+            before_publish=before_publish,
+        )
+    except BaseException:
+        if publication[0] == "not-published" or (publication[0] == "uncertain" and _unchanged(config_file, original)):
+            # Nothing changed, so this backup would only repeat the current settings.
             try:
-                if staged_previous is not None:
-                    os.replace(staged_previous, backup)
-                    staged_previous = None
-                else:
-                    backup.unlink(missing_ok=True)
-            except OSError as exc:
-                preserve_previous_stage = staged_previous is not None
-                if preserve_previous_stage:
-                    raise ConfigError(
-                        f"The configuration was not changed, but its previous backup could not be restored. "
-                        f"Recover it from {staged_previous}."
-                    ) from exc
-                raise
-            raise
-    finally:
-        try:
-            staged_backup.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            try:
-                state = "were published" if config_published else "were not published"
-                print(f"warning: settings {state}, but staged backup cleanup failed: {exc}", file=sys.stderr)
+                backup.unlink()
             except OSError:
                 pass
-        if staged_previous is not None and not preserve_previous_stage:
-            try:
-                staged_previous.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                try:
-                    state = "were published" if config_published else "were not published"
-                    print(f"warning: settings {state}, but previous backup cleanup failed: {exc}", file=sys.stderr)
-                except OSError:
-                    pass
-    return parsed_update
+        raise
+    return parsed_update, backup
+
+
+def _unchanged(config_file: Path, original: str) -> bool:
+    """True only when the settings provably still hold the original text."""
+    try:
+        return _read_config_text(config_file) == original
+    except (OSError, ConfigError):
+        return False
 
 
 def _read_config_text(config_file: Path) -> str:
@@ -431,7 +380,7 @@ def _read_config_text(config_file: Path) -> str:
         with config_file.open(encoding="utf-8", newline="") as handle:
             return handle.read()
     except UnicodeDecodeError as exc:
-        raise ConfigError(f"profiles.conf is not valid UTF-8: {exc}") from None
+        raise ConfigError(f"the settings file is not valid UTF-8: {exc}") from None
 
 
 def _validate_config_source(expected_target: Path, expected_source: Path) -> None:
@@ -441,15 +390,6 @@ def _validate_config_source(expected_target: Path, expected_source: Path) -> Non
         source_target = None
     if source_target != Path(expected_target):
         raise ConfigError("The settings file changed while saving. Refresh the dashboard and try again.")
-
-
-def _append_ending(original: str) -> str:
-    """Return a line ending suitable for records appended to this config."""
-    if "\r" in original:
-        return "\r\n" if "\r\n" in original else "\r"
-    if "\n" in original:
-        return "\n"
-    return "\n"
 
 
 def _check_checkout(config_root: Path, repo: str, expected_path: Path | None, expected_repository: str | None) -> Path:
@@ -479,6 +419,13 @@ def _validate_profile(profile: str) -> None:
         )
 
 
+def _document(config_file: Path) -> tuple[str, dict, Config]:
+    """The current settings text, its document, and the validated settings."""
+    original = _read_config_text(config_file)
+    config = parse_config(config_file, text=original)
+    return original, load_document(original, config_file), config
+
+
 def add_profile(
     config_file: Path,
     profile: str,
@@ -488,7 +435,7 @@ def add_profile(
     expected_target: Path | None = None,
     validate_config: Callable[[Config], None] | None = None,
 ) -> Config:
-    """Add a profile record without adding a repository mapping.
+    """Add a profile without adding a repository mapping.
 
     ``validate_config`` receives a fresh parse of the file at publish time, so a caller can refuse
     a save if the file changed after its own check.
@@ -497,12 +444,11 @@ def add_profile(
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ConfigError("reviews-per-hour must be a positive integer")
     with file_lock(config_file.with_name(config_file.name + ".lock")):
-        original = _read_config_text(config_file)
-        config = parse_config(config_file, text=original)
+        original, doc, config = _document(config_file)
         if profile in config.profiles:
             raise ConfigError(f"profile '{profile}' already exists")
-        ending = _append_ending(original)
-        text = original if not original or original.endswith(("\n", "\r")) else original + ending
+        _refuse_case_twin(config, profile)
+        doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
 
         def validate_source() -> None:
             if expected_source is not None:
@@ -514,22 +460,33 @@ def add_profile(
                 validate_config(parse_config(config_file))
 
         validate_source()
-        return _write_config(
-            config_file,
-            original,
-            text + f"profile {profile} {limit}{ending}",
-            before_publish=validate_publish,
-        )
+        return _write_config(config_file, original, render_settings(doc), before_publish=validate_publish)[0]
+
+
+def _refuse_case_twin(config: Config, profile: str) -> None:
+    """Name the new profile first; the rendered file is sorted, so its own check could name them the other way."""
+    for existing in config.profiles:
+        if existing.casefold() == profile.casefold():
+            raise ConfigError(
+                f"profile '{profile}' differs from '{existing}' only by case; rename one of them in the settings file"
+            )
 
 
 def _check_representable(rel: str) -> None:
-    """Refuse a repository key that would not parse back from profiles.conf as the same key."""
+    """Refuse a repository key that would not read back from the settings file as the same key."""
     try:
         normalized = safe_repository_key(rel)
     except ConfigError:
-        raise ConfigError("This repository path cannot be represented in profiles.conf.") from None
+        raise ConfigError("This repository path cannot be stored in the settings file.") from None
     if normalized != rel or rel.strip() != rel or rel.splitlines() != [rel]:
-        raise ConfigError("This repository path cannot be represented in profiles.conf.")
+        raise ConfigError("This repository path cannot be stored in the settings file.")
+
+
+def _map(doc: dict, rel: str, profile: str) -> None:
+    """Move one repository to a profile in a settings document."""
+    for table in doc.get("profiles", {}).values():
+        table["repos"] = [repo for repo in table.get("repos", []) if safe_repository_key(repo) != rel]
+    doc["profiles"][profile].setdefault("repos", []).append(rel)
 
 
 def set_mapping(
@@ -556,14 +513,13 @@ def set_mapping(
             if expected_source is not None:
                 _validate_config_source(expected_target or config_file, expected_source)
 
-        original = _read_config_text(config_file)
-        config = parse_config(config_file, text=original)
+        original, doc, config = _document(config_file)
         config.profile(profile)
         expected_path = Path(expected_checkout) if expected_checkout is not None else None
         checkout = _check_checkout(config.root, repo, expected_path, expected_repository)
 
         def validate_publish() -> None:
-            # Config keeps only the resolved root, so re-resolve the root record. Otherwise a root symlink
+            # Config keeps only the resolved root, so re-resolve the root setting. Otherwise a root symlink
             # repointed during staging would pass the checkout check against the old root.
             current_settings = parse_config(config_file)
             if current_settings.root != config.root:
@@ -584,55 +540,16 @@ def set_mapping(
         if current_profile == profile:
             validate_source()
             return config
+        _map(doc, rel, profile)
+        return _write_config(config_file, original, render_settings(doc), before_publish=validate_publish)[0]
 
-        if current is None:
-            ending = _append_ending(original)
-            text = original if original.endswith(("\n", "\r")) else original + ending
-            return _write_config(
-                config_file,
-                original,
-                text + f"repo {rel} {profile}{ending}",
-                before_publish=validate_publish,
-            )
-        updated_lines: list[str] = []
-        for line in original.splitlines(keepends=True):
-            parts = line.strip().split(None, 1)
-            if parts and parts[0] == "repo":
-                # The parser already validated the record, and normalized aliases such as ./app.
-                path, _ = parts[1].rsplit(None, 1)
-                if PurePosixPath(path.replace("\\", "/")).as_posix() == rel:
-                    ending = next(
-                        (
-                            separator
-                            for separator in (
-                                "\r\n",
-                                "\n",
-                                "\r",
-                                "\v",
-                                "\f",
-                                "\x1c",
-                                "\x1d",
-                                "\x1e",
-                                "\x85",
-                                "\u2028",
-                                "\u2029",
-                            )
-                            if line.endswith(separator)
-                        ),
-                        "",
-                    )
-                    line = f"repo {rel} {profile}{ending}"
-            updated_lines.append(line)
-        return _write_config(
-            config_file,
-            original,
-            "".join(updated_lines),
-            before_publish=validate_publish,
-        )
+
+def _new_settings_text(root: Path) -> str:
+    return render_settings({"root": str(root)})
 
 
 def create_config(config_file: Path, root: Path, *, private_parent: bool = False) -> None:
-    """Write a new profiles.conf with a root folder and no profiles yet. Refuses to overwrite."""
+    """Write a new settings file with a root folder and no profiles yet. Refuses to overwrite."""
     config_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     if private_parent and os.name == "posix":
         restrict(config_file.parent, 0o700)
@@ -641,12 +558,7 @@ def create_config(config_file: Path, root: Path, *, private_parent: bool = False
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         if config_file.exists():
             raise ConfigError(f"{config_file} already exists")
-        root_line = _config_root_record(root)
-        text = (
-            "# profiles.conf written by 'fluffle add'. Edit freely.\n"
-            "# root: the folder that contains your repositories\n"
-            f"{root_line}\n"
-        )
+        text = _new_settings_text(root)
         parse_config(config_file, text=text)
         _write_atomic(config_file, text, require_absent=True)
 
@@ -661,63 +573,73 @@ def ensure_config_root(config_file: Path, root: Path, *, create: bool | None = N
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         if config_file.exists():
             if create:
-                raise ConfigError("profiles.conf already exists. Reload the dashboard before choosing a root.")
+                raise ConfigError("The settings file already exists. Reload the dashboard before choosing a root.")
             config = parse_config(config_file)
             if config.root.resolve() != root.resolve():
                 raise ConfigError(f"The repository root is already configured as {config.root}.")
             return config
         if create is False:
-            raise ConfigError("profiles.conf is missing. Restore it or restart the dashboard before changing setup.")
+            raise ConfigError(
+                "The settings file is missing. Restore it or restart the dashboard before changing setup."
+            )
         if not root.is_absolute() or not root.is_dir():
             raise ConfigError("Choose an existing folder using its absolute path.")
-        root_line = _config_root_record(root)
-        text = (
-            "# profiles.conf written by 'fluffle add'. Edit freely.\n"
-            "# root: the folder that contains your repositories\n"
-            f"{root_line}\n"
-        )
+        text = _new_settings_text(root)
         config = parse_config(config_file, text=text)
         _write_atomic(config_file, text, require_absent=True)
         return config
 
 
-def _config_root_record(root: Path) -> str:
-    value = str(root)
-    if value != value.strip() or value.splitlines() != [value]:
-        return f"root-json {json.dumps(value)}"
-    return f"root {value}"
+def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> Path | None:
+    """Add a profile (if new) and map a repository to it.
 
-
-def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> bool:
-    """Add a profile (if new) and a repo line to profiles.conf.
-
-    Returns False if the repository is already mapped to this profile. Refuses to move a
-    repository that is mapped to another profile. Keeps a .bak copy and restores it if the
-    new file does not parse.
+    Returns None if the repository is already mapped to this profile, otherwise the backup of the
+    previous settings. Refuses to move a repository that is mapped to another profile.
     """
     _validate_profile(profile)
     _check_representable(rel)
-    # Hold one lock from the read through validation and any rollback, so two 'fluffle add'
-    # processes cannot both read the same file and let the last write drop the other mapping.
+    # Hold one lock from the read through the write, so two 'fluffle add' processes cannot both
+    # read the same file and let the last write drop the other mapping.
     with file_lock(config_file.with_name(config_file.name + ".lock")):
-        original = _read_config_text(config_file)
-        config = parse_config(config_file, text=original)
-        if profile not in config.profiles:
-            _validate_profile(profile)
+        original, doc, config = _document(config_file)
         if rel in config.repos:
             current = config.repos[rel].profile
             if current == profile:
-                return False
-            raise ConfigError(
-                f"'{rel}' is already mapped to profile '{current}'. Remove that 'repo' line first to move it."
-            )
-        lines: list[str] = []
+                return None
+            raise ConfigError(already_mapped_message(rel, current, config_file))
         if profile not in config.profiles:
-            lines.append(f"profile {profile} {limit}")
-        lines.append(f"repo {rel} {profile}")
+            _refuse_case_twin(config, profile)
+            doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
+        _map(doc, rel, profile)
+        return _write_config(config_file, original, render_settings(doc))[1]
 
-        ending = _append_ending(original)
-        separator = "" if original.endswith(("\n", "\r")) or not original else ending
-        text = original + separator + ending.join(lines) + ending
-        _write_config(config_file, original, text)
-        return True
+
+def already_mapped_message(rel: str, current: str, config_file: Path) -> str:
+    return (
+        f"'{rel}' is already mapped to profile '{current}'. To move it, take it out of that profile's "
+        f"repos in {config_file} or change it on the dashboard, then run this again."
+    )
+
+
+def convert_legacy(legacy: Path, config_file: Path) -> tuple[Config, Path]:
+    """Write config.toml from an old-format profiles.conf, keeping a copy of the old file in backups.
+
+    The old file stays in place so older Fluffle builds that share the folder keep working.
+    """
+    try:
+        text = legacy.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"cannot read {legacy}: {exc}") from None
+    doc = legacy_document(text)
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        if config_file.exists() or config_file.is_symlink():
+            raise ConfigError(f"{config_file} already exists; nothing was converted")
+        updated = render_settings(doc)
+        config = parse_config(config_file, text=updated)
+        backup = _write_backup(legacy, text)
+        try:
+            _write_atomic(config_file, updated, require_absent=True)
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return config, backup

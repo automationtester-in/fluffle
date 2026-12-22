@@ -27,7 +27,7 @@ from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, file_lock, utc_iso
-from tests.support import Workspace
+from tests.support import Workspace, toml_settings
 from tests.test_request_store import git
 
 # Node runs the dashboard JavaScript in a subprocess. Hosted Windows runners can take several seconds
@@ -364,7 +364,7 @@ class RequestChecksTests(unittest.TestCase):
         with mock.patch.object(dashboard, "parse_config", side_effect=ConfigError("invalid config")):
             status, body = self.srv.request("GET", "/")
         self.assertEqual(status, 200)
-        self.assertIn(b"Fix profiles.conf: invalid config", body)
+        self.assertIn(b"Fix the settings file: invalid config", body)
         self.assertIn(b"20261205T000000Z-1-1", body)
         self.assertIn(b"#settings-error{grid-column:1/-1}", body)
         self.assertIn(b"Provider setup", body)
@@ -1317,10 +1317,7 @@ class GroupedEndpointTests(unittest.TestCase):
     def test_group_start_rejects_a_relative_path_when_its_root_changed(self) -> None:
         changed_root = self.ws.base / "moved-code"
         changed_root.mkdir()
-        self.ws.conf.write_text(
-            f"root {changed_root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n",
-            encoding="utf-8",
-        )
+        self.ws.write_settings(f"root {changed_root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n")
         with mock.patch.object(dashboard, "spawn") as spawn:
             status, body = self.srv.post("/api/requests", {**self.payload, "expected_root": str(self.ws.root)})
         self.assertEqual(status, 400)
@@ -1993,7 +1990,7 @@ assert.equal(elements["start-btn"].disabled, true, "settings failure disables St
 elements["start-btn"].disabled = false;
 elements["start-btn"].click();
 assert.equal(started, false, "the click guard blocks Start while settings are invalid");
-assert.match(checkoutMessage, /Restore profiles.conf/);
+assert.match(checkoutMessage, /Restore the settings file/);
 DATA.settings_error = "";
 updateStartButton();
 assert.equal(elements["start-btn"].disabled, false, "settings recovery restores a current checkout check");
@@ -2163,10 +2160,7 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
         srv = Server(self, self.ws, command_prefix=["fluffle"])
         changed_root = self.ws.base / "moved-code"
         changed_root.mkdir()
-        self.ws.conf.write_text(
-            f"root {changed_root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n",
-            encoding="utf-8",
-        )
+        self.ws.write_settings(f"root {changed_root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n")
         with mock.patch.object(dashboard, "spawn") as spawn:
             status, body = srv.post("/api/start", {"repo": "projects/app", "expected_root": str(self.ws.root)})
         self.assertEqual(status, 400)
@@ -2194,8 +2188,7 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
 
     def test_start_resolves_literal_tilde_inside_repository_root(self) -> None:
         repo = self.ws.add_repo("~/app")
-        with self.ws.conf.open("a", encoding="utf-8") as config_file:
-            config_file.write("repo ~/app team-a\n")
+        self.ws.append_settings("repo ~/app team-a\n")
         srv = Server(self, self.ws, command_prefix=["fluffle-cmd"])
         with mock.patch.object(dashboard, "spawn", return_value="launch-id") as spawn:
             status, _body = srv.post("/api/start", {"repo": "./~/app"})
@@ -2739,13 +2732,14 @@ class StopEndpointTests(unittest.TestCase):
 
 
 class DockerContextRestartTests(unittest.TestCase):
-    """A changed 'context' record in profiles.conf needs a restart, unless the context is overridden."""
+    """A changed 'context' setting in the settings file needs a restart, unless the context is overridden."""
 
     def setUp(self) -> None:
         self.ws = Workspace(self)
-        self.original = self.ws.conf.read_text(encoding="utf-8") + "context ctx-a\n"
-        self.ws.conf.write_text(self.original, encoding="utf-8")
-        self.changed = self.original.replace("context ctx-a", "context ctx-b")
+        self.ws.append_settings("context ctx-a\n")
+        self.original = self.ws.conf.read_text(encoding="utf-8")
+        self.changed = self.original.replace('context = "ctx-a"', 'context = "ctx-b"')
+        self.assertNotEqual(self.changed, self.original)
         self.grouped = grouped_review.GroupedReviews(self.ws.config(), self.ws.state, "ctx-a", self.ws.base)
 
     def server(self, *, override: bool = False) -> Server:
@@ -2763,7 +2757,7 @@ class DockerContextRestartTests(unittest.TestCase):
         srv = self.server()
         self.ws.conf.write_text(self.changed, encoding="utf-8")
         data = json.loads(srv.request("GET", "/api/data")[1])
-        self.assertIn("the Docker context changed in profiles.conf", data["settings_error"])
+        self.assertIn("the Docker context changed in the settings file", data["settings_error"])
         with mock.patch.object(docker, "probe_status") as probe:
             status, body = srv.post("/api/setup/status", {"profile": "team-a"})
         self.assertEqual(status, 500)
@@ -2842,7 +2836,7 @@ class DockerContextRestartTests(unittest.TestCase):
             grouped=grouped,
         )
         data = json.loads(srv.request("GET", "/api/data")[1])
-        self.assertIn("the Docker context changed in profiles.conf", data["settings_error"])
+        self.assertIn("the Docker context changed in the settings file", data["settings_error"])
 
     def test_profile_write_rechecks_context_at_publication(self) -> None:
         srv = self.server()
@@ -2858,7 +2852,7 @@ class DockerContextRestartTests(unittest.TestCase):
         self.assertEqual(status, 400, body)
         self.assertIn("Docker context changed", json.loads(body)["error"])
         self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), self.changed)
-        self.assertNotIn("profile fresh", self.ws.conf.read_text(encoding="utf-8"))
+        self.assertNotIn("profiles.fresh", self.ws.conf.read_text(encoding="utf-8"))
 
 
 class SetupEndpointTests(unittest.TestCase):
@@ -2910,8 +2904,8 @@ class SetupEndpointTests(unittest.TestCase):
         from fluffle.config import parse_config
 
         # No 'state' record, so the default state location would be the only thing resolving home.
-        conf = self.ws.base / "profiles-no-state.conf"
-        conf.write_text(f"root {self.ws.root}\nprofile team-a 2\n", encoding="utf-8")
+        conf = self.ws.base / "no-state.toml"
+        conf.write_text(toml_settings(f"root {self.ws.root}\nprofile team-a 2\n"), encoding="utf-8")
         config = parse_config(conf)
         self.assertIsNone(config.state_dir)
         with mock.patch("fluffle.cli.user_state_dir", side_effect=RuntimeError("home unavailable")):
@@ -2933,9 +2927,9 @@ class SetupEndpointTests(unittest.TestCase):
         moved_root = self.ws.base / "moved-code"
         moved_root.mkdir()
         changed = original.replace(str(self.ws.state_dir), str(new_state_dir)).replace(
-            f"root {self.ws.root}", f"root {moved_root}"
+            f'root = "{self.ws.root}"', f'root = "{moved_root}"'
         )
-        self.assertIn(f"root {moved_root}", changed)
+        self.assertIn(f'root = "{moved_root}"', changed)
         self.ws.conf.write_text(changed, encoding="utf-8")
         status, body = self.srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
         self.assertEqual(status, 400)
@@ -2945,8 +2939,8 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(data["setup"]["root"], str(self.ws.root))
 
     def test_state_directory_resolution_error_keeps_the_degraded_view(self) -> None:
-        conf = self.ws.base / "no-state.conf"
-        conf.write_text(f"root {self.ws.root}\nprofile team-a 2\n", encoding="utf-8")
+        conf = self.ws.base / "no-state.toml"
+        conf.write_text(toml_settings(f"root {self.ws.root}\nprofile team-a 2\n"), encoding="utf-8")
         srv = Server(self, self.ws, config=onboard.parse_config(conf), command_prefix=["fluffle"])
         broken = mock.Mock()
         broken.resolve.side_effect = RuntimeError("Symlink loop encountered")
@@ -2958,20 +2952,20 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertIn("Symlink loop encountered", data["settings_error"])
 
     def test_explicit_state_record_for_the_default_folder_is_accepted(self) -> None:
-        conf = self.ws.base / "defaulted.conf"
-        conf.write_text(f"root {self.ws.root}\n", encoding="utf-8")
+        conf = self.ws.base / "defaulted.toml"
+        conf.write_text(toml_settings(f"root {self.ws.root}\n"), encoding="utf-8")
         srv = Server(self, self.ws, config=onboard.parse_config(conf), command_prefix=["fluffle"])
-        conf.write_text(f"root {self.ws.root}\nstate {self.ws.state_dir}\n", encoding="utf-8")
+        conf.write_text(toml_settings(f"root {self.ws.root}\nstate {self.ws.state_dir}\n"), encoding="utf-8")
         data = json.loads(srv.request("GET", "/api/data")[1])
         self.assertNotIn("settings_error", data)
         status, body = srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
         self.assertEqual(status, 200, body)
 
     def test_explicit_state_record_for_another_folder_is_still_refused(self) -> None:
-        conf = self.ws.base / "defaulted.conf"
-        conf.write_text(f"root {self.ws.root}\n", encoding="utf-8")
+        conf = self.ws.base / "defaulted.toml"
+        conf.write_text(toml_settings(f"root {self.ws.root}\n"), encoding="utf-8")
         srv = Server(self, self.ws, config=onboard.parse_config(conf), command_prefix=["fluffle"])
-        conf.write_text(f"root {self.ws.root}\nstate {self.ws.base / 'other-state'}\n", encoding="utf-8")
+        conf.write_text(toml_settings(f"root {self.ws.root}\nstate {self.ws.base / 'other-state'}\n"), encoding="utf-8")
         data = json.loads(srv.request("GET", "/api/data")[1])
         self.assertIn("restart the dashboard", data["settings_error"])
         status, body = srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
@@ -2979,7 +2973,7 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertIn("state directory changed", json.loads(body)["error"])
 
     def test_setup_save_after_settings_appear_keeps_first_run_closed(self) -> None:
-        missing = self.ws.base / "late.conf"
+        missing = self.ws.base / "late.toml"
         srv = Server(self, self.ws, config=Config(missing, self.ws.base, {}, {}))
         onboard.create_config(missing, self.ws.root)
         status, body = srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
@@ -2988,25 +2982,25 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertFalse(json.loads(srv.request("GET", "/api/data")[1])["setup"]["ready"])
         status, body = srv.post("/api/setup/profile", {"profile": "other", "limit": 3})
         self.assertEqual(status, 400)
-        self.assertIn("profiles.conf is missing", json.loads(body)["error"])
+        self.assertIn("The settings file is missing", json.loads(body)["error"])
         self.assertFalse(missing.exists())
 
     def test_root_save_refuses_a_context_record_added_during_the_save(self) -> None:
-        conf = self.ws.base / "root-race.conf"
+        conf = self.ws.base / "root-race.toml"
         settings = f"root {self.ws.root}\nstate {self.ws.state_dir}\n"
-        conf.write_text(settings, encoding="utf-8")
+        conf.write_text(toml_settings(settings), encoding="utf-8")
         srv = Server(self, self.ws, config=onboard.parse_config(conf), command_prefix=["fluffle"], docker_context="ctx")
         real_ensure_config_root = onboard.ensure_config_root
 
         def concurrent_writer(config_file, root, **kwargs):
             # Another writer adds a context record after the pre-save check and before the root helper returns.
-            config_file.write_text(settings + "context other\n", encoding="utf-8")
+            config_file.write_text(toml_settings(settings + "context other\n"), encoding="utf-8")
             return real_ensure_config_root(config_file, root, **kwargs)
 
         with mock.patch.object(onboard, "ensure_config_root", side_effect=concurrent_writer):
             status, body = srv.post("/api/setup/root", {"root": str(self.ws.root)})
         self.assertEqual(status, 400)
-        self.assertIn("the Docker context changed in profiles.conf", json.loads(body)["error"])
+        self.assertIn("the Docker context changed in the settings file", json.loads(body)["error"])
         with mock.patch.object(dashboard, "collect", wraps=dashboard.collect) as collect:
             data = json.loads(srv.request("GET", "/api/data")[1])
         self.assertIn("restart the dashboard", data["settings_error"])
@@ -3014,7 +3008,7 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(collect.call_args.kwargs["docker_context"], "ctx")
 
     def test_first_run_creates_settings_after_an_explicit_root_selection(self) -> None:
-        missing = self.ws.base / "new.conf"
+        missing = self.ws.base / "new.toml"
         srv = Server(self, self.ws, config=Config(missing, self.ws.base, {}, {}))
         self.assertFalse(json.loads(srv.request("GET", "/api/data")[1])["setup"]["ready"])
         self.assertFalse(missing.exists())
@@ -3030,7 +3024,7 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(srv.post("/api/setup/root", {"root": str(self.ws.base)})[0], 400)
 
     def test_first_run_loads_settings_created_by_another_command(self) -> None:
-        missing = self.ws.base / "new.conf"
+        missing = self.ws.base / "new.toml"
         srv = Server(self, self.ws, config=Config(missing, self.ws.base, {}, {}))
         onboard.create_config(missing, self.ws.root)
         status, body = srv.post("/api/setup/root", {"root": str(self.ws.base)})
@@ -3041,11 +3035,15 @@ class SetupEndpointTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_dashboard_follows_a_repointed_settings_symlink(self) -> None:
-        first = self.ws.base / "settings-first.conf"
-        second = self.ws.base / "settings-second.conf"
-        alias = self.ws.base / "settings.conf"
-        first.write_text(f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-a 2\n", encoding="utf-8")
-        second.write_text(f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-b 2\n", encoding="utf-8")
+        first = self.ws.base / "settings-first.toml"
+        second = self.ws.base / "settings-second.toml"
+        alias = self.ws.base / "settings.toml"
+        first.write_text(
+            toml_settings(f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-a 2\n"), encoding="utf-8"
+        )
+        second.write_text(
+            toml_settings(f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-b 2\n"), encoding="utf-8"
+        )
         alias.symlink_to(first)
         config = onboard.parse_config(alias)
         self.assertEqual(config.source_path, alias.absolute())
@@ -3056,23 +3054,23 @@ class SetupEndpointTests(unittest.TestCase):
         # is required to refresh the cached config first.
         status, body = srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
         self.assertEqual(status, 200, body)
-        self.assertIn("profile fresh 3", second.read_text(encoding="utf-8"))
-        self.assertNotIn("profile fresh 3", first.read_text(encoding="utf-8"))
+        self.assertIn("fresh", onboard.parse_config(second).profiles)
+        self.assertNotIn("fresh", onboard.parse_config(first).profiles)
 
     def test_root_setup_is_refused_when_settings_disappear_after_start(self) -> None:
-        conf = self.ws.base / "disappearing.conf"
+        conf = self.ws.base / "disappearing.toml"
         onboard.create_config(conf, self.ws.root)
         srv = Server(self, self.ws, config=Config(conf, self.ws.base, {}, {}))
         self.assertEqual(srv.request("GET", "/api/data")[0], 200)
         conf.unlink()
         status, body = srv.post("/api/setup/root", {"root": str(self.ws.base)})
         self.assertEqual(status, 400, body)
-        self.assertIn("profiles.conf is missing", json.loads(body)["error"])
+        self.assertIn("The settings file is missing", json.loads(body)["error"])
         self.assertFalse(conf.exists())
         self.assertFalse(json.loads(srv.request("GET", "/api/data")[1])["setup"]["ready"])
 
     def test_root_setup_does_not_recreate_settings_deleted_before_the_write(self) -> None:
-        conf = self.ws.base / "vanishing-root.conf"
+        conf = self.ws.base / "vanishing-root.toml"
         onboard.create_config(conf, self.ws.root)
         srv = Server(self, self.ws, config=Config(conf, self.ws.base, {}, {}))
         self.assertEqual(srv.request("GET", "/api/data")[0], 200)
@@ -3085,11 +3083,11 @@ class SetupEndpointTests(unittest.TestCase):
         with mock.patch.object(onboard, "ensure_config_root", side_effect=delete_then_write):
             status, body = srv.post("/api/setup/root", {"root": str(self.ws.root)})
         self.assertEqual(status, 400, body)
-        self.assertIn("profiles.conf is missing", json.loads(body)["error"])
+        self.assertIn("The settings file is missing", json.loads(body)["error"])
         self.assertFalse(conf.exists())
 
     def test_first_run_root_setup_does_not_overwrite_settings_created_during_the_write(self) -> None:
-        missing = self.ws.base / "appearing-root.conf"
+        missing = self.ws.base / "appearing-root.toml"
         srv = Server(self, self.ws, config=Config(missing, self.ws.base, {}, {}))
         real_helper = onboard.ensure_config_root
 
@@ -3107,7 +3105,7 @@ class SetupEndpointTests(unittest.TestCase):
     def test_first_run_preserves_trailing_space_in_the_repository_root(self) -> None:
         root = self.ws.base / "repositories "
         root.mkdir()
-        missing = self.ws.base / "spaced-root.conf"
+        missing = self.ws.base / "spaced-root.toml"
         srv = Server(self, self.ws, config=Config(missing, self.ws.base, {}, {}))
         status, _ = srv.post("/api/setup/root", {"root": str(root)})
         self.assertEqual(status, 200)
@@ -3120,13 +3118,13 @@ class SetupEndpointTests(unittest.TestCase):
         target.mkdir()
         alias = self.ws.base / "root-alias"
         alias.symlink_to(target, target_is_directory=True)
-        missing = self.ws.base / "newline-symlink.conf"
+        missing = self.ws.base / "newline-symlink.toml"
         srv = Server(self, self.ws, config=Config(missing, self.ws.base, {}, {}))
         self.assertEqual(srv.post("/api/setup/root", {"root": str(alias)})[0], 400)
         self.assertFalse(missing.exists())
 
     def test_handler_loads_settings_that_appeared_before_it_started(self) -> None:
-        conf = self.ws.base / "created-before-dashboard.conf"
+        conf = self.ws.base / "created-before-dashboard.toml"
         onboard.create_config(conf, self.ws.root)
         onboard.add_profile(conf, "fresh", 3)
         fallback = Config(conf, self.ws.base, {}, {})
@@ -3154,7 +3152,7 @@ class SetupEndpointTests(unittest.TestCase):
         parse_config.assert_not_called()
 
     def test_login_command_is_shown_for_a_normal_profile(self) -> None:
-        conf = self.ws.base / "normal-profile.conf"
+        conf = self.ws.base / "normal-profile.toml"
         onboard.create_config(conf, self.ws.root)
         onboard.add_profile(conf, "team-a", 3)
         srv = Server(self, self.ws, config=Config(conf, self.ws.base, {}, {}), command_prefix=["fluffle"])
@@ -3175,7 +3173,7 @@ class SetupEndpointTests(unittest.TestCase):
     def test_provider_setup_refuses_a_name_that_only_differs_by_case(self) -> None:
         status, body = self.srv.post("/api/setup/profile", {"profile": "TEAM-A", "limit": 3})
         self.assertEqual(status, 400)
-        self.assertIn("'TEAM-A' differs from 'team-a' only by case", json.loads(body)["error"])
+        self.assertRegex(json.loads(body)["error"], "'TEAM-A' differs from 'team-a' only by case")
         self.assertNotIn("TEAM-A", self.ws.config().profiles)
 
     def test_provider_setup_refuses_reserved_evidence_name_before_writing(self) -> None:
@@ -3245,13 +3243,13 @@ class SetupEndpointTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_profile_write_rejects_settings_symlink_retargeted_before_writer_lock(self) -> None:
-        first = self.ws.base / "settings-first.conf"
-        second = self.ws.base / "settings-second.conf"
+        first = self.ws.base / "settings-first.toml"
+        second = self.ws.base / "settings-second.toml"
         alias = self.ws.conf
         original = alias.read_text(encoding="utf-8")
         first.write_text(original, encoding="utf-8")
         second.write_text(
-            f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n",
+            toml_settings(f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n"),
             encoding="utf-8",
         )
         alias.unlink()
@@ -3270,17 +3268,17 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("settings file changed", json.loads(body)["error"])
         self.assertEqual(first.read_text(encoding="utf-8"), original)
-        self.assertNotIn("profile team-c", second.read_text(encoding="utf-8"))
+        self.assertNotIn("team-c", onboard.parse_config(second).profiles)
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_profile_write_rechecks_settings_symlink_before_atomic_publication(self) -> None:
-        first = self.ws.base / "settings-first.conf"
-        second = self.ws.base / "settings-second.conf"
+        first = self.ws.base / "settings-first.toml"
+        second = self.ws.base / "settings-second.toml"
         alias = self.ws.conf
         original = alias.read_text(encoding="utf-8")
         first.write_text(original, encoding="utf-8")
         second.write_text(
-            f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n",
+            toml_settings(f"root {self.ws.root}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n"),
             encoding="utf-8",
         )
         alias.unlink()
@@ -3300,12 +3298,12 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("settings file changed", json.loads(body)["error"])
         self.assertEqual(first.read_text(encoding="utf-8"), original)
-        self.assertNotIn("profile team-c", second.read_text(encoding="utf-8"))
+        self.assertNotIn("team-c", onboard.parse_config(second).profiles)
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_mapping_write_rechecks_settings_symlink_before_atomic_publication(self) -> None:
-        first = self.ws.base / "settings-first.conf"
-        second = self.ws.base / "settings-second.conf"
+        first = self.ws.base / "settings-first.toml"
+        second = self.ws.base / "settings-second.toml"
         alias = self.ws.conf
         original = alias.read_text(encoding="utf-8")
         first.write_text(original, encoding="utf-8")
@@ -3341,8 +3339,8 @@ class SetupEndpointTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_profile_write_uses_the_settings_target_selected_before_it_becomes_a_symlink(self) -> None:
-        first = self.ws.base / "settings-first.conf"
-        second = self.ws.base / "settings-second.conf"
+        first = self.ws.base / "settings-first.toml"
+        second = self.ws.base / "settings-second.toml"
         alias = self.ws.conf
         original = alias.read_text(encoding="utf-8")
         first.write_text(original, encoding="utf-8")
@@ -3365,7 +3363,7 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertIn("settings file changed", json.loads(body)["error"])
         self.assertTrue(first.is_symlink())
         self.assertEqual(first.resolve(), second.resolve())
-        self.assertNotIn("profile team-c", second.read_text(encoding="utf-8"))
+        self.assertNotIn("team-c", onboard.parse_config(second).profiles)
 
     def test_mapping_requires_the_checked_canonical_checkout(self) -> None:
         status, body = self.srv.post(
@@ -3508,12 +3506,12 @@ class SetupEndpointTests(unittest.TestCase):
         self.config.config_file.unlink()
         data = json.loads(self.srv.request("GET", "/api/data")[1])
         self.assertFalse(data["setup"]["ready"])
-        self.assertIn("profiles.conf is missing", data["settings_error"])
+        self.assertIn("The settings file is missing", data["settings_error"])
         self.assertEqual(data["profiles"], [])
         self.assertEqual(self.grouped.config.profiles, self.config.profiles)
         status, body = self.srv.post("/api/setup/root", {"root": str(self.ws.base)})
         self.assertEqual(status, 400)
-        self.assertIn("profiles.conf is missing", json.loads(body)["error"])
+        self.assertIn("The settings file is missing", json.loads(body)["error"])
         self.assertFalse(self.config.config_file.exists())
         status, body = self.srv.post("/api/setup/profile", {"profile": "fresh", "limit": 3})
         self.assertEqual(status, 400)
@@ -3697,9 +3695,8 @@ class SuggestEndpointTests(unittest.TestCase):
         root = self.ws.base / "line\nbreak-root"
         checkout = root / "projects/app"
         (checkout / ".git").mkdir(parents=True)
-        self.ws.conf.write_text(
-            f"root-json {json.dumps(str(root))}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n",
-            encoding="utf-8",
+        self.ws.write_settings(
+            f"root-json {json.dumps(str(root))}\nstate {self.ws.state_dir}\nprofile team-a 2\nprofile team-b 2\n"
         )
         data = self.suggest("projects/app")
         self.assertTrue(data["valid"])
@@ -3713,7 +3710,7 @@ class SuggestEndpointTests(unittest.TestCase):
         data = self.suggest("C:app")
         self.assertTrue(data["valid"])
         self.assertFalse(data["mapping_eligible"])
-        self.assertIn("cannot be represented", data["mapping_reason"])
+        self.assertIn("cannot be stored in the settings file", data["mapping_reason"])
 
     def test_invalid_utf8_config_is_a_configuration_error(self) -> None:
         self.ws.conf.write_bytes(b"root \xff\n")
@@ -6617,7 +6614,7 @@ startReview("projects/example").then(() => {
 
 class DashboardOverviewTests(unittest.TestCase):
     def test_settings_path_inspection_errors_are_actionable(self) -> None:
-        path = Path("settings.conf")
+        path = Path("config.toml")
         with (
             mock.patch.object(Path, "stat", side_effect=PermissionError("permission denied")),
             self.assertRaisesRegex(ConfigError, "settings path cannot be inspected"),
@@ -6639,7 +6636,7 @@ class DashboardOverviewTests(unittest.TestCase):
     def test_startup_with_a_directory_settings_path_keeps_degraded_dashboard_data(self) -> None:
         ws = Workspace(self)
         config = ws.config()
-        config_path = ws.base / "profiles.conf-directory"
+        config_path = ws.base / "config.toml-directory"
         config_path.mkdir()
         fallback = Config(config_path, config.root, config.profiles, config.repos)
         srv = Server(self, ws, config=fallback)

@@ -10,11 +10,20 @@ import time
 import unittest
 from pathlib import Path
 
+from fluffle.config import legacy_document, render_settings
 from fluffle.state import State
 
 
+def toml_settings(text: str) -> str:
+    """Tests describe settings in the compact one-record-per-line form; this renders them as config.toml.
+
+    It uses the same converter as 'fluffle setup', so a test reads exactly what a converted file holds.
+    """
+    return render_settings(legacy_document(text))
+
+
 class Workspace:
-    """A temporary root folder, a profiles.conf that maps repositories, and a state folder."""
+    """A temporary root folder, a config.toml that maps repositories, and a state folder."""
 
     def __init__(self, test: unittest.TestCase, *, limit: int = 2) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -22,16 +31,25 @@ class Workspace:
         self.base = Path(self._tmp.name).resolve()
         self.root = self.base / "code"
         self.root.mkdir()
-        self.conf = self.base / "profiles.conf"
+        self.conf = self.base / "config.toml"
         self.state_dir = self.base / "state"
-        self.conf.write_text(
+        self.lines = (
             f"root {self.root}\nstate {self.state_dir}\nprofile team-a {limit}\nprofile team-b {limit}\n"
-            "repo projects/app team-a\n",
-            encoding="utf-8",
+            "repo projects/app team-a\n"
         )
+        self.write_settings(self.lines)
         self.add_repo("projects/app")
         self.state = State(self.state_dir)
         self.state.ensure_profile("team-a")
+
+    def write_settings(self, lines: str) -> None:
+        """Replace the settings with these compact records, written as TOML."""
+        self.lines = lines
+        self.conf.write_text(toml_settings(lines), encoding="utf-8")
+
+    def append_settings(self, lines: str) -> None:
+        """Add compact records to the settings, written as TOML."""
+        self.write_settings(self.lines + lines)
 
     def add_repo(self, rel: str) -> Path:
         """Create a folder with the structure of a Git directory (HEAD, objects, refs). No commit is made."""

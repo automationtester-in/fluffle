@@ -53,6 +53,13 @@ class PolicyTests(unittest.TestCase):
                 policy.load(self.state)
             self.assertIn("Cannot load", policy.overview(self.state))
 
+    def test_onboarding_summary_is_one_short_line(self):
+        self.assertEqual(policy.summary(self.state), "CodeRabbit only (add offline checks in reviewers.toml)")
+        self.conf.write_text(f'max_parallel=1\n[images]\nruff="{IMAGE}"')
+        self.assertEqual(policy.summary(self.state), policy.load(self.state).describe())
+        self.conf.write_text("??")
+        self.assertIn("Cannot load", policy.summary(self.state))
+
     @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "Descriptor-relative traversal needs POSIX")
     def test_snapshot_is_bounded_and_rejects_escapes(self):
         (self.repo / "dir").mkdir()

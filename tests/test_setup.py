@@ -310,7 +310,7 @@ class RunSetupTests(unittest.TestCase):
     # Docker CLI
 
     def test_check_reports_selected_settings_even_without_docker(self) -> None:
-        selected = self.home / "custom.conf"
+        selected = self.home / "custom.toml"
         self.assertFalse(self.run_setup(which=tools("git"), check_only=True, settings_path=selected))
         self.assertLine(f"[INFO] settings file in use: {selected}")
         self.check_daemon.assert_not_called()
@@ -324,7 +324,7 @@ class RunSetupTests(unittest.TestCase):
         self.assertEqual(self.asked, ["No docker command was found. Run `brew install colima docker` now?"])
         self.subprocess_run.assert_called_once_with(["brew", "install", "colima", "docker"], check=False)
         self.assertLine("[PASS] container runtime installed")
-        self.assertLine(f"[INFO] settings file in use: {self.home / 'profiles.conf'}")
+        self.assertLine(f"[INFO] settings file in use: {self.home / 'config.toml'}")
         self.assertLine("[FAIL] docker is still not on PATH. Open a new terminal, then run: fluffle setup")
         self.check_daemon.assert_not_called()
         self.build_image.assert_not_called()
@@ -541,22 +541,22 @@ class RunSetupTests(unittest.TestCase):
         self.assertTrue(self.run_setup())
         self.assertNotIn(setup.DOCKER_GROUP_HINT, self.lines)
 
-    # profiles.conf
+    # config.toml
 
     def test_present_settings_file_is_reported(self) -> None:
-        (self.home / "profiles.conf").write_text("root /tmp/example\n", encoding="utf-8")
+        (self.home / "config.toml").write_text('root = "/tmp/example"\n', encoding="utf-8")
         self.run_setup()
-        self.assertLine(f"[PASS] settings file: {self.home / 'profiles.conf'}")
+        self.assertLine(f"[PASS] settings file: {self.home / 'config.toml'}")
 
     def test_selected_settings_file_is_reported(self) -> None:
-        selected = self.home.parent / "selected-profiles.conf"
+        selected = self.home.parent / "selected-config.toml"
         self.run_setup(settings_path=selected)
         self.assertLine(f"[INFO] settings file in use: {selected}")
 
     def test_absent_settings_file_is_information_not_a_failure(self) -> None:
         self.assertTrue(self.run_setup())
         self.assertLine(
-            "[INFO] No profiles.conf yet. Run `fluffle add <repo>` to create it and add your first repository."
+            "[INFO] No settings file yet. Run `fluffle add <repo>` to create it and add your first repository."
         )
 
     # Runner image

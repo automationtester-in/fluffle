@@ -1,0 +1,45 @@
+# Copy this file to ~/.fluffle/config.toml and set root to your repositories folder.
+# Keep the edited file private. To keep it elsewhere, select it with --config or FLUFFLE_CONFIG.
+# Fluffle does not discover settings in the current directory.
+#
+# Fluffle rewrites this file when it saves a change (fluffle add, the dashboard): entries are
+# sorted and comments are not kept. Every earlier version is kept in the backups folder next to it.
+# Settings from an older Fluffle (profiles.conf) are converted by `fluffle setup`.
+
+# Folder that holds your repositories. Repository paths below are relative to it.
+# A relative root is resolved from this file's folder.
+root = "/path/to/your/code"
+
+# Optional. Where reports, credentials and quota data live (default: ~/.fluffle/state).
+# state = "/path/to/state"
+
+# Optional. Docker context to use, for example "colima" or "desktop-linux".
+# --state-dir / FLUFFLE_STATE_DIR and --docker-context / FLUFFLE_DOCKER_CONTEXT override these.
+# context = "colima"
+
+# Optional. Limits for CodeRabbit review, login, upstream and usage containers.
+# Defaults: memory = "4g", cpus = 2, pids = 1024. "none" turns one limit off,
+# for example cpus = 1 on a one-CPU Docker VM.
+# [runner-limits]
+# memory = "4g"
+# cpus = 2
+# pids = 1024
+
+# One table per profile (one CodeRabbit account). Use the name of the CodeRabbit account the
+# profile signs in to: a letter, digit or '_', then letters, digits, '-' and '_', at most 64
+# characters. Fluffle refuses two names that differ only in case; 'evidence' is reserved.
+# reviews-per-hour: set it to the account's CodeRabbit plan limit (3 per hour on Free).
+# repos: the repositories this profile reviews. Each repository belongs to exactly one profile.
+# Runs never switch profiles automatically; use `fluffle review --profile <name>` for a one-off override.
+[profiles.team-a]
+reviews-per-hour = 3
+repos = [
+  "projects/service-one",
+  "projects/service-two",
+]
+
+[profiles.team-b]
+reviews-per-hour = 3
+repos = [
+  "projects/website",
+]

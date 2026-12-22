@@ -60,7 +60,15 @@ HOME_PATH_RE = re.compile(r"(?<![\w.])(?:/Users/|/home/|[A-Za-z]:\\\\?Users\\\\?
 IPV4_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 
 FORBIDDEN_PATH_PARTS = (".secrets/", ".data/", ".fluffle/", "secrets/", "data/")
-FORBIDDEN_NAMES = {"profiles.conf", "profiles.conf.lock", ".pii-denylist", ".runs.lock", ".ledger"}
+FORBIDDEN_NAMES = {
+    "config.toml",
+    "config.toml.lock",
+    "profiles.conf",
+    "profiles.conf.lock",
+    ".pii-denylist",
+    ".runs.lock",
+    ".ledger",
+}
 FORBIDDEN_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".csv")
 # Files that are allowed to contain the forbidden-looking words above.
 SCANNER_EXEMPT = {"scripts/check_pii.py", "tests/test_pii_scanner.py"}

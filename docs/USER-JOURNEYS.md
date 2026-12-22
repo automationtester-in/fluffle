@@ -42,7 +42,7 @@ Result: the dashboard shows the profile, its sign-in state, and the checkout's d
 
 ### 3. First run in the terminal
 
-1. `fluffle add ~/code/app`. On first run Fluffle creates `profiles.conf` with the
+1. `fluffle add ~/code/app`. On first run Fluffle creates `~/.fluffle/config.toml` with the
    checkout's parent folder as `root`.
 2. Fluffle reads the GitHub owner of `origin` through `gh` and proposes a profile named after
    it. Confirm, then sign in when asked. With `--yes`, it skips the sign-in and prints the
@@ -161,7 +161,7 @@ These have no command today. Each is a roadmap item.
 
 | Want | Today | Roadmap |
 | --- | --- | --- |
-| Remap, unmap, change a limit, or move `root` from the CLI | Edit `profiles.conf` or use the dashboard to remap | 0.1 item 6 |
+| Remap, unmap, change a limit, or move `root` from the CLI | Edit `config.toml` or use the dashboard to remap | 0.1 item 6 |
 | Readable `request show` / `list` output, detached `request start` | JSON only, blocking | 0.1 item 7 |
 | Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
 

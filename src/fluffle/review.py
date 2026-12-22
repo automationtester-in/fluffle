@@ -87,7 +87,7 @@ def reject_state_inside_checkout(state: State, repo: Path) -> None:
     if state.root.resolve().is_relative_to(repo.resolve()):
         raise ConfigError(
             f"The Fluffle state folder {state.root} is inside {repo}, so the runner would see every profile's "
-            "sign-in. Move the state folder outside the repository (the `state` line in profiles.conf, or "
+            "sign-in. Move the state folder outside the repository (the `state` setting in config.toml, or "
             "--state-dir), then retry. No container was started."
         )
 

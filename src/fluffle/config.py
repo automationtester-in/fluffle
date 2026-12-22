@@ -1,10 +1,11 @@
-"""Parsing and validation for profiles.conf."""
+"""Parsing, validation and writing of the settings file (config.toml), and conversion from profiles.conf."""
 
 from __future__ import annotations
 
 import json
 import re
 import stat
+import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -15,7 +16,7 @@ _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
 
 
 class ConfigError(ValueError):
-    """Raised when profiles.conf is missing, malformed, or inconsistent."""
+    """Raised when the settings file is missing, malformed, or inconsistent."""
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ _LIMIT_HELP = (
 
 def parse_runner_limits(rest: str, lineno: int) -> RunnerLimits:
     """Parse the value of a 'runner-limits' record. Keys left out keep their defaults."""
-    where = f"line {lineno}: "
+    where = f"line {lineno}: " if lineno else "runner-limits: "
     tokens = rest.split()
     if not tokens:
         raise ConfigError(f"{where}{_LIMIT_HELP}")
@@ -96,10 +97,10 @@ class Config:
     root: Path
     profiles: dict[str, Profile]
     repos: dict[str, RepoMapping]
-    state_dir: Path | None = None  # from a 'state' record; None means the default location
-    docker_context: str | None = None  # from a 'context' record; None means the active Docker context
+    state_dir: Path | None = None  # from the 'state' setting; None means the default location
+    docker_context: str | None = None  # from the 'context' setting; None means the active Docker context
     source_path: Path | None = None  # stable settings pathname before resolving symlinks
-    runner_limits: RunnerLimits = DEFAULT_RUNNER_LIMITS  # from a 'runner-limits' record
+    runner_limits: RunnerLimits = DEFAULT_RUNNER_LIMITS  # from the [runner-limits] table
 
     def profile(self, name: str) -> Profile:
         try:
@@ -109,10 +110,10 @@ class Config:
 
 
 def check_profile_name(name: str, lineno: int = 0) -> None:
-    """Refuse a profile name that profiles.conf cannot hold, whether it is being created or loaded."""
+    """Refuse a profile name that the settings file cannot hold, whether it is being created or loaded."""
     where = f"line {lineno}: " if lineno else ""
     if name.startswith("-"):
-        raise ConfigError(f"{where}profile '{name}' cannot start with '-'; rename it in profiles.conf")
+        raise ConfigError(f"{where}profile '{name}' cannot start with '-'; rename it in the settings file")
     if not PROFILE_NAME.fullmatch(name):
         raise ConfigError(
             f"{where}invalid profile name '{name}': start with a letter, digit or '_', "
@@ -127,12 +128,13 @@ def check_profile_name(name: str, lineno: int = 0) -> None:
 
 
 def safe_repository_key(raw: str, lineno: int = 0) -> str:
+    where = f"line {lineno}: " if lineno else ""
     normalized = raw.replace("\\", "/")
     if not normalized or normalized.startswith("/") or _WINDOWS_DRIVE.match(normalized):
-        raise ConfigError(f"line {lineno}: repository path must be relative to root: {raw}")
+        raise ConfigError(f"{where}repository path must be relative to root: {raw}")
     parts = PurePosixPath(normalized).parts
     if not parts or any(part == ".." for part in parts):
-        raise ConfigError(f"line {lineno}: unsafe repository path: {raw}")
+        raise ConfigError(f"{where}unsafe repository path: {raw}")
     return "/".join(parts)
 
 
@@ -148,112 +150,146 @@ def resolve_path(path: Path) -> Path:
         return path.resolve()
 
 
-def parse_config(path: Path, *, text: str | None = None) -> Config:
-    """Read and validate a profiles.conf file.
+SETTINGS_FILE_NAME = "config.toml"
+LEGACY_FILE_NAME = "profiles.conf"
+BACKUP_DIR_NAME = "backups"
+_TOP_LEVEL_KEYS = ("root", "state", "context", "runner-limits", "profiles")
+_PROFILE_KEYS = ("reviews-per-hour", "repos")
+_LIMIT_KEYS = ("memory", "cpus", "pids")
+_LEGACY_RECORD = re.compile(r"(?:root|root-json|state|context|runner-limits|profile|repo)(?:\s|$)")
+SETTINGS_HEADER = (
+    "# Fluffle settings. Fluffle rewrites this file when it saves a change: entries are sorted\n"
+    "# and comments are not kept. Every earlier version is kept in the backups folder next to it.\n"
+)
 
-    Format (one record per line, '#' starts a comment):
 
-        root <absolute-or-config-relative directory>
-        profile <name> <reviews-per-hour>
-        repo <path-relative-to-root> <profile-name>
-        runner-limits [memory=<size>] [cpus=<number>] [pids=<count>]
-    """
-    try:
-        source_path = Path(path).expanduser().absolute()
-        config_file = resolve_path(source_path)
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise ConfigError(f"cannot resolve settings path {path}: {exc}") from None
-    if text is None:
-        try:
-            text = config_file.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise ConfigError(f"cannot read {config_file}: {exc}") from None
+def legacy_settings(config_file: Path) -> Path | None:
+    """The old-format profiles.conf next to a missing config.toml, which 'fluffle setup' converts."""
+    config_file = Path(config_file)
+    if config_file.name != SETTINGS_FILE_NAME or config_file.exists() or config_file.is_symlink():
+        return None
+    legacy = config_file.with_name(LEGACY_FILE_NAME)
+    return legacy if legacy.is_file() else None
 
-    root_raw: str | None = None
-    state_raw: str | None = None
-    context_raw: str | None = None
-    runner_limits: RunnerLimits | None = None
-    profiles: dict[str, Profile] = {}
-    repo_rows: list[tuple[int, str, str]] = []
 
-    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+def legacy_message(legacy: Path, config_file: Path) -> str:
+    setup = "fluffle setup" if config_file.parent.name == ".fluffle" else f"fluffle setup --config {config_file}"
+    return (
+        f"Fluffle now keeps settings in {config_file.name}, and {legacy} uses the old format. "
+        f"Run `{setup}` to convert it. The old file stays in place for older Fluffle builds."
+    )
+
+
+def _looks_legacy(text: str) -> bool:
+    for raw_line in text.splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 1)
-        kind = parts[0]
-        rest = parts[1].strip() if len(parts) > 1 else ""
+        if line and not line.startswith("#"):
+            # An old record is a keyword, a space and a value; 'root = "..."' is TOML.
+            return bool(_LEGACY_RECORD.match(line)) and not line.split(None, 1)[-1].startswith("=")
+    return False
 
-        if kind in {"root", "root-json"}:
-            if root_raw is not None:
-                raise ConfigError(f"line {lineno}: root is declared more than once")
-            if not rest:
-                raise ConfigError(f"line {lineno}: root needs a directory")
-            if kind == "root-json":
-                try:
-                    root_raw = json.loads(rest)
-                except (ValueError, RecursionError):
-                    raise ConfigError(f"line {lineno}: root must be a valid path") from None
-                if not isinstance(root_raw, str):
-                    raise ConfigError(f"line {lineno}: root must be a valid path")
-                if not root_raw:
-                    raise ConfigError(f"line {lineno}: root needs a directory")
-            else:
-                root_raw = rest
-            if "\0" in root_raw:
-                raise ConfigError(f"line {lineno}: root must be a valid path")
-        elif kind == "state":
-            if state_raw is not None:
-                raise ConfigError(f"line {lineno}: state is declared more than once")
-            if not rest:
-                raise ConfigError(f"line {lineno}: state needs a directory")
-            state_raw = rest
-        elif kind == "context":
-            if context_raw is not None:
-                raise ConfigError(f"line {lineno}: context is declared more than once")
-            if not rest or len(rest.split()) != 1:
-                raise ConfigError(f"line {lineno}: expected 'context <docker-context-name>'")
-            context_raw = rest
-        elif kind == "runner-limits":
-            if runner_limits is not None:
+
+def load_document(text: str, config_file: Path | None = None) -> dict:
+    """Parse settings text as TOML. Old-format text is refused with the way to convert it."""
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        if _looks_legacy(text):
+            where = f"{config_file} uses" if config_file is not None else "These settings use"
+            target = (
+                config_file.with_name(SETTINGS_FILE_NAME)
+                if config_file is not None and config_file.name == LEGACY_FILE_NAME
+                else None
+            )
+            hint = (
+                f"Convert it with `fluffle setup --config {target}`."
+                if target is not None
+                else f"Name it {LEGACY_FILE_NAME}, then run `fluffle setup --config <its folder>/{SETTINGS_FILE_NAME}`."
+            )
+            raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
+        raise ConfigError(f"the settings file is not valid TOML: {exc}") from None
+
+
+def _text(value: object, what: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{what} must be a non-empty text value in quotes")
+    if "\0" in value:
+        raise ConfigError(f"{what} must be a valid path")
+    return value
+
+
+def _limit_token(key: str, value: object) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ConfigError(f'runner-limits: {key} must be a value such as "4g", 2 or 1024, or "none"')
+    return f"{key}={value}"
+
+
+def check_document(doc: dict) -> None:
+    """Refuse unknown settings and values of the wrong type, naming the setting to fix."""
+    for key in doc:
+        if key not in _TOP_LEVEL_KEYS:
+            raise ConfigError(f"unknown setting '{key}'. Settings are: {', '.join(_TOP_LEVEL_KEYS)}")
+    if "root" not in doc:
+        raise ConfigError('missing root: add a line such as root = "/path/to/your/code"')
+    _text(doc["root"], "root")
+    if "state" in doc:
+        _text(doc["state"], "state")
+    if "context" in doc and len(_text(doc["context"], "context").split()) != 1:
+        raise ConfigError('context must be one Docker context name, for example "colima"')
+    limits = doc.get("runner-limits", {})
+    if not isinstance(limits, dict):
+        raise ConfigError("runner-limits must be a table: [runner-limits]")
+    for key in limits:
+        if key not in _LIMIT_KEYS:
+            raise ConfigError(f"unknown runner limit '{key}'. Limits are: {', '.join(_LIMIT_KEYS)}")
+    profiles = doc.get("profiles", {})
+    if not isinstance(profiles, dict):
+        raise ConfigError("profiles must be tables such as [profiles.team-a]")
+    for name, table in profiles.items():
+        check_profile_name(name)
+        if not isinstance(table, dict):
+            raise ConfigError(f"profile '{name}' must be a table: [profiles.{name}]")
+        for key in table:
+            if key not in _PROFILE_KEYS:
+                known = ", ".join(_PROFILE_KEYS)
+                raise ConfigError(f"profile '{name}': unknown setting '{key}'. Settings are: {known}")
+        limit = table.get("reviews-per-hour")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ConfigError(f"profile '{name}': reviews-per-hour must be a positive whole number")
+        repos = table.get("repos", [])
+        if not isinstance(repos, list) or not all(isinstance(repo, str) for repo in repos):
+            raise ConfigError(f"profile '{name}': repos must be a list of paths in quotes")
+
+
+def build_config(doc: dict, config_file: Path, source_path: Path | None = None) -> Config:
+    """Validate a settings document and resolve its paths against the settings file."""
+    check_document(doc)
+    limits = doc.get("runner-limits", {})
+    runner_limits = (
+        parse_runner_limits(" ".join(_limit_token(key, value) for key, value in limits.items()), 0)
+        if limits
+        else DEFAULT_RUNNER_LIMITS
+    )
+    profiles: dict[str, Profile] = {}
+    repos: dict[str, RepoMapping] = {}
+    for name, table in doc.get("profiles", {}).items():
+        # macOS and Windows defaults fold case, so 'TeamA' and 'teama' would share one
+        # credential folder and one report folder.
+        for existing in profiles:
+            if existing.casefold() == name.casefold():
                 raise ConfigError(
-                    f"line {lineno}: runner-limits is declared more than once; put every limit on one line"
+                    f"profile '{name}' differs from '{existing}' only by case; rename one of them in the settings file"
                 )
-            runner_limits = parse_runner_limits(rest, lineno)
-        elif kind == "profile":
-            tokens = rest.split()
-            if len(tokens) != 2:
-                raise ConfigError(f"line {lineno}: expected 'profile <name> <reviews-per-hour>'")
-            name, limit_text = tokens
-            check_profile_name(name, lineno)
-            if name in profiles:
-                raise ConfigError(f"line {lineno}: duplicate profile '{name}'")
-            # macOS and Windows defaults fold case, so 'TeamA' and 'teama' would share one
-            # credential folder and one report folder.
-            for existing in profiles:
-                if existing.casefold() == name.casefold():
-                    raise ConfigError(
-                        f"line {lineno}: profile '{name}' differs from '{existing}' only by case; "
-                        "rename one of them in profiles.conf"
-                    )
-            try:
-                limit = int(limit_text)
-            except ValueError:
-                limit = 0
-            if limit < 1:
-                raise ConfigError(f"line {lineno}: reviews-per-hour must be a positive integer")
-            profiles[name] = Profile(name=name, limit=limit)
-        elif kind == "repo":
-            tokens = rest.rsplit(None, 1)
-            if len(tokens) != 2:
-                raise ConfigError(f"line {lineno}: expected 'repo <path> <profile>'")
-            check_profile_name(tokens[1], lineno)
-            repo_rows.append((lineno, tokens[0], tokens[1]))
-        else:
-            raise ConfigError(f"line {lineno}: unknown record '{kind}'")
+        profiles[name] = Profile(name=name, limit=table["reviews-per-hour"])
+        for raw in table.get("repos", []):
+            rel = safe_repository_key(raw)
+            if rel in repos:
+                raise ConfigError(
+                    f"repository '{rel}' is listed under both '{repos[rel].profile}' and '{name}'; keep one"
+                )
+            repos[rel] = RepoMapping(path=rel, profile=name)
 
-    if root_raw is None:
-        raise ConfigError("missing 'root <directory>' record")
+    root_raw = doc["root"]
     try:
         root = Path(root_raw).expanduser()
         if not root.is_absolute():
@@ -265,26 +301,17 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
     except OSError as exc:
         raise ConfigError(
             f"root is not accessible: {exc}. Check that this user can read that directory, "
-            "or point 'root' in profiles.conf at a directory this user can read."
+            "or point root in the settings file at a directory this user can read."
         ) from None
     except (RuntimeError, ValueError) as exc:
         raise ConfigError(f"root is not a usable directory: {exc}") from None
     if not stat.S_ISDIR(root_mode):
-        raise ConfigError(f"root is not a directory: {root}. Point 'root' in profiles.conf at a directory.")
-
-    repos: dict[str, RepoMapping] = {}
-    for lineno, raw_path, profile_name in repo_rows:
-        rel = safe_repository_key(raw_path, lineno)
-        if profile_name not in profiles:
-            raise ConfigError(f"line {lineno}: repo maps to undefined profile '{profile_name}'")
-        if rel in repos:
-            raise ConfigError(f"line {lineno}: duplicate repository mapping '{rel}'")
-        repos[rel] = RepoMapping(path=rel, profile=profile_name)
+        raise ConfigError(f"root is not a directory: {root}. Point root in the settings file at a directory.")
 
     state_dir: Path | None = None
-    if state_raw is not None:
+    if "state" in doc:
         try:
-            state_dir = Path(state_raw).expanduser()
+            state_dir = Path(doc["state"]).expanduser()
             if not state_dir.is_absolute():
                 state_dir = config_file.parent / state_dir
             state_dir = state_dir.resolve()
@@ -297,7 +324,194 @@ def parse_config(path: Path, *, text: str | None = None) -> Config:
         profiles=profiles,
         repos=repos,
         state_dir=state_dir,
-        docker_context=context_raw,
+        docker_context=doc.get("context"),
         source_path=source_path,
-        runner_limits=runner_limits or DEFAULT_RUNNER_LIMITS,
+        runner_limits=runner_limits,
     )
+
+
+def _locate(path: Path) -> tuple[Path, Path]:
+    try:
+        source_path = Path(path).expanduser().absolute()
+        return source_path, resolve_path(source_path)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ConfigError(f"cannot resolve settings path {path}: {exc}") from None
+
+
+def parse_config(path: Path, *, text: str | None = None) -> Config:
+    """Read and validate a settings file (TOML). See config.example.toml for the format."""
+    source_path, config_file = _locate(path)
+    if text is None:
+        legacy = legacy_settings(source_path)
+        if legacy is not None:
+            raise ConfigError(legacy_message(legacy, source_path))
+        try:
+            text = config_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"cannot read {config_file}: {exc}") from None
+    return build_config(load_document(text, config_file), config_file, source_path)
+
+
+def _toml_string(value: str) -> str:
+    out = ['"']
+    for char in value:
+        code = ord(char)
+        if 0xD800 <= code <= 0xDFFF:
+            raise ConfigError(f"this value cannot be stored in the settings file: {value!r}")
+        if char in '"\\':
+            out.append("\\" + char)
+        elif code < 0x20 or code == 0x7F:
+            out.append(f"\\u{code:04x}")
+        else:
+            out.append(char)
+    out.append('"')
+    return "".join(out)
+
+
+def _toml_value(value: object) -> str:
+    if isinstance(value, str):
+        return _toml_string(value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return repr(value)
+    raise ConfigError(f"this value cannot be stored in the settings file: {value!r}")
+
+
+def render_settings(doc: dict) -> str:
+    """Write a checked settings document as TOML in a fixed order: settings, limits, then profiles A to Z."""
+    check_document(doc)
+    lines = [SETTINGS_HEADER]
+    for key in ("root", "state", "context"):
+        if key in doc:
+            lines.append(f"{key} = {_toml_value(doc[key])}\n")
+    limits = doc.get("runner-limits", {})
+    if limits:
+        lines.append("\n[runner-limits]\n")
+        for key in _LIMIT_KEYS:
+            if key in limits:
+                lines.append(f"{key} = {_toml_value(limits[key])}\n")
+    profiles = doc.get("profiles", {})
+    for name in sorted(profiles, key=lambda item: (item.casefold(), item)):
+        table = profiles[name]
+        repos = sorted(table.get("repos", []), key=lambda item: (item.casefold(), item))
+        lines.append(f"\n[profiles.{name}]\n")
+        lines.append(f"reviews-per-hour = {_toml_value(table['reviews-per-hour'])}\n")
+        if repos:
+            lines.append("repos = [\n" + "".join(f"  {_toml_string(repo)},\n" for repo in repos) + "]\n")
+        else:
+            lines.append("repos = []\n")
+    return "".join(lines)
+
+
+def legacy_document(text: str) -> dict:
+    """Read old-format profiles.conf text into a settings document, with line numbers on errors.
+
+    Format (one record per line, '#' starts a comment):
+
+        root <absolute-or-config-relative directory>
+        profile <name> <reviews-per-hour>
+        repo <path-relative-to-root> <profile-name>
+        runner-limits [memory=<size>] [cpus=<number>] [pids=<count>]
+    """
+    doc: dict = {}
+    profiles: dict[str, dict] = {}
+    repo_rows: list[tuple[int, str, str]] = []
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        kind = parts[0]
+        rest = parts[1].strip() if len(parts) > 1 else ""
+
+        if kind in {"root", "root-json"}:
+            if "root" in doc:
+                raise ConfigError(f"line {lineno}: root is declared more than once")
+            if not rest:
+                raise ConfigError(f"line {lineno}: root needs a directory")
+            root_raw: object = rest
+            if kind == "root-json":
+                try:
+                    root_raw = json.loads(rest)
+                except (ValueError, RecursionError):
+                    raise ConfigError(f"line {lineno}: root must be a valid path") from None
+                if not isinstance(root_raw, str):
+                    raise ConfigError(f"line {lineno}: root must be a valid path")
+                if not root_raw:
+                    raise ConfigError(f"line {lineno}: root needs a directory")
+            if "\0" in root_raw:
+                raise ConfigError(f"line {lineno}: root must be a valid path")
+            doc["root"] = root_raw
+        elif kind == "state":
+            if "state" in doc:
+                raise ConfigError(f"line {lineno}: state is declared more than once")
+            if not rest:
+                raise ConfigError(f"line {lineno}: state needs a directory")
+            doc["state"] = rest
+        elif kind == "context":
+            if "context" in doc:
+                raise ConfigError(f"line {lineno}: context is declared more than once")
+            if not rest or len(rest.split()) != 1:
+                raise ConfigError(f"line {lineno}: expected 'context <docker-context-name>'")
+            doc["context"] = rest
+        elif kind == "runner-limits":
+            if "runner-limits" in doc:
+                raise ConfigError(
+                    f"line {lineno}: runner-limits is declared more than once; put every limit on one line"
+                )
+            parse_runner_limits(rest, lineno)
+            doc["runner-limits"] = dict(token.partition("=")[::2] for token in rest.split())
+        elif kind == "profile":
+            tokens = rest.split()
+            if len(tokens) != 2:
+                raise ConfigError(f"line {lineno}: expected 'profile <name> <reviews-per-hour>'")
+            name, limit_text = tokens
+            check_profile_name(name, lineno)
+            if name in profiles:
+                raise ConfigError(f"line {lineno}: duplicate profile '{name}'")
+            for existing in profiles:
+                if existing.casefold() == name.casefold():
+                    raise ConfigError(
+                        f"line {lineno}: profile '{name}' differs from '{existing}' only by case; "
+                        "rename one of them in profiles.conf"
+                    )
+            try:
+                limit = int(limit_text)
+            except ValueError:
+                limit = 0
+            if limit < 1:
+                raise ConfigError(f"line {lineno}: reviews-per-hour must be a positive integer")
+            profiles[name] = {"reviews-per-hour": limit, "repos": []}
+        elif kind == "repo":
+            tokens = rest.rsplit(None, 1)
+            if len(tokens) != 2:
+                raise ConfigError(f"line {lineno}: expected 'repo <path> <profile>'")
+            check_profile_name(tokens[1], lineno)
+            repo_rows.append((lineno, tokens[0], tokens[1]))
+        else:
+            raise ConfigError(f"line {lineno}: unknown record '{kind}'")
+
+    if "root" not in doc:
+        raise ConfigError("missing 'root <directory>' record")
+    seen: set[str] = set()
+    for lineno, raw_path, profile_name in repo_rows:
+        rel = safe_repository_key(raw_path, lineno)
+        if profile_name not in profiles:
+            raise ConfigError(f"line {lineno}: repo maps to undefined profile '{profile_name}'")
+        if rel in seen:
+            raise ConfigError(f"line {lineno}: duplicate repository mapping '{rel}'")
+        seen.add(rel)
+        profiles[profile_name]["repos"].append(rel)
+    if profiles:
+        doc["profiles"] = profiles
+    return doc
+
+
+def parse_legacy_config(path: Path, *, text: str | None = None) -> Config:
+    """Read and validate an old-format profiles.conf. Used only to convert it to config.toml."""
+    source_path, config_file = _locate(path)
+    if text is None:
+        try:
+            text = config_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"cannot read {config_file}: {exc}") from None
+    return build_config(legacy_document(text), config_file, source_path)

@@ -74,12 +74,12 @@ Enter a checkout under the configured root and select **Check repository**.
 The dashboard shows the current mapping or a GitHub-based suggestion when
 available. Select a default reviewer and save. You can change a mapping from
 the same form. Settings changes from the dashboard take effect immediately.
-Changing the configured state directory in `profiles.conf` requires a dashboard
+Changing the configured state directory in `config.toml` requires a dashboard
 restart so history and worker commands continue to use the same state. A
 `--state-dir` or `FLUFFLE_STATE_DIR` override keeps taking precedence.
-Changing the `context` record in `profiles.conf` likewise requires a restart, unless a
+Changing the `context` setting in `config.toml` likewise requires a restart, unless a
 `--docker-context` or `FLUFFLE_DOCKER_CONTEXT` override is active.
-If `profiles.conf` disappears after the dashboard loaded it, setup is withheld and
+If `config.toml` disappears after the dashboard loaded it, setup is withheld and
 saves are refused until the file is restored or the dashboard restarts; history and stop controls keep working.
 GitHub ownership does not require a CodeRabbit account with the same name: choose
 an existing CodeRabbit profile as the repository's default when the owner has no

@@ -14,20 +14,42 @@ from types import SimpleNamespace
 from unittest import mock
 
 from fluffle import docker, onboard, review, state
-from fluffle.config import DEFAULT_RUNNER_LIMITS, ConfigError, RunnerLimits, parse_config
+from fluffle.config import (
+    DEFAULT_RUNNER_LIMITS,
+    ConfigError,
+    RunnerLimits,
+    legacy_document,
+    load_document,
+    parse_config,
+    parse_legacy_config,
+)
 from fluffle.state import State, file_lock, parse_utc_iso, pid_alive, utc_iso
-from tests.support import Workspace
+from tests.support import Workspace, toml_settings
 
 
 class ConfigErrorTests(unittest.TestCase):
-    """Every malformed profiles.conf line is refused with a line number."""
+    """Every malformed setting is refused: config.toml by setting name, old profiles.conf lines by line number."""
 
     def check(self, text: str, message: str) -> None:
+        """An old-format record, read by the converter, is refused with its line number."""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
             conf = base / "profiles.conf"
             conf.write_text(f"root {base / 'code'}\n" + text, encoding="utf-8")
+            with self.assertRaises(ConfigError) as ctx:
+                parse_legacy_config(conf)
+        self.assertIn(message, str(ctx.exception))
+
+    def check_toml(self, text: str, message: str, *, root: bool = True) -> None:
+        """A config.toml setting is refused with a message that names it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "config.toml"
+            # Written as root="..." so the file never looks like an old-format root record.
+            head = f"root={json.dumps(str(base / 'code'))}\n" if root else ""
+            conf.write_text(head + text, encoding="utf-8")
             with self.assertRaises(ConfigError) as ctx:
                 parse_config(conf)
         self.assertIn(message, str(ctx.exception))
@@ -75,12 +97,116 @@ class ConfigErrorTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.check(text, message)
 
+    def test_each_malformed_setting_is_refused(self) -> None:
+        cases = {
+            'root = "again"\n': "not valid TOML",
+            'state = "a"\nstate = "b"\n': "not valid TOML",
+            'state = ""\n': "state must be a non-empty text value in quotes",
+            "state = 3\n": "state must be a non-empty text value in quotes",
+            'context = "two words"\n': "context must be one Docker context name",
+            'context = ""\n': "context must be a non-empty text value",
+            "bogus = 1\n": "unknown setting 'bogus'. Settings are: root, state, context, runner-limits, profiles",
+            "profiles = 3\n": "profiles must be tables such as [profiles.team-a]",
+            "[profiles]\np = 3\n": "profile 'p' must be a table: [profiles.p]",
+            '[profiles."bad!name"]\nreviews-per-hour = 3\n': "invalid profile name 'bad!name'",
+            "[profiles.dup]\nreviews-per-hour = 3\n[profiles.dup]\nreviews-per-hour = 4\n": "not valid TOML",
+            "[profiles.TeamA]\nreviews-per-hour = 3\n[profiles.teama]\nreviews-per-hour = 4\n": (
+                "profile 'teama' differs from 'TeamA' only by case; rename one of them in the settings file"
+            ),
+            "[profiles.evidence]\nreviews-per-hour = 3\n": "profile name 'evidence' is reserved for Fluffle state",
+            "[profiles.EVIDENCE]\nreviews-per-hour = 3\n": "profile name 'EVIDENCE' is reserved for Fluffle state",
+            "[profiles.-team]\nreviews-per-hour = 3\n": (
+                "profile '-team' cannot start with '-'; rename it in the settings file"
+            ),
+            "[profiles.p]\nrepos = []\n": "profile 'p': reviews-per-hour must be a positive whole number",
+            "[profiles.p]\nreviews-per-hour = 0\n": "profile 'p': reviews-per-hour must be a positive whole number",
+            '[profiles.p]\nreviews-per-hour = "3"\n': "reviews-per-hour must be a positive whole number",
+            "[profiles.p]\nreviews-per-hour = 1.5\n": "reviews-per-hour must be a positive whole number",
+            "[profiles.p]\nreviews-per-hour = true\n": "reviews-per-hour must be a positive whole number",
+            "[profiles.p]\nreviews-per-hour = 3\nlimit = 4\n": (
+                "profile 'p': unknown setting 'limit'. Settings are: reviews-per-hour, repos"
+            ),
+            '[profiles.p]\nreviews-per-hour = 3\nrepos = "projects/a"\n': "profile 'p': repos must be a list of paths",
+            "[profiles.p]\nreviews-per-hour = 3\nrepos = [3]\n": "profile 'p': repos must be a list of paths",
+            '[profiles.p]\nreviews-per-hour = 3\nrepos = ["../escape"]\n': "unsafe repository path: ../escape",
+            '[profiles.p]\nreviews-per-hour = 3\nrepos = ["/abs"]\n': "must be relative to root: /abs",
+            '[profiles.p]\nreviews-per-hour = 3\nrepos = [""]\n': "must be relative to root",
+            '[profiles.p]\nreviews-per-hour = 3\nrepos = ["projects/a", "projects/a"]\n': (
+                "repository 'projects/a' is listed under both 'p' and 'p'; keep one"
+            ),
+            '[profiles.p]\nreviews-per-hour = 3\nrepos = ["projects/a"]\n'
+            '[profiles.q]\nreviews-per-hour = 3\nrepos = ["projects/./a"]\n': (
+                "repository 'projects/a' is listed under both 'p' and 'q'; keep one"
+            ),
+            '"runner-limits" = 3\n': "runner-limits must be a table: [runner-limits]",
+            '[runner-limits]\nswap = "1g"\n': "unknown runner limit 'swap'. Limits are: memory, cpus, pids",
+            "[runner-limits]\nmemory = true\n": 'runner-limits: memory must be a value such as "4g", 2 or 1024',
+            "[runner-limits]\ncpus = [2]\n": "runner-limits: cpus must be a value such as",
+            "[runner-limits]\nmemory = 4\n": "runner memory must be a whole number of megabytes or gigabytes",
+            '[runner-limits]\nmemory = "1.5g"\n': "got '1.5g'",
+            '[runner-limits]\nmemory = "5m"\n': "at least 6m",
+            "[runner-limits]\ncpus = 0\n": "runner cpus must be a number of CPUs from 0.01",
+            "[runner-limits]\ncpus = 0.001\n": "got '0.001'",
+            "[runner-limits]\ncpus = -1\n": "runner cpus must be",
+            '[runner-limits]\ncpus = "two"\n': "runner cpus must be",
+            "[runner-limits]\npids = 0\n": "runner pids must be a positive whole number",
+            "[runner-limits]\npids = 1.5\n": "runner pids must be",
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text):
+                self.check_toml(text, message)
+
+    def test_root_must_be_present_and_a_non_empty_path_in_quotes(self) -> None:
+        cases = {
+            "[profiles.p]\nreviews-per-hour = 3\n": 'missing root: add a line such as root = "/path/to/your/code"',
+            "root = 3\n": "root must be a non-empty text value in quotes",
+            'root = ""\n': "root must be a non-empty text value in quotes",
+            'root = "bad\\u0000root"\n': "root must be a valid path",
+        }
+        for text, message in cases.items():
+            with self.subTest(text=text):
+                self.check_toml(text, message, root=False)
+
+    def test_settings_that_are_not_toml_are_refused(self) -> None:
+        self.check_toml("this is not toml\n", "the settings file is not valid TOML", root=False)
+
+    def test_old_format_text_in_config_toml_is_refused_with_the_way_to_convert_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            conf = base / "config.toml"
+            conf.write_text("# old file\n\nroot code\nprofile p 3\n", encoding="utf-8")
+            with self.assertRaises(ConfigError) as ctx:
+                parse_config(conf)
+            message = str(ctx.exception)
+            self.assertIn("uses the old profiles.conf format", message)
+            self.assertIn("Name it profiles.conf, then run `fluffle setup --config <its folder>/config.toml`", message)
+            with self.assertRaisesRegex(ConfigError, "These settings use the old profiles.conf format"):
+                load_document("root code\n")
+            legacy = base / "profiles.conf"
+            with self.assertRaises(ConfigError) as ctx:
+                parse_config(legacy, text="root code\n")
+            self.assertIn(
+                f"Convert it with `fluffle setup --config {base.resolve() / 'config.toml'}`", str(ctx.exception)
+            )
+
+    def test_a_missing_config_toml_next_to_an_old_profiles_conf_asks_for_setup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "profiles.conf").write_text("root code\n", encoding="utf-8")
+            conf = base / "config.toml"
+            with self.assertRaises(ConfigError) as ctx:
+                parse_config(conf)
+            message = str(ctx.exception)
+            self.assertIn("Fluffle now keeps settings in config.toml", message)
+            self.assertIn(f"Run `fluffle setup --config {conf.absolute()}` to convert it", message)
+            self.assertTrue((base / "profiles.conf").exists())
+
     def parse(self, text: str):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\n" + text, encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings(f"root {base / 'code'}\n" + text), encoding="utf-8")
             return parse_config(conf)
 
     def test_runner_limits_default_override_and_turn_off(self) -> None:
@@ -98,12 +224,22 @@ class ConfigErrorTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.parse(text).runner_limits, expected)
 
+    def test_runner_limits_accept_toml_numbers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "code").mkdir()
+            conf = base / "config.toml"
+            conf.write_text(
+                f"root = {json.dumps(str(base / 'code'))}\n[runner-limits]\ncpus = 1.5\npids = 64\n", encoding="utf-8"
+            )
+            self.assertEqual(parse_config(conf).runner_limits, RunnerLimits("4g", "1.5", 64))
+
     def test_requests_is_a_valid_profile_name(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\nprofile Requests 5\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings(f"root {base / 'code'}\nprofile Requests 5\n"), encoding="utf-8")
             self.assertIn("Requests", parse_config(conf).profiles)
 
     def test_reserved_name_is_refused_when_existing_state_contains_evidence(self) -> None:
@@ -115,8 +251,12 @@ class ConfigErrorTests(unittest.TestCase):
             evidence_dir.mkdir(parents=True)
             record = evidence_dir / "run.json"
             record.write_text('{"provider":"coderabbit"}', encoding="utf-8")
-            conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\nstate {state_dir}\nprofile evidence 5\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(
+                f"root = {json.dumps(str(base / 'code'))}\nstate = {json.dumps(str(state_dir))}\n"
+                "[profiles.evidence]\nreviews-per-hour = 5\n",
+                encoding="utf-8",
+            )
             with self.assertRaisesRegex(ConfigError, "reserved for Fluffle state"):
                 parse_config(conf)
             self.assertEqual(record.read_text(encoding="utf-8"), '{"provider":"coderabbit"}')
@@ -128,9 +268,9 @@ class ConfigErrorTests(unittest.TestCase):
             conf = base / "profiles.conf"
             conf.write_text(f"root {base / 'code'}\nprofile -team 5\n", encoding="utf-8")
             with self.assertRaisesRegex(
-                ConfigError, r"line 2: profile '-team' cannot start with '-'; rename it in profiles\.conf"
+                ConfigError, r"line 2: profile '-team' cannot start with '-'; rename it in the settings file"
             ):
-                parse_config(conf)
+                parse_legacy_config(conf)
 
     def test_repo_record_with_a_leading_dash_profile_is_refused_with_a_rename_message(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -139,80 +279,76 @@ class ConfigErrorTests(unittest.TestCase):
             conf = base / "profiles.conf"
             conf.write_text(f"root {base / 'code'}\nprofile normal 3\nrepo app -team\n", encoding="utf-8")
             with self.assertRaisesRegex(
-                ConfigError, r"line 3: profile '-team' cannot start with '-'; rename it in profiles\.conf"
+                ConfigError, r"line 3: profile '-team' cannot start with '-'; rename it in the settings file"
             ):
-                parse_config(conf)
+                parse_legacy_config(conf)
 
     def test_profile_name_may_start_with_an_underscore(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
-            conf.write_text(f"root {base / 'code'}\nprofile _team 5\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings(f"root {base / 'code'}\nprofile _team 5\n"), encoding="utf-8")
             self.assertIn("_team", parse_config(conf).profiles)
+
+    def test_legacy_reader_converts_a_valid_old_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            (base / "code").mkdir()
+            conf = base / "profiles.conf"
+            conf.write_text("# old\n\nroot code\nprofile p 3\nrepo projects/a p\n", encoding="utf-8")
+            config = parse_legacy_config(conf)
+            self.assertEqual(config.root, base / "code")
+            self.assertEqual(config.repos["projects/a"].profile, "p")
+            config = parse_legacy_config(base / "elsewhere.conf", text="root code\n")
+            self.assertEqual(config.profiles, {})
+            with self.assertRaisesRegex(ConfigError, "cannot read"):
+                parse_legacy_config(base / "absent.conf")
 
     def test_root_needs_a_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "profiles.conf"
             conf.write_text("root\n", encoding="utf-8")
-            with self.assertRaises(ConfigError):
-                parse_config(conf)
+            with self.assertRaisesRegex(ConfigError, "line 1: root needs a directory"):
+                parse_legacy_config(conf)
 
     def test_empty_json_encoded_root_needs_a_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text('root-json ""\n', encoding="utf-8")
-            with self.assertRaisesRegex(ConfigError, "root needs a directory"):
-                parse_config(conf)
+        with self.assertRaisesRegex(ConfigError, "root needs a directory"):
+            legacy_document('root-json ""\n')
 
     def test_invalid_json_encoded_root_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text('root-json "not-json\n', encoding="utf-8")
-            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
-                parse_config(conf)
+        with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+            legacy_document('root-json "not-json\n')
 
     def test_non_string_json_encoded_root_is_rejected(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text('root-json "some path"\n', encoding="utf-8")
-            with mock.patch("fluffle.config.json.loads", return_value=42):
-                with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
-                    parse_config(conf)
+        with mock.patch("fluffle.config.json.loads", return_value=42):
+            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+                legacy_document('root-json "some path"\n')
+
+    def test_json_encoded_root_is_read_by_the_converter(self) -> None:
+        self.assertEqual(legacy_document('root-json "some path"\n'), {"root": "some path"})
 
     def test_missing_root_and_missing_directory_and_unreadable_file(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text("profile p 3\n", encoding="utf-8")
-            with self.assertRaisesRegex(ConfigError, "missing 'root"):
-                parse_config(conf)
+        with self.assertRaisesRegex(ConfigError, "missing 'root"):
+            legacy_document("profile p 3\n")
 
     def test_json_encoded_root_rejects_nul(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text('root-json "bad\\u0000root"\n', encoding="utf-8")
-            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
-                parse_config(conf)
+        with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+            legacy_document('root-json "bad\\u0000root"\n')
 
     def test_deeply_nested_root_json_becomes_a_config_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text("root-json " + "[" * 1200 + "]" * 1200 + "\n", encoding="utf-8")
-            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
-                parse_config(conf)
+        with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+            legacy_document("root-json " + "[" * 1200 + "]" * 1200 + "\n")
 
     def test_huge_integer_root_json_becomes_a_config_error(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text("root-json " + "9" * 4301 + "\n", encoding="utf-8")
-            with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
-                parse_config(conf)
+        with self.assertRaisesRegex(ConfigError, "root must be a valid path"):
+            legacy_document("root-json " + "9" * 4301 + "\n")
 
     @unittest.skipIf(os.name == "nt", "Unknown home expansion differs on Windows")
     def test_unavailable_home_root_becomes_a_config_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text("root ~fluffle-no-such-home-user/path\n", encoding="utf-8")
+            conf = Path(tmp) / "config.toml"
+            conf.write_text(toml_settings("root ~fluffle-no-such-home-user/path\n"), encoding="utf-8")
             real_expanduser = Path.expanduser
 
             def unavailable(path: Path) -> Path:
@@ -228,20 +364,27 @@ class ConfigErrorTests(unittest.TestCase):
 
     def test_missing_root_and_missing_config_become_config_errors(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
-            conf.write_text("root does-not-exist\n", encoding="utf-8")
+            conf = Path(tmp) / "config.toml"
+            conf.write_text(toml_settings("root does-not-exist\n"), encoding="utf-8")
             with self.assertRaisesRegex(ConfigError, "root directory does not exist"):
                 parse_config(conf)
             with self.assertRaisesRegex(ConfigError, "cannot read"):
-                parse_config(Path(tmp) / "absent.conf")
+                parse_config(Path(tmp) / "absent" / "config.toml")
+
+    def test_a_settings_file_that_is_not_utf8_cannot_be_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "config.toml"
+            conf.write_bytes(b'root = "\xff"\n')
+            with self.assertRaisesRegex(ConfigError, "cannot read"):
+                parse_config(conf)
 
     @unittest.skipIf(os.name == "nt", "Unknown home expansion differs on Windows")
     def test_unavailable_home_state_becomes_a_config_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
-            conf.write_text("root code\nstate ~fluffle-no-such-home-user/state\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings("root code\nstate ~fluffle-no-such-home-user/state\n"), encoding="utf-8")
             real_expanduser = Path.expanduser
 
             def unavailable(path: Path) -> Path:
@@ -261,8 +404,8 @@ class ConfigErrorTests(unittest.TestCase):
             root = base / "code"
             root.mkdir()
             root = root.resolve()
-            conf = base / "profiles.conf"
-            conf.write_text("root code\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings("root code\n"), encoding="utf-8")
             real_stat = Path.stat
 
             def inaccessible(path: Path, *args: object, **kwargs: object) -> os.stat_result:
@@ -275,15 +418,15 @@ class ConfigErrorTests(unittest.TestCase):
                     parse_config(conf)
             message = str(ctx.exception)
             self.assertIn("root is not accessible", message)
-            self.assertIn("point 'root' in profiles.conf", message)
+            self.assertIn("point root in the settings file", message)
             self.assertNotIn("does not exist", message)
 
     def test_root_that_is_a_file_is_refused_without_claiming_it_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             (base / "not-a-dir").write_text("x", encoding="utf-8")
-            conf = base / "profiles.conf"
-            conf.write_text("root not-a-dir\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings("root not-a-dir\n"), encoding="utf-8")
             with self.assertRaisesRegex(ConfigError, "root is not a directory") as ctx:
                 parse_config(conf)
             self.assertNotIn("does not exist", str(ctx.exception))
@@ -292,17 +435,17 @@ class ConfigErrorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
             (base / "code").mkdir()
-            conf = base / "profiles.conf"
-            conf.write_text("root code\nstate state-elsewhere\n", encoding="utf-8")
+            conf = base / "config.toml"
+            conf.write_text(toml_settings("root code\nstate state-elsewhere\n"), encoding="utf-8")
             config = parse_config(conf)
             self.assertEqual(config.root, (base / "code").resolve())
             self.assertEqual(config.state_dir, (base / "state-elsewhere").resolve())
 
     def test_home_relative_state_is_expanded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            conf = Path(tmp) / "profiles.conf"
+            conf = Path(tmp) / "config.toml"
             (Path(tmp) / "code").mkdir()
-            conf.write_text(f"root {Path(tmp) / 'code'}\nstate ~/fluffle-state-test\n", encoding="utf-8")
+            conf.write_text(toml_settings(f"root {Path(tmp) / 'code'}\nstate ~/fluffle-state-test\n"), encoding="utf-8")
             config = parse_config(conf)
             self.assertEqual(config.state_dir, (Path.home() / "fluffle-state-test").resolve())
 
@@ -310,6 +453,40 @@ class ConfigErrorTests(unittest.TestCase):
         ws = Workspace(self)
         with self.assertRaisesRegex(ConfigError, "Unknown profile"):
             parse_config(ws.conf).profile("nobody")
+
+
+class SettingsRenderTests(unittest.TestCase):
+    def test_text_with_only_comments_is_not_mistaken_for_the_old_format(self) -> None:
+        from fluffle.config import load_document
+
+        with self.assertRaisesRegex(ConfigError, "not valid TOML"):
+            load_document("# a comment\n\n[[broken\n")
+        with self.assertRaisesRegex(ConfigError, "not valid TOML"):
+            load_document("# a comment with a control character \x01\n")
+
+    def test_values_that_toml_cannot_hold_are_refused_before_writing(self) -> None:
+        from fluffle.config import render_settings
+
+        with self.assertRaisesRegex(ConfigError, "cannot be stored in the settings file"):
+            render_settings({"root": "/code/\udcff"})
+        with self.assertRaisesRegex(ConfigError, "cannot be stored in the settings file"):
+            render_settings({"root": "/code", "runner-limits": {"pids": True}})
+
+    def test_rendered_values_read_back_unchanged(self) -> None:
+        import tomllib
+
+        from fluffle.config import render_settings
+
+        doc = {
+            "root": 'C:\\code "x"\ttab\u007f',
+            "context": "colima",
+            "runner-limits": {"memory": "4g", "cpus": 1.5, "pids": 1024},
+            "profiles": {"team-a": {"reviews-per-hour": 3, "repos": ["b", "A"]}},
+        }
+        read = tomllib.loads(render_settings(doc))
+        self.assertEqual(read["root"], doc["root"])
+        self.assertEqual(read["runner-limits"], doc["runner-limits"])
+        self.assertEqual(read["profiles"]["team-a"]["repos"], ["A", "b"])
 
 
 class StateEdgeTests(unittest.TestCase):
@@ -1474,7 +1651,7 @@ class OnboardEdgeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "code"
             root.mkdir()
-            conf = Path(tmp) / "nested" / "profiles.conf"
+            conf = Path(tmp) / "nested" / "config.toml"
             onboard.create_config(conf, root)
             self.assertEqual(parse_config(conf).root, root.resolve())
 
@@ -1484,7 +1661,7 @@ class OnboardEdgeTests(unittest.TestCase):
         real_parse = onboard.parse_config
 
         def parse_then_break(path, *, text=None):
-            if text and "repo projects/brand-new team-a" in text:
+            if text and '"projects/brand-new"' in text:
                 raise ConfigError("broken generated config")
             return real_parse(path, text=text)
 

@@ -136,6 +136,17 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   them; `fluffle add --help` shows the new default.
   Docs: README, FEATURES, ARCHITECTURE, CHANGELOG, `profiles.conf.example`.
 
+- [x] **2.14 Settings in TOML (owner decision, 22 Dec 2026).** Settings move from the line-based
+  `profiles.conf` to `~/.fluffle/config.toml`, written in a fixed, sorted order. Every save keeps the
+  previous version under a timestamped name in `backups/`; Fluffle never deletes backups.
+  `fluffle setup` converts an existing `profiles.conf` and leaves it in place. `fluffle add` with a
+  different `--profile` on a mapped checkout stops before any question.
+  AC: unknown settings and wrong types are refused by name; old-format settings are refused with
+  the conversion command; conversion keeps every profile, mapping and setting; a failed save leaves
+  no backup; tests cover each path.
+  Docs: README, CHANGELOG, FEATURES, ARCHITECTURE, SECURITY, DASHBOARD, USER-JOURNEYS,
+  `config.example.toml`.
+
 ### 3. Publishing setup
 
 - [x] **3.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
@@ -162,7 +173,7 @@ so recording them does not change the candidate. Tick them here in one commit af
   SHA, CodeRabbit CLI version, date, and outcome per step:
   1. `fluffle setup` passes on a clean user account.
   2. Create profiles A and B (`fluffle add REPO --profile A`, then a second profile in
-     `profiles.conf` or the dashboard), sign each in with `fluffle login A` and
+     `config.toml` or the dashboard), sign each in with `fluffle login A` and
      `fluffle login B`, and confirm `fluffle status --show-account` shows two different
      CodeRabbit identities.
   3. In a second terminal, run `fluffle request start . --base main --profile A --profile B`

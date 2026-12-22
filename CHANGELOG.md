@@ -19,15 +19,24 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
   screen, and the dashboard's first-run screen all point to `fluffle add <repo>`.
 - `fluffle doctor`, `fluffle check-config`, `fluffle coderabbit-version`, and shell completion for
   Bash, Zsh, Fish, and PowerShell (`fluffle completion`).
-- Settings live in `~/.fluffle/profiles.conf` (or `--config` / `FLUFFLE_CONFIG`) and state in
-  `~/.fluffle/state`. A `profiles.conf` in the current folder is never read. `setup --check` and
+- Settings live in `~/.fluffle/config.toml` (or `--config` / `FLUFFLE_CONFIG`) and state in
+  `~/.fluffle/state`. A settings file in the current folder is never read. `setup --check` and
   `doctor` print the settings path in use.
+- Settings are TOML: `root`, optional `state`, `context` and `[runner-limits]`, and one
+  `[profiles.NAME]` table per profile with `reviews-per-hour` and its `repos`. Unknown settings and
+  wrong types are refused by name. Fluffle writes the file in a fixed, sorted order.
+- Every settings change first keeps the previous version in `backups/` next to the settings file,
+  under a timestamped name. Fluffle never deletes backups.
+- `fluffle setup` converts a pre-release line-based `profiles.conf` to `config.toml`, keeps the old
+  file in place and puts a copy in `backups/`. Other commands ask for that conversion instead of
+  starting with empty settings.
 
 ### Profiles and accounts
 
 - `fluffle add REPO` maps a checkout to a profile named after its GitHub owner, read through `gh`,
   and offers CodeRabbit sign-in. `--profile NAME` maps it to any profile. Owner detection is
-  GitHub-only.
+  GitHub-only. `add` with a different `--profile` on an already-mapped checkout stops before any
+  question and says how to move it.
 - `fluffle login PROFILE [--relogin]`, `fluffle status [--show-account]`, `fluffle list`,
   `fluffle usage PROFILE`, and `fluffle upstream PROFILE -- COMMAND` for allowlisted CodeRabbit
   commands.
@@ -118,7 +127,7 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
   `debian:bookworm-slim` base by multi-architecture digest. A changed installer fails the build
   before it runs; the installer then verifies the CLI release's signed checksums.
 - CodeRabbit review, login, upstream and usage containers run with memory, CPU and process limits
-  (4 GiB, 2 CPUs and 1,024 processes by default). The `runner-limits` record in `profiles.conf`
+  (4 GiB, 2 CPUs and 1,024 processes by default). The `[runner-limits]` table in `config.toml`
   changes or turns off each limit.
 - CI builds the runner image without a shared GitHub Actions layer cache and never pushes it.
 - The wheel and source archive are built with uv and include the runner image files and the MIT

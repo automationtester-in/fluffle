@@ -1,4 +1,7 @@
 # Local configuration and state (never commit)
+config.toml
+config.toml.lock
+backups/
 profiles.conf
 profiles.conf.lock
 .fluffle/

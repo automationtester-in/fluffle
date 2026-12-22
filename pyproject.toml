@@ -61,7 +61,7 @@ source-include = [
   "ROADMAP.md",
   "SECURITY.md",
   "docs/**",
-  "profiles.conf.example",
+  "config.example.toml",
 ]
 # uv_build does not read .gitignore. Keep local settings, state, and key material out of a build made
 # from a working tree that has them. Releases are built in CI from a clean tag.
@@ -73,8 +73,11 @@ source-exclude = [
   "**/.env.*",
   "**/*.key",
   "**/*.pem",
+  "**/config.toml",
   "**/profiles.conf",
   "**/profiles.conf.bak",
+  "**/backups",
+  "**/backups/**",
   "**/reviewers.toml",
   "**/.ledger",
   "**/secrets/**",
@@ -86,8 +89,11 @@ wheel-exclude = [
   "**/.env.*",
   "**/*.key",
   "**/*.pem",
+  "**/config.toml",
   "**/profiles.conf",
   "**/profiles.conf.bak",
+  "**/backups",
+  "**/backups/**",
   "**/reviewers.toml",
   "**/.ledger",
   "**/secrets/**",

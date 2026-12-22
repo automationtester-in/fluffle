@@ -28,7 +28,7 @@ with `restrict` and a forced command. For example, the command portion of the
 `authorized_keys` entry can look like this:
 
 ```text
-restrict,command="/opt/fluffle/bin/fluffle --config /etc/fluffle/profiles.conf --state-dir /var/lib/fluffle/state --docker-context rootless worker serve --worker-id worker-example --allow-profile team-a --image IMAGE_ID --checkout-root /mnt/fluffle-checkouts"
+restrict,command="/opt/fluffle/bin/fluffle --config /etc/fluffle/config.toml --state-dir /var/lib/fluffle/state --docker-context rootless worker serve --worker-id worker-example --allow-profile team-a --image IMAGE_ID --checkout-root /mnt/fluffle-checkouts"
 ```
 
 Append the client's public key to that entry. Provision the account, paths and
