@@ -5,6 +5,7 @@ Nothing here talks to Docker, GitHub or the network. Tests that need those patch
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 import tomllib
@@ -21,6 +22,11 @@ def toml_settings(text: str) -> str:
     It uses the same converter as 'fluffle setup', so a test reads exactly what a converted file holds.
     """
     return render_settings(legacy_document(text))
+
+
+def toml_path(path: Path) -> str:
+    """A path as a TOML string. ASCII-only JSON would write an emoji as two escapes that TOML refuses."""
+    return json.dumps(str(path), ensure_ascii=False)
 
 
 class Workspace:

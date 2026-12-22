@@ -25,7 +25,7 @@ from fluffle import cli, dashboard, docker, onboard, policy, review
 from fluffle.config import ConfigError, _shell_quote
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, State, utc_iso
-from tests.support import Workspace, toml_settings
+from tests.support import Workspace, toml_path, toml_settings
 from tests.test_request_store import git
 
 NO_DOCKER = {
@@ -1849,7 +1849,7 @@ class ProfileNameCaseCollisionTests(unittest.TestCase):
         self.ws = Workspace(self)
         # The converter refuses such names, so this file is written by hand.
         self.ws.conf.write_text(
-            f"root = {json.dumps(str(self.ws.root))}\nstate = {json.dumps(str(self.ws.state_dir))}\n"
+            f"root = {toml_path(self.ws.root)}\nstate = {toml_path(self.ws.state_dir)}\n"
             '[profiles.TeamA]\nreviews-per-hour = 2\nrepos = ["projects/app"]\n'
             "[profiles.teama]\nreviews-per-hour = 2\n",
             encoding="utf-8",

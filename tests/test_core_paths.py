@@ -26,7 +26,7 @@ from fluffle.config import (
     parse_legacy_config,
 )
 from fluffle.state import State, file_lock, parse_utc_iso, pid_alive, utc_iso
-from tests.support import Workspace, toml_settings
+from tests.support import Workspace, toml_path, toml_settings
 
 
 class ConfigErrorTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class ConfigErrorTests(unittest.TestCase):
             (base / "code").mkdir()
             conf = base / "config.toml"
             # Written as root="..." so the file never looks like an old-format root record.
-            head = f"root={json.dumps(str(base / 'code'))}\n" if root else ""
+            head = f"root={toml_path(base / 'code')}\n" if root else ""
             conf.write_text(head + text, encoding="utf-8")
             with self.assertRaises(ConfigError) as ctx:
                 parse_config(conf)
@@ -324,7 +324,7 @@ class ConfigErrorTests(unittest.TestCase):
             (base / "code").mkdir()
             conf = base / "config.toml"
             conf.write_text(
-                f"root = {json.dumps(str(base / 'code'))}\n[runner-limits]\ncpus = 1.5\npids = 64\n", encoding="utf-8"
+                f"root = {toml_path(base / 'code')}\n[runner-limits]\ncpus = 1.5\npids = 64\n", encoding="utf-8"
             )
             self.assertEqual(parse_config(conf).runner_limits, RunnerLimits("4g", "1.5", 64))
 
@@ -347,7 +347,7 @@ class ConfigErrorTests(unittest.TestCase):
             record.write_text('{"provider":"coderabbit"}', encoding="utf-8")
             conf = base / "config.toml"
             conf.write_text(
-                f"root = {json.dumps(str(base / 'code'))}\nstate = {json.dumps(str(state_dir))}\n"
+                f"root = {toml_path(base / 'code')}\nstate = {toml_path(state_dir)}\n"
                 "[profiles.evidence]\nreviews-per-hour = 5\n",
                 encoding="utf-8",
             )

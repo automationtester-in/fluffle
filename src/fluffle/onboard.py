@@ -316,23 +316,11 @@ def _publish_new(staged: Path, path: Path) -> None:
         except FileExistsError:
             raise
         except OSError:
-            _claim_and_replace(staged, path)
-
-
-def _claim_and_replace(staged: Path, path: Path) -> None:
-    """Name a finished file where the filesystem can neither link nor rename without replacing.
-
-    An empty file claims the name, then the finished file replaces it in one step. A process killed in
-    between leaves an empty file, which is never a valid settings file, and never a partial copy.
-    """
-    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-    try:
-        os.replace(staged, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            if path.stat().st_size == 0:  # still our claim; an interrupt can arrive after the replacement
-                path.unlink()
-        raise
+            # Neither exists here. Callers hold the settings lock, so no other Fluffle can take the name in
+            # between; only a manual edit in this instant could be replaced. The file is complete either way.
+            if os.path.lexists(path):
+                raise FileExistsError(path) from None
+            os.replace(staged, path)
 
 
 def _write_backup(config_file: Path, original: str) -> Path:

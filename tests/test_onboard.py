@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import io
-import json
 import os
 import tempfile
 import unittest
@@ -16,7 +15,7 @@ from unittest import mock
 from fluffle import onboard
 from fluffle.cli import main
 from fluffle.config import ConfigError, parse_config, parse_legacy_config
-from tests.support import toml_settings
+from tests.support import toml_path, toml_settings
 
 IDENTITY = onboard.GhIdentity(login="Alice", orgs=frozenset({"acme-labs"}))
 
@@ -684,7 +683,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_writes_sort_profiles_and_repositories_and_drop_comments(self) -> None:
         (self.root / "b-app" / ".git").mkdir(parents=True)
         self.conf.write_text(
-            f"# a comment\nroot = {json.dumps(str(self.root))}\n[profiles.zeta]\n"
+            f"# a comment\nroot = {toml_path(self.root)}\n[profiles.zeta]\n"
             'reviews-per-hour = 2\nrepos = ["other", "app"]\n'
             "[profiles.Alpha]\nreviews-per-hour = 1\n",
             encoding="utf-8",
@@ -1326,7 +1325,7 @@ class ConfigWriteTests(unittest.TestCase):
         self.assertEqual(set(config.profiles), {"team"})
         self.assertEqual(parse_config(self.base / "config-new.toml"), config)
 
-    def test_a_failed_save_on_a_limited_filesystem_leaves_no_empty_claim(self) -> None:
+    def test_a_failed_save_on_a_limited_filesystem_leaves_nothing_behind(self) -> None:
         with (
             self.limited_filesystem(),
             mock.patch.object(onboard.os, "replace", side_effect=OSError("disk full")),
@@ -1334,19 +1333,6 @@ class ConfigWriteTests(unittest.TestCase):
         ):
             onboard._write_backup(self.conf, "text\n")
         self.assertEqual(list((self.base / "backups").iterdir()), [])
-
-    def test_an_interrupt_after_the_claim_was_replaced_keeps_the_finished_file(self) -> None:
-        real_replace = os.replace
-
-        def interrupted(source: Path, destination: Path) -> None:
-            real_replace(source, destination)
-            raise KeyboardInterrupt
-
-        staged = self.base / "staged"
-        staged.write_text("whole\n", encoding="utf-8")
-        with mock.patch.object(onboard.os, "replace", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
-            onboard._claim_and_replace(staged, self.base / "named")
-        self.assertEqual((self.base / "named").read_text(encoding="utf-8"), "whole\n")
 
     def test_convert_legacy_removes_its_backup_when_another_program_creates_the_settings_first(self) -> None:
         legacy = self.base / "profiles.conf"
@@ -1437,7 +1423,7 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "not a Git repository"):
             onboard.set_mapping(self.conf, "existing-not-git", "team", None)
         self.conf.write_text(
-            f'root = {json.dumps(str(self.root))}\n[profiles.team]\nreviews-per-hour = 2\nrepos = ["app/."]\n'
+            f'root = {toml_path(self.root)}\n[profiles.team]\nreviews-per-hour = 2\nrepos = ["app/."]\n'
             "[profiles.other]\nreviews-per-hour = 2\n",
             encoding="utf-8",
         )
