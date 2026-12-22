@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Settings from the command line
+
+- `fluffle map REPO PROFILE` maps a repository to an existing profile or moves it to another one.
+  `fluffle unmap REPO` removes a mapping, also after the checkout was deleted.
+- `fluffle profile add NAME [--limit N]` adds a profile, and `fluffle profile set-limit NAME N`
+  changes its hourly target.
+- `fluffle root set FOLDER` points the settings at another root folder, including after the old one
+  was moved. It refuses, and names the repositories, when a mapped repository is not a Git checkout
+  at the same place under the new folder.
+- `fluffle add REPO --profile OTHER` on a mapped repository asks before moving it. Without a
+  terminal, with `--yes`, or when declined, it changes nothing and prints the commands that move it.
+
 ## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of

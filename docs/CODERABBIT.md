@@ -42,6 +42,8 @@ explicitly:
 fluffle add path/to/repository --profile existing-profile
 ```
 
+To move a repository that is already mapped, run `fluffle map path/to/repository existing-profile`.
+
 The mapping reuses that profile's CodeRabbit credentials. Use only accounts you are
 entitled to use; CodeRabbit decides what each account may review. A profile name that is
 not configured yet creates a new profile. Fluffle never changes profiles

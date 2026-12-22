@@ -107,11 +107,11 @@ Fluffle stores reports, credentials and quota data in `~/.fluffle/state` by defa
 Set `--state-dir`, `FLUFFLE_STATE_DIR` or the `state` setting to override it, in that order.
 
 The `root` setting in `config.toml` is the parent directory for the repositories you review.
-If you move that directory, update `root` and keep each repository path relative to it. You can
-move the Fluffle source checkout independently of this setting.
+If you move that directory, run `fluffle root set <new folder>`; each repository must be at the
+same path under the new folder. You can move the Fluffle source checkout independently of this setting.
 
-Commands that take a repository path (`add`, `review`, `batch` jobs, `request start`, and
-`upstream --repo`) look it up the same way. An absolute path is used as given. A relative path
+Commands that take a repository path (`add`, `map`, `unmap`, `review`, `batch` jobs,
+`request start`, and `upstream --repo`) look it up the same way. An absolute path is used as given. A relative path
 is taken from the current directory if that folder exists there, otherwise from `root`, so
 `fluffle review projects/app` works from any directory. The repository must be inside `root`.
 
@@ -124,8 +124,24 @@ is taken from the current directory if that folder exists there, otherwise from 
 - For a repository without a matching CodeRabbit account, pass `--profile NAME` to map it to an existing CodeRabbit profile. Use only accounts you are entitled to use. CodeRabbit decides what each account may review and applies its limits per developer. A name not already configured creates a new profile instead.
 - `--profile` is an explicit onboarding choice. Fluffle does not switch profiles automatically. For a one-run choice without changing the repository mapping, use `fluffle review <repo> --profile NAME`.
 - `config.toml` is changed only after you confirm, and only if the new version parses. Before each change, Fluffle keeps a copy of the previous version in `backups/` next to the settings file (`~/.fluffle/backups/` by default) under a timestamped name, such as `config.20261222T093015Z.toml`. Fluffle never deletes backups; remove old ones yourself.
-- A repository that is already mapped keeps its profile: `fluffle add` with a different `--profile` stops before asking anything. To move it, change its profile on the dashboard or move it to another profile's `repos` in `config.toml`.
+- A repository that is already mapped keeps its profile: `fluffle add` with a different `--profile` asks before moving it. Without a terminal, with `--yes`, or if you decline, nothing changes and Fluffle prints the command that moves it.
 - CodeRabbit's own sign-in is separate. The browser decides which CodeRabbit account is used, so check it when the sign-in page opens.
+
+### Change settings from the terminal
+
+```bash
+fluffle map ~/code/projects/service-one team-b   # map a repository, or move it to another profile
+fluffle unmap ~/code/projects/service-one        # remove its mapping; the checkout and reports stay
+fluffle profile add team-c --limit 5             # add a profile (default target: 3 per hour)
+fluffle profile set-limit team-c 8               # match the account's CodeRabbit plan limit
+fluffle root set ~/work/code                     # after moving your repositories folder
+```
+
+Each command validates the new settings before it saves them and keeps the previous version in
+`backups/`. `map` needs an existing profile. `unmap` also works after the checkout was deleted.
+`root set` changes nothing if a mapped repository is not a Git checkout at the same path under the new
+folder, and names each one. It works when the old root is already gone. The dashboard can add
+profiles and change mappings too.
 
 ## Review a saved change with several profiles
 
@@ -255,6 +271,9 @@ Put global options, such as `--config` and `--docker-context`, before the comman
 |---|---|
 | `setup` | Check and prepare Git, Docker, and the runner image. |
 | `add` | Map a Git repository to a CodeRabbit profile. |
+| `map`, `unmap` | Move a repository to an existing profile, or remove its mapping. |
+| `profile` | Add a profile (`profile add`) or change its hourly target (`profile set-limit`). |
+| `root` | Change the folder that holds your repositories (`root set`). |
 | `login`, `status`, `list` | Sign in, check authentication, or list profile mappings and usage. |
 | `review`, `batch` | Review one repository or run the jobs in a file. |
 | `request` | Save one Git change and review it with one or more named CodeRabbit profiles. |

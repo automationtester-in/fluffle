@@ -1711,10 +1711,68 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("Already onboarded", cap.text)
 
-    def test_an_onboarded_repo_is_not_moved_to_another_profile(self) -> None:
-        rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app"), "--profile", "team-b", "--yes"))
+    def test_yes_does_not_move_an_onboarded_repo_to_another_profile(self) -> None:
+        before = self.ws.conf.read_text(encoding="utf-8")
+        with mock.patch.object(cli, "_has_terminal", return_value=True):
+            rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app"), "--profile", "team-b", "--yes"))
         self.assertEqual(rc, 2)
         self.assertIn("already mapped", cap.errtext)
+        self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+
+    def test_an_onboarded_repo_moves_after_the_person_agrees(self) -> None:
+        for profile in ("team-b", "fresh-team"):  # an existing profile, then one this command creates
+            with (
+                self.subTest(profile=profile),
+                mock.patch.object(cli, "_has_terminal", return_value=True),
+                mock.patch.object(cli.Confirm, "ask", return_value=True) as ask,
+                mock.patch.object(cli, "_logged_in", return_value=(True, None)),
+            ):
+                previous = self.ws.config().repos["projects/app"].profile
+                rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app"), "--profile", profile))
+                self.assertEqual(rc, 0, cap.errtext)
+                ask.assert_called_once()
+                self.assertIn(f"from {previous} to {profile}?", ask.call_args.args[0])
+                self.assertIs(ask.call_args.kwargs["default"], False)
+                self.assertIn("Moved.", cap.text)
+                self.assertEqual(self.ws.config().repos["projects/app"].profile, profile)
+        self.assertEqual(len(list((self.ws.base / "backups").iterdir())), 2)
+
+    def test_declining_a_move_changes_nothing_and_says_how_to_move_it(self) -> None:
+        before = self.ws.conf.read_text(encoding="utf-8")
+        for answer in ({"return_value": False}, {"side_effect": EOFError}):
+            with (
+                self.subTest(answer=answer),
+                mock.patch.object(cli, "_has_terminal", return_value=True),
+                mock.patch.object(cli.Confirm, "ask", **answer),
+            ):
+                rc, cap = run(self.ws.argv("add", str(self.ws.root / "projects/app"), "--profile", "team-b"))
+            self.assertEqual(rc, 0)
+            self.assertIn("Nothing changed. To move it, run `", cap.text)
+            self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+        self.assertFalse((self.ws.base / "backups").exists())
+
+    def test_the_move_hint_adds_a_missing_profile_first_and_its_commands_work(self) -> None:
+        repo = str(self.ws.root / "projects/app")
+        with mock.patch.object(cli, "_has_terminal", return_value=False):
+            rc, cap = run(self.ws.argv("add", repo, "--profile", "fresh-team"))
+        self.assertEqual(rc, 2)
+        prefix = ["fluffle", "--config", str(self.ws.conf)]
+        steps = (["profile", "add", "fresh-team"], ["map", repo, "fresh-team"])
+        commands = [" ".join(_shell_quote(part) for part in [*prefix, *step]) for step in steps]
+        self.assertIn(f"run `{commands[0]}`, then `{commands[1]}`.", cap.errtext)
+        for step in steps:
+            rc, cap = run([*prefix[1:], *step])
+            self.assertEqual(rc, 0, cap.errtext)
+        self.assertEqual(self.ws.config().repos["projects/app"].profile, "fresh-team")
+
+    def test_a_closed_or_redirected_stdin_is_not_a_terminal(self) -> None:
+        for stdin, expected in (
+            (None, False),
+            (io.StringIO(), False),
+            (mock.Mock(isatty=mock.Mock(return_value=True)), True),
+        ):
+            with self.subTest(expected=expected), mock.patch.object(cli.sys, "stdin", stdin):
+                self.assertIs(cli._has_terminal(), expected)
 
     def test_declining_leaves_the_file_unchanged(self) -> None:
         before = self.ws.conf.read_text(encoding="utf-8")
@@ -1806,9 +1864,10 @@ class AddCommandTests(unittest.TestCase):
         self.assertRegex(cap.errtext, "'TEAM-A' differs from 'team-a' only by case")
         self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
 
-    def test_a_different_profile_for_a_mapped_repo_is_refused_before_any_question(self) -> None:
+    def test_a_different_profile_for_a_mapped_repo_is_refused_without_a_terminal(self) -> None:
         before = self.ws.conf.read_text(encoding="utf-8")
         with (
+            mock.patch.object(cli, "_has_terminal", return_value=False),
             mock.patch.object(cli.Confirm, "ask", return_value=True) as confirm,
             mock.patch.object(onboard, "origin_slug") as origin,
         ):
@@ -1824,9 +1883,9 @@ class AddCommandTests(unittest.TestCase):
     def test_add_reports_a_mapping_that_another_command_saved_first(self) -> None:
         real_add_mapping = onboard.add_mapping
 
-        def saved_by_another_command(*args):
-            real_add_mapping(*args)
-            return real_add_mapping(*args)
+        def saved_by_another_command(*args, **kwargs):
+            real_add_mapping(*args, **kwargs)
+            return real_add_mapping(*args, **kwargs)
 
         with (
             mock.patch.object(onboard, "add_mapping", side_effect=saved_by_another_command),
@@ -1860,6 +1919,156 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(exc.exception.code, 0)
         text = " ".join(output.getvalue().split())
         self.assertIn("default: the repository's GitHub owner", text)
+
+
+class SettingsCommandTests(unittest.TestCase):
+    """map, unmap, profile and root, each writing the settings file through the shared backup path."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.enterContext(contextlib.chdir(self.ws.base))
+        self.enterContext(mock.patch.object(cli, "console", cli.Console(width=500, color_system=None)))
+        self.before = self.ws.conf.read_text(encoding="utf-8")
+
+    def backups(self) -> list[str]:
+        folder = self.ws.base / "backups"
+        return [path.read_text(encoding="utf-8") for path in folder.iterdir()] if folder.is_dir() else []
+
+    def assert_saved(self, *args: str) -> str:
+        """Run a command that changes the settings, and check that it kept and named the previous version."""
+        rc, cap = run(self.ws.argv(*args))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertEqual(self.backups(), [self.before])
+        self.assertIn(f"Saved in {self.ws.conf}.", cap.text)
+        self.assertIn(f"The previous settings are in {self.ws.base / 'backups'}.", cap.text)
+        return cap.text
+
+    def assert_unchanged(self, *args: str, rc: int) -> str:
+        code, cap = run(self.ws.argv(*args))
+        self.assertEqual(code, rc, cap.text + cap.errtext)
+        self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), self.before)
+        self.assertEqual(self.backups(), [])
+        return cap.text + cap.errtext
+
+    def test_map_adds_a_mapping(self) -> None:
+        self.ws.add_repo("projects/fresh")
+        self.assertIn("Mapped projects/fresh to team-b. ", self.assert_saved("map", "projects/fresh", "team-b"))
+        self.assertEqual(self.ws.config().repos["projects/fresh"].profile, "team-b")
+
+    def test_map_moves_a_mapping(self) -> None:
+        self.assertIn("Mapped projects/app to team-b (was team-a).", self.assert_saved("map", "projects/app", "team-b"))
+        self.assertEqual({rel: row.profile for rel, row in self.ws.config().repos.items()}, {"projects/app": "team-b"})
+
+    def test_map_to_the_same_profile_changes_nothing(self) -> None:
+        self.assertIn("already uses profile team-a", self.assert_unchanged("map", "projects/app", "team-a", rc=0))
+
+    def test_map_refuses_an_unknown_profile_and_a_missing_checkout(self) -> None:
+        self.assertIn("Unknown profile 'nobody'", self.assert_unchanged("map", "projects/app", "nobody", rc=2))
+        self.assertIn("not a folder", self.assert_unchanged("map", "projects/none", "team-b", rc=2))
+
+    def test_unmap_removes_the_mapping_and_keeps_the_profile(self) -> None:
+        self.assertIn("Unmapped projects/app (was team-a).", self.assert_saved("unmap", "projects/app"))
+        config = self.ws.config()
+        self.assertEqual(config.repos, {})
+        self.assertIn("team-a", config.profiles)
+        self.assertTrue((self.ws.root / "projects/app/.git").is_dir())
+
+    def test_unmap_works_after_the_checkout_was_deleted(self) -> None:
+        shutil.rmtree(self.ws.root / "projects/app")
+        self.assert_saved("unmap", str(self.ws.root / "projects/app"))
+        self.assertEqual(self.ws.config().repos, {})
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_unmap_finds_a_mapping_listed_by_a_symlink_name(self) -> None:
+        (self.ws.root / "alias").symlink_to(self.ws.root / "projects/app")
+        self.ws.write_settings(self.ws.lines.replace("repo projects/app team-a", "repo alias team-b"))
+        self.before = self.ws.conf.read_text(encoding="utf-8")
+        self.assertIn("Unmapped alias (was team-b).", self.assert_saved("unmap", "alias"))
+
+    def test_unmap_uses_the_shared_path_lookup_and_refuses_what_is_not_mapped(self) -> None:
+        self.assertIn("is not mapped", self.assert_unchanged("unmap", "projects/other", rc=2))
+        # The same relative path exists here, outside the root, so it names that folder and not the mapping.
+        self.ws.add_repo("../projects/app")
+        self.assertIn("is not mapped", self.assert_unchanged("unmap", "projects/app", rc=2))
+
+    def test_profile_add_uses_the_default_or_given_limit_and_names_the_sign_in_command(self) -> None:
+        text = self.assert_saved("profile", "add", "team-c")
+        self.assertIn("Added profile team-c with 3 reviews per hour.", text)
+        self.assertIn(review.format_command(["fluffle", *self.ws.argv("login", "--", "team-c")]), text)
+        self.assertEqual(self.ws.config().profiles["team-c"].limit, 3)
+        self.assertEqual(run(self.ws.argv("profile", "add", "team-d", "--limit", "7"))[0], 0)
+        self.assertEqual(self.ws.config().profiles["team-d"].limit, 7)
+
+    def test_profile_add_refuses_a_duplicate_a_case_twin_and_a_bad_limit(self) -> None:
+        for args, message in (
+            (("team-a",), "already exists"),
+            (("TEAM-A",), "only by case"),
+            (("evidence",), "reserved"),
+            (("team-c", "--limit", "0"), "positive integer"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(message, self.assert_unchanged("profile", "add", *args, rc=2))
+
+    def test_profile_set_limit_changes_only_that_profile(self) -> None:
+        text = self.assert_saved("profile", "set-limit", "team-a", "8")
+        self.assertIn("Set team-a to 8 reviews per hour (was 2).", text)
+        config = self.ws.config()
+        self.assertEqual({name: row.limit for name, row in config.profiles.items()}, {"team-a": 8, "team-b": 2})
+        self.assertEqual(config.repos["projects/app"].profile, "team-a")
+
+    def test_profile_set_limit_refuses_bad_values_and_ignores_the_current_one(self) -> None:
+        self.assertIn("already has 2", self.assert_unchanged("profile", "set-limit", "team-a", "2", rc=0))
+        for profile, limit, message in (
+            ("nobody", "2", "Unknown profile"),
+            ("team-a", "0", "positive"),
+            ("team-a", "-1", "positive"),
+        ):
+            with self.subTest(profile=profile, limit=limit):
+                self.assertIn(message, self.assert_unchanged("profile", "set-limit", profile, limit, rc=2))
+
+    def test_root_set_follows_a_moved_folder(self) -> None:
+        moved = self.ws.base / "moved code"
+        self.ws.root.rename(moved)
+        text = self.assert_saved("root", "set", "moved code")  # relative to the current folder
+        self.assertIn(f"Set root to {moved}. Mapped repositories found there: 1.", text)
+        config = self.ws.config()
+        self.assertEqual(config.root, moved)
+        self.assertEqual(config.repos["projects/app"].profile, "team-a")
+        self.assertEqual(config.state_dir, self.ws.state_dir)
+
+    def test_root_set_names_every_repository_that_would_not_resolve(self) -> None:
+        self.ws.append_settings("repo projects/lib team-b\nrepo projects/web team-b\n")
+        self.before = self.ws.conf.read_text(encoding="utf-8")
+        self.ws.add_repo("../other/projects/web")
+        (self.ws.base / "other/projects/lib").mkdir()  # a folder, but not a Git checkout
+        text = self.assert_unchanged("root", "set", str(self.ws.base / "other"), rc=2)
+        self.assertIn(": projects/app, projects/lib. Nothing changed.", text)
+        self.assertNotIn("projects/web", text)
+        self.assertIn("fluffle unmap REPO", text)
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_root_set_refuses_a_repository_reached_through_a_symlink_or_a_loop(self) -> None:
+        other = self.ws.base / "other"
+        (other / "projects").mkdir(parents=True)
+        for target in (self.ws.root / "projects/app", other / "projects/app"):
+            with self.subTest(target=target):
+                (other / "projects/app").symlink_to(target)
+                self.assertIn("projects/app", self.assert_unchanged("root", "set", str(other), rc=2))
+                (other / "projects/app").unlink()
+
+    def test_root_set_to_the_current_root_changes_nothing(self) -> None:
+        self.assertIn("root is already", self.assert_unchanged("root", "set", str(self.ws.root), rc=0))
+
+    def test_root_set_refuses_an_unusable_folder(self) -> None:
+        self.assertIn("does not exist", self.assert_unchanged("root", "set", str(self.ws.base / "none"), rc=2))
+        self.assertIn("not a directory", self.assert_unchanged("root", "set", str(self.ws.conf), rc=2))
+        with mock.patch.object(cli, "resolve_path", side_effect=[self.ws.conf, RuntimeError("symlink loop")]):
+            self.assertIn("cannot resolve loop: symlink loop", self.assert_unchanged("root", "set", "loop", rc=2))
+
+    def test_root_set_without_settings_points_to_the_first_step(self) -> None:
+        rc, cap = run(["--config", str(self.ws.base / "none.toml"), "root", "set", str(self.ws.root)])
+        self.assertEqual(rc, 2)
+        self.assertIn("fluffle add <repo>", cap.errtext)
 
 
 class ProfileNameCaseCollisionTests(unittest.TestCase):
@@ -2202,6 +2411,9 @@ class DispatchTests(unittest.TestCase):
             set(cli.COMMANDS),
             {
                 "add",
+                "map",
+                "unmap",
+                "profile",
                 "stop",
                 "logs",
                 "request",

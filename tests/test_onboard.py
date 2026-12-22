@@ -539,6 +539,18 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "already mapped to profile 'team'.*To move it"):
             onboard.add_mapping(self.conf, "other", 2, "app")
 
+    def test_a_move_applies_only_to_the_profile_the_person_agreed_to_move_from(self) -> None:
+        onboard.add_mapping(self.conf, "team", 2, "app")
+        with self.assertRaisesRegex(ConfigError, "already mapped to profile 'team'"):
+            onboard.add_mapping(self.conf, "other", 2, "app", move_from="someone")
+        self.assertIsNotNone(onboard.add_mapping(self.conf, "other", 2, "app", move_from="team"))
+        self.assertEqual(parse_config(self.conf).repos["app"].profile, "other")
+
+    def test_remove_mapping_refuses_a_mapping_that_is_already_gone(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "'app' is not mapped"):
+            onboard.remove_mapping(self.conf, "app")
+        self.assertEqual(self.backups(), [])
+
     def test_invalid_profile_name_is_refused(self) -> None:
         with self.assertRaises(ConfigError):
             onboard.add_mapping(self.conf, "bad name!", 2, "app")

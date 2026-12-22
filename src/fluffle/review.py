@@ -71,7 +71,7 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
     if mapping is None and not profile_override:
         raise ConfigError(
             f"repository '{rel}' has no profile mapping in {config.config_file}. "
-            "Add a 'repo' line first, or pass --profile NAME for this run."
+            "Map it with `fluffle map REPO PROFILE`, or pass --profile NAME for this run."
         )
     profile = profile_override or mapping.profile
     config.profile(profile)  # raises for unknown names

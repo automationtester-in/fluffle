@@ -221,7 +221,7 @@ In order.
    AC: a cancelled run with only a log prints it.
 5. [x] **Path lookup is the same everywhere.** `review`, `batch`, `request start`, `add`, and
    `upstream` resolve a root-relative path the same way. AC: one test per command.
-6. [ ] **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
+6. [x] **Settings from the CLI.** `fluffle map REPO PROFILE`, `unmap`, `profile add`,
    `profile set-limit`, and `root set`, using the existing lock, backup, and rollback.
    `fluffle add --profile other` on a mapped repo offers to remap instead of failing.
 7. [ ] **Readable request output.** Tables for `request show` and `request list`, `--json` for

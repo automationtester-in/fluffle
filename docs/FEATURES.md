@@ -26,7 +26,10 @@ first-run screen name the same next step, `fluffle add <repo>`.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Map a checkout | `fluffle add REPO [--profile NAME] [--limit N] [-y]` | Infers the profile from the `origin` GitHub owner using `gh` (your accounts, your organizations, other `gh` accounts, SSH host aliases via `ssh -G`). On first run, creates `~/.fluffle/config.toml` with the repository's parent as `root`. Refuses a different `--profile` for an already-mapped checkout before asking anything. Keeps the previous settings in `backups/`. Offers sign-in for a new profile. |
+| Map a checkout | `fluffle add REPO [--profile NAME] [--limit N] [-y]` | Infers the profile from the `origin` GitHub owner using `gh` (your accounts, your organizations, other `gh` accounts, SSH host aliases via `ssh -G`). On first run, creates `~/.fluffle/config.toml` with the repository's parent as `root`. For a checkout mapped to another profile, `--profile` asks before moving it; without a terminal, with `--yes`, or when declined, nothing changes and the command that moves it is printed. Keeps the previous settings in `backups/`. Offers sign-in for a new profile. |
+| Move or remove a mapping | `fluffle map REPO PROFILE`, `fluffle unmap REPO` | `map` needs an existing profile. `unmap` also works after the checkout was deleted, and leaves reports and the profile in place. |
+| Profiles from the terminal | `fluffle profile add NAME [--limit N]`, `fluffle profile set-limit NAME N` | The hourly target must be a positive whole number (default 3). `profile add` prints the sign-in command. |
+| Move the root folder | `fluffle root set FOLDER` | Refuses, naming the repositories, when a mapped repository is not a Git checkout at the same path under the new folder. Works when the old root is already gone. |
 | Sign in | `fluffle login PROFILE [--relogin]` | CodeRabbit's browser sign-in inside a disposable container. `--relogin` signs out and verifies before signing in again. |
 | Sign-in state | `fluffle status [PROFILE] [--show-account]` | `--show-account` prints the CodeRabbit identity in the terminal. |
 | Profiles and usage | `fluffle list [--json]` | Profiles, sign-in state, hourly use, provider plan limit if known, repositories. |
@@ -35,7 +38,10 @@ first-run screen name the same next step, `fluffle add <repo>`.
 
 Owner detection works for GitHub remotes only. For any other remote, pass `--profile`.
 
-A repository path means the same thing to `add`, `review`, `batch` jobs, `request start`, and
+Every settings command validates the new settings, takes the settings lock, and keeps the previous
+version in `backups/`.
+
+A repository path means the same thing to `add`, `map`, `unmap`, `review`, `batch` jobs, `request start`, and
 `upstream --repo`: an absolute path is used as given; a relative path is taken from the current
 directory when that folder exists there, and otherwise from the configured `root`. The result
 must be inside `root`.

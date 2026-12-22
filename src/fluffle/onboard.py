@@ -29,6 +29,7 @@ from fluffle.config import (
     RESERVED_PROFILE_NAMES,
     Config,
     ConfigError,
+    _shell_quote,
     legacy_document,
     load_document,
     parse_config,
@@ -464,6 +465,11 @@ def _document(config_file: Path) -> tuple[str, dict, Config]:
     return original, load_document(original, config_file), config
 
 
+def _check_limit(limit: object) -> None:
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ConfigError("reviews-per-hour must be a positive integer")
+
+
 def add_profile(
     config_file: Path,
     profile: str,
@@ -479,8 +485,7 @@ def add_profile(
     a save if the file changed after its own check.
     """
     _validate_profile(profile)
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-        raise ConfigError("reviews-per-hour must be a positive integer")
+    _check_limit(limit)
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
         if profile in config.profiles:
@@ -499,6 +504,53 @@ def add_profile(
 
         validate_source()
         return _write_config(config_file, original, render_settings(doc), before_publish=validate_publish)[0]
+
+
+def set_limit(config_file: Path, profile: str, limit: int) -> Config:
+    """Change the hourly target of an existing profile. Setting the same target again changes nothing."""
+    _check_limit(limit)
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        original, doc, config = _document(config_file)
+        if config.profile(profile).limit == limit:
+            return config
+        doc["profiles"][profile]["reviews-per-hour"] = limit
+        return _write_config(config_file, original, render_settings(doc))[0]
+
+
+def _resolves(root: Path, rel: str) -> bool:
+    """True when a mapped repository is a Git checkout at exactly this place under root, as a review looks it up."""
+    try:
+        checkout = resolve_path(root / rel)
+        return checkout.as_posix() == (root / rel).as_posix() and (checkout / ".git").exists()
+    except (OSError, RuntimeError):
+        return False
+
+
+def set_root(config_file: Path, root: Path) -> Config | None:
+    """Point the settings at another root folder, given as a resolved path. Mappings keep their relative paths.
+
+    Returns None when the settings already name this folder.
+
+    The current root may be gone already, because a moved folder is a common reason to run this, so the
+    current settings are not resolved. Refuses when a mapped repository is not under the new root.
+    """
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        original = _read_config_text(config_file)
+        doc = load_document(original, config_file)
+        unchanged = doc.get("root") == str(root)
+        doc["root"] = str(root)
+        updated = render_settings(doc)
+        config = parse_config(config_file, text=updated)
+        if unchanged:
+            return None
+        missing = sorted(rel for rel in config.repos if not _resolves(config.root, rel))
+        if missing:
+            raise ConfigError(
+                f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
+                "Nothing changed. Move them there first, or remove each mapping with `fluffle unmap REPO`. If the "
+                f"current root no longer exists, take them out of repos in {config_file} instead."
+            )
+        return _write_config(config_file, original, updated)[0]
 
 
 def _refuse_case_twin(config: Config, profile: str) -> None:
@@ -520,11 +572,26 @@ def _check_representable(rel: str) -> None:
         raise ConfigError("This repository path cannot be stored in the settings file.")
 
 
-def _map(doc: dict, rel: str, profile: str) -> None:
-    """Move one repository to a profile in a settings document."""
+def _unmap(doc: dict, rel: str) -> None:
+    """Take one repository out of every profile in a settings document."""
     for table in doc.get("profiles", {}).values():
         table["repos"] = [repo for repo in table.get("repos", []) if safe_repository_key(repo) != rel]
+
+
+def _map(doc: dict, rel: str, profile: str) -> None:
+    """Move one repository to a profile in a settings document."""
+    _unmap(doc, rel)
     doc["profiles"][profile].setdefault("repos", []).append(rel)
+
+
+def remove_mapping(config_file: Path, rel: str) -> Config:
+    """Remove one repository mapping. The checkout, its reports and its profile stay."""
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        original, doc, config = _document(config_file)
+        if rel not in config.repos:
+            raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
+        _unmap(doc, rel)
+        return _write_config(config_file, original, render_settings(doc))[0]
 
 
 def set_mapping(
@@ -628,11 +695,12 @@ def ensure_config_root(config_file: Path, root: Path, *, create: bool | None = N
         return config
 
 
-def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> Path | None:
+def add_mapping(config_file: Path, profile: str, limit: int, rel: str, *, move_from: str | None = None) -> Path | None:
     """Add a profile (if new) and map a repository to it.
 
     Returns None if the repository is already mapped to this profile, otherwise the backup of the
-    previous settings. Refuses to move a repository that is mapped to another profile.
+    previous settings. Refuses to move a repository that is mapped to another profile, unless the
+    person agreed to move it from that profile (``move_from``).
     """
     _validate_profile(profile)
     _check_representable(rel)
@@ -644,7 +712,8 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> Path |
             current = config.repos[rel].profile
             if current == profile:
                 return None
-            raise ConfigError(already_mapped_message(rel, current, config_file))
+            if current != move_from:
+                raise ConfigError(already_mapped_message(config, rel, profile))
         if profile not in config.profiles:
             _refuse_case_twin(config, profile)
             doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
@@ -652,10 +721,15 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> Path |
         return _write_config(config_file, original, render_settings(doc))[1]
 
 
-def already_mapped_message(rel: str, current: str, config_file: Path) -> str:
+def already_mapped_message(config: Config, rel: str, profile: str) -> str:
+    """Say which profile a repository has and which commands move it to another one."""
+    commands = [["map", str(config.root / rel), profile]]
+    if profile not in config.profiles:
+        commands.insert(0, ["profile", "add", profile])
+    prefix = ["fluffle", "--config", str(config.config_file)]
+    steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *command])}`" for command in commands)
     return (
-        f"'{rel}' is already mapped to profile '{current}'. To move it, take it out of that profile's "
-        f"repos in {config_file} or change it on the dashboard, then run this again."
+        f"'{rel}' is already mapped to profile '{config.repos[rel].profile}'. Nothing changed. To move it, run {steps}."
     )
 
 
