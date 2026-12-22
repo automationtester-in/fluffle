@@ -62,6 +62,9 @@ ACTION_HEADER = "X-Fluffle"
 MAX_LOG_CHUNK = 256 * 1024
 # Seconds a client socket may sit idle in one read or write before the server drops the connection.
 HANDLER_TIMEOUT_SECONDS = 30
+# How much of a refused request's body to read, and for how long, before closing the connection.
+MAX_DISCARD_BYTES = 4 * MAX_BODY_BYTES
+DISCARD_SECONDS = 1
 LOGGER = logging.getLogger(__name__)
 
 
@@ -554,32 +557,44 @@ def make_handler(
                     grouped.config = config
                 return config, settings_ready
 
+        def _refuse(self, status: int, error: str, length: int) -> None:
+            """Answer without using the body, then read it, within limits.
+
+            Closing a socket with unread data resets the connection, and the client can lose the answer.
+            """
+            self._json(status, {"error": error})
+            deadline = time.monotonic() + DISCARD_SECONDS
+            self.connection.settimeout(DISCARD_SECONDS)
+            remaining = min(length, MAX_DISCARD_BYTES)
+            with contextlib.suppress(OSError):
+                while remaining > 0 and time.monotonic() < deadline and (chunk := self.rfile.read1(remaining)):
+                    remaining -= len(chunk)
+
         def do_POST(self) -> None:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
             if self.headers.get("Host", "") not in allowed_hosts:
-                self._json(403, {"error": "forbidden"})
+                self._refuse(403, "forbidden", length)
                 return
             if self.headers.get(ACTION_HEADER) != "1":
-                self._json(403, {"error": "missing action header"})
+                self._refuse(403, "missing action header", length)
                 return
             if not valid_token(self.headers.get("X-Fluffle-Token", "")):
-                self._json(403, {"error": "forbidden"})
+                self._refuse(403, "forbidden", length)
                 return
             origin = self.headers.get("Origin", "")
             expected_origin = f"http://{self.headers.get('Host', '')}"
             if origin != expected_origin or self.headers.get("Sec-Fetch-Site", "") != "same-origin":
-                self._json(403, {"error": "forbidden"})
-                return
-            try:
-                length = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                self._json(400, {"error": "bad content length"})
+                self._refuse(403, "forbidden", length)
                 return
             if length < 0:
                 # A negative length would make read() wait for end-of-stream and skip the size limit.
                 self._json(400, {"error": "bad content length"})
                 return
             if length > MAX_BODY_BYTES:
-                self._json(413, {"error": "request too large"})
+                self._refuse(413, "request too large", length)
                 return
             raw = self.rfile.read(length) if length else b""
             try:
