@@ -8,7 +8,7 @@ import io
 import os
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest import mock
 
@@ -559,6 +559,42 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"):
             onboard.remove_mapping(self.conf, "app", expected_root=shown)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
+    def test_roots_that_differ_only_in_case_are_different(self) -> None:
+        config = mock.Mock(root=PureWindowsPath("C:/code"))
+        onboard._refuse_changed_root(config, PureWindowsPath("C:/code"))
+        with self.assertRaisesRegex(ConfigError, "root folder changed to"):
+            onboard._refuse_changed_root(config, PureWindowsPath("C:/Code"))
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_a_mapping_is_not_saved_when_the_root_symlink_moves_during_the_save(self) -> None:
+        onboard.add_mapping(self.conf, "team", 2, "app")
+        link, other = self.root.parent / "current", self.root.parent / "other-root"
+        (other / "app/.git").mkdir(parents=True)
+        settings = onboard.load_document(self.conf.read_text(encoding="utf-8"))
+        settings["root"] = str(link)
+        before = onboard.render_settings(settings)
+        self.conf.write_text(before, encoding="utf-8")
+        real_write_backup = onboard._write_backup
+
+        def link_moves(*args, **kwargs):
+            link.unlink()
+            link.symlink_to(other)
+            return real_write_backup(*args, **kwargs)
+
+        for name, save in (
+            ("move", lambda: onboard.add_mapping(self.conf, "other", 2, "app", move_from="team")),
+            ("remove", lambda: onboard.remove_mapping(self.conf, "app")),
+        ):
+            link.unlink(missing_ok=True)
+            link.symlink_to(self.root)
+            with (
+                self.subTest(name),
+                mock.patch.object(onboard, "_write_backup", side_effect=link_moves),
+                self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"),
+            ):
+                save()
+            self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
 
     def test_a_move_is_refused_when_the_mapping_is_gone(self) -> None:
         onboard.add_profile(self.conf, "other", 2)

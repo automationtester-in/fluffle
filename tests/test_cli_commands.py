@@ -1963,6 +1963,23 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertIn("Mapped projects/app to team-b (was team-a).", self.assert_saved("map", "projects/app", "team-b"))
         self.assertEqual({rel: row.profile for rel, row in self.ws.config().repos.items()}, {"projects/app": "team-b"})
 
+    def test_map_reports_the_key_it_saved_when_root_moved_up_meanwhile(self) -> None:
+        self.ws.add_repo("projects/fresh")
+        settings = onboard.load_document(self.before)
+        settings["root"] = str(self.ws.root / "projects")
+        for table in settings["profiles"].values():
+            table["repos"] = []
+        self.ws.conf.write_text(onboard.render_settings(settings), encoding="utf-8")
+        real_set_mapping = onboard.set_mapping
+
+        def after_root_moved_up(*args):
+            self.ws.conf.write_text(self.before, encoding="utf-8")
+            return real_set_mapping(*args)
+
+        with mock.patch.object(onboard, "set_mapping", side_effect=after_root_moved_up):
+            text = self.assert_saved("map", str(self.ws.root / "projects/fresh"), "team-b")
+        self.assertIn("Mapped projects/fresh to team-b.", text)
+
     def test_map_to_the_same_profile_changes_nothing(self) -> None:
         self.assertIn("already uses profile team-a", self.assert_unchanged("map", "projects/app", "team-a", rc=0))
 
@@ -2159,11 +2176,15 @@ class SettingsCommandTests(unittest.TestCase):
         with mock.patch.object(onboard, "resolve_path", return_value=PureWindowsPath("C:/Code")):
             self.assertFalse(onboard._same_root("C:/Code", self.ws.conf, PureWindowsPath("C:/code")))
             self.assertTrue(onboard._same_root("C:/Code", self.ws.conf, PureWindowsPath("C:/Code")))
+        root = self.ws.root
+        with mock.patch.object(onboard, "resolve_path", return_value=root):  # Windows resolves to the case on disk
+            self.assertFalse(onboard._same_root(str(root).swapcase(), self.ws.conf, root))
+            self.assertTrue(onboard._same_root(str(root), self.ws.conf, root))
 
     def test_root_set_without_settings_points_to_the_first_step(self) -> None:
         rc, cap = run(["--config", str(self.ws.base / "none.toml"), "root", "set", str(self.ws.root)])
         self.assertEqual(rc, 2)
-        self.assertIn("fluffle add <repo>", cap.errtext)
+        self.assertIn(settings_command(self.ws.base / "none.toml", "add <repo>"), cap.errtext)
 
 
 class ProfileNameCaseCollisionTests(unittest.TestCase):
@@ -2491,7 +2512,7 @@ class DispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rc, cap = run(["--config", str(Path(tmp) / "none.toml"), "list"])
         self.assertEqual(rc, 2)
-        self.assertIn("fluffle add", cap.errtext)
+        self.assertIn("none.toml add <repo>", cap.errtext)
 
     def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
         ws = Workspace(self)
