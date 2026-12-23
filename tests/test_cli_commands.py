@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from fluffle import cli, dashboard, docker, onboard, policy, review
-from fluffle.config import ConfigError, _shell_quote
+from fluffle.config import ConfigError, _shell_quote, settings_command
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, State, utc_iso
 from tests.support import Workspace, toml_path, toml_settings
@@ -1827,7 +1828,7 @@ class AddCommandTests(unittest.TestCase):
         rc, cap = run(self.ws.argv("add", str(outside), "--profile", "team-a", "--yes"))
         self.assertEqual(rc, 2)
         self.assertIn("outside the root", cap.errtext)
-        self.assertIn("fluffle root set", cap.errtext)
+        self.assertIn(f"`{settings_command(self.ws.conf, 'root set FOLDER')}`", cap.errtext)
 
     def test_missing_origin_needs_a_profile(self) -> None:
         with mock.patch.object(onboard, "origin_slug", return_value=None):
@@ -1968,7 +1969,7 @@ class SettingsCommandTests(unittest.TestCase):
     def test_map_refuses_an_unknown_profile_and_a_missing_checkout(self) -> None:
         text = self.assert_unchanged("map", "projects/app", "nobody", rc=2)
         self.assertIn("Unknown profile 'nobody'", text)
-        self.assertIn("`fluffle profile add nobody`", text)
+        self.assertIn(f"`{settings_command(self.ws.conf, 'profile add nobody')}`", text)
         self.assertIn("not a folder", self.assert_unchanged("map", "projects/none", "team-b", rc=2))
 
     def test_unmap_removes_the_mapping_and_keeps_the_profile(self) -> None:
@@ -2011,6 +2012,24 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertIn("Unmapped alias (was team-b).", self.assert_saved("unmap", "alias"))
         self.assertEqual(list(self.ws.config().repos), ["projects/app"])
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_unmap_follows_a_symlink_before_its_parent(self) -> None:
+        self.ws.add_repo("app")
+        self.ws.add_repo("nested/app")
+        (self.ws.root / "nested/deep").mkdir()
+        (self.ws.root / "alias").symlink_to(self.ws.root / "nested/deep")
+        self.ws.append_settings("repo app team-b\nrepo nested/app team-b\n")
+        self.before = self.ws.conf.read_text(encoding="utf-8")
+        named = f"{self.ws.root}/alias/../app"
+        self.assertTrue(Path(named).samefile(self.ws.root / "nested/app"))
+        self.assertIn("Unmapped nested/app (was team-b).", self.assert_saved("unmap", named))
+        self.assertIn("app", self.ws.config().repos)
+
+    def test_the_sign_in_command_keeps_a_path_that_a_shell_would_expand(self) -> None:
+        config = dataclasses.replace(self.ws.config(), config_file=Path("/tmp/a$b/config.toml"))
+        quoted = "'/tmp/a$b/config.toml'" if os.name == "posix" else "'\\tmp\\a$b\\config.toml'"
+        self.assertIn(quoted, cli._login_command(config, State(self.ws.state_dir), None, "team-a").plain)
+
     def test_unmap_uses_the_shared_path_lookup_and_refuses_what_is_not_mapped(self) -> None:
         self.assertIn("is not mapped", self.assert_unchanged("unmap", "projects/other", rc=2))
         # The same relative path exists here, outside the root, so it names that folder and not the mapping.
@@ -2020,7 +2039,8 @@ class SettingsCommandTests(unittest.TestCase):
     def test_profile_add_uses_the_default_or_given_limit_and_names_the_sign_in_command(self) -> None:
         text = self.assert_saved("profile", "add", "team-c")
         self.assertIn("Added profile team-c with 3 reviews per hour.", text)
-        self.assertIn(review.format_command(["fluffle", *self.ws.argv("login", "--", "team-c")]), text)
+        command = ["fluffle", *self.ws.argv("login", "--", "team-c")]
+        self.assertIn(" ".join(_shell_quote(part) for part in command), text)
         self.assertEqual(self.ws.config().profiles["team-c"].limit, 3)
         self.assertEqual(run(self.ws.argv("profile", "add", "team-d", "--limit", "7"))[0], 0)
         self.assertEqual(self.ws.config().profiles["team-d"].limit, 7)
@@ -2086,7 +2106,7 @@ class SettingsCommandTests(unittest.TestCase):
         text = self.assert_unchanged("root", "set", str(self.ws.base / "other"), rc=2)
         self.assertIn(": projects/app, projects/lib. Nothing changed.", text)
         self.assertNotIn("projects/web", text)
-        self.assertIn("fluffle unmap REPO", text)
+        self.assertIn(f"`{settings_command(self.ws.conf, 'unmap REPO')}`", text)
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_root_set_refuses_a_repository_reached_through_a_symlink_or_a_loop(self) -> None:
@@ -2100,6 +2120,15 @@ class SettingsCommandTests(unittest.TestCase):
 
     def test_root_set_to_the_current_root_changes_nothing(self) -> None:
         self.assertIn("root is already", self.assert_unchanged("root", "set", str(self.ws.root), rc=0))
+        settings = onboard.load_document(self.before)
+        settings["root"] = self.ws.root.relative_to(self.ws.conf.parent).as_posix()  # relative to the settings file
+        self.before = onboard.render_settings(settings)
+        self.ws.conf.write_text(self.before, encoding="utf-8")
+        self.assertIn("root is already", self.assert_unchanged("root", "set", str(self.ws.root), rc=0))
+
+    def test_root_set_replaces_a_root_that_cannot_be_resolved(self) -> None:
+        with mock.patch.object(onboard, "resolve_path", side_effect=RuntimeError("symlink loop")):
+            self.assertFalse(onboard._same_root("loop", self.ws.conf, self.ws.root))
 
     def test_root_set_refuses_an_unusable_folder(self) -> None:
         self.assertIn("does not exist", self.assert_unchanged("root", "set", str(self.ws.base / "none"), rc=2))

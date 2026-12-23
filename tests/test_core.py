@@ -67,7 +67,9 @@ class ConfigTests(unittest.TestCase):
     def test_requires_existing_root(self) -> None:
         with self.assertRaisesRegex(ConfigError, "missing root"):
             parse_config(self.write("[profiles.a]\nreviews-per-hour = 1\n"))
-        with self.assertRaisesRegex(ConfigError, "root directory does not exist: .*`fluffle root set FOLDER`"):
+        with self.assertRaisesRegex(
+            ConfigError, "root directory does not exist: .*`fluffle --config .* root set FOLDER`"
+        ):
             parse_config(self.write('root = "missing-dir"\n[profiles.a]\nreviews-per-hour = 1\n'))
 
     def test_rejects_unknown_settings_and_duplicate_mappings(self) -> None:

@@ -36,6 +36,7 @@ from fluffle.config import (
     render_settings,
     resolve_path,
     safe_repository_key,
+    settings_command,
 )
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
@@ -221,8 +222,11 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     return root / raw
 
 
-def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
-    """A repository folder inside root. A relative path is taken from cwd first (if given), then from root."""
+def resolve_repo(root: Path, arg: str, cwd: Path | None = None, *, config_file: Path) -> Path:
+    """A repository folder inside root. A relative path is taken from cwd first (if given), then from root.
+
+    ``config_file`` is the settings file that names root; the advice for a repository outside root keeps it selected.
+    """
     candidate = locate_repo(root, arg, cwd).resolve()
     if not candidate.is_dir():
         raise ConfigError(f"not a folder: {candidate}")
@@ -233,7 +237,7 @@ def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     except ValueError:
         raise ConfigError(
             f"{candidate} is outside the root folder {root}. "
-            "Run `fluffle root set FOLDER` with a folder that contains it."
+            f"Run `{settings_command(config_file, 'root set FOLDER')}` with a folder that contains it."
         ) from None
     return candidate
 
@@ -431,12 +435,12 @@ def _validate_config_source(expected_target: Path, expected_source: Path) -> Non
         raise ConfigError("The settings file changed while saving. Refresh the dashboard and try again.")
 
 
-def _check_checkout(config_root: Path, repo: str, expected_path: Path | None, expected_repository: str | None) -> Path:
+def _check_checkout(config: Config, repo: str, expected_path: Path | None, expected_repository: str | None) -> Path:
     """Resolve a submitted repository and refuse it if it no longer matches the checked checkout and key."""
-    checkout = resolve_repo(config_root, repo)
+    checkout = resolve_repo(config.root, repo, config_file=config.config_file)
     if expected_path is not None and (not expected_path.is_absolute() or checkout != expected_path):
         raise ConfigError("The checkout changed. Check the repository again before saving its mapping.")
-    if expected_repository is not None and checkout.relative_to(config_root).as_posix() != expected_repository:
+    if expected_repository is not None and checkout.relative_to(config.root).as_posix() != expected_repository:
         raise ConfigError("The repository key changed. Check the repository again before saving its mapping.")
     return checkout
 
@@ -530,6 +534,14 @@ def _resolves(root: Path, rel: str) -> bool:
         return False
 
 
+def _same_root(saved: object, config_file: Path, root: Path) -> bool:
+    """True when the saved root setting, which may be relative or use ~, already leads to this resolved folder."""
+    try:
+        return resolve_path(config_file.parent / Path(str(saved)).expanduser()) == root
+    except (OSError, RuntimeError, ValueError):
+        return False  # An unusable root is a reason to set another one.
+
+
 def set_root(config_file: Path, root: Path) -> Config | None:
     """Point the settings at another root folder, given as a resolved path. Mappings keep their relative paths.
 
@@ -541,7 +553,7 @@ def set_root(config_file: Path, root: Path) -> Config | None:
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original = _read_config_text(config_file)
         doc = load_document(original, config_file)
-        unchanged = doc.get("root") == str(root)
+        unchanged = _same_root(doc.get("root"), config_file, root)
         doc["root"] = str(root)
         updated = render_settings(doc)
         config = parse_config(config_file, text=updated)
@@ -551,8 +563,9 @@ def set_root(config_file: Path, root: Path) -> Config | None:
         if missing:
             raise ConfigError(
                 f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
-                "Nothing changed. Move them there first, or remove each mapping with `fluffle unmap REPO`. If the "
-                f"current root no longer exists, take them out of repos in {config_file} instead."
+                "Nothing changed. Move them there first, or remove each mapping with "
+                f"`{settings_command(config_file, 'unmap REPO')}`. If the current root no longer exists, "
+                f"take them out of repos in {config_file} instead."
             )
         return _write_config(config_file, original, updated)[0]
 
@@ -629,7 +642,7 @@ def set_mapping(
         original, doc, config = _document(config_file)
         config.profile(profile)
         expected_path = Path(expected_checkout) if expected_checkout is not None else None
-        checkout = _check_checkout(config.root, repo, expected_path, expected_repository)
+        checkout = _check_checkout(config, repo, expected_path, expected_repository)
 
         def validate_publish() -> None:
             # Config keeps only the resolved root, so re-resolve the root setting. Otherwise a root symlink
@@ -640,7 +653,7 @@ def set_mapping(
             validate_source()
             if validate_config is not None:
                 validate_config(current_settings)
-            _check_checkout(config.root, repo, expected_path, expected_repository)
+            _check_checkout(config, repo, expected_path, expected_repository)
 
         rel = checkout.relative_to(config.root).as_posix()
         if rel == ".":
@@ -703,12 +716,21 @@ def ensure_config_root(config_file: Path, root: Path, *, create: bool | None = N
         return config
 
 
-def add_mapping(config_file: Path, profile: str, limit: int, rel: str, *, move_from: str | None = None) -> Path | None:
+def add_mapping(
+    config_file: Path,
+    profile: str,
+    limit: int,
+    rel: str,
+    *,
+    move_from: str | None = None,
+    expected_root: Path | None = None,
+) -> Path | None:
     """Add a profile (if new) and map a repository to it.
 
     Returns None if the repository is already mapped to this profile, otherwise the backup of the
     previous settings. Refuses to move a repository that is mapped to another profile, unless the
-    person agreed to move it from that profile (``move_from``).
+    person agreed to move it from that profile (``move_from``). ``expected_root`` is the root folder the
+    person was shown; under another root the same relative path is a different checkout.
     """
     _validate_profile(profile)
     _check_representable(rel)
@@ -716,6 +738,8 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str, *, move_f
     # read the same file and let the last write drop the other mapping.
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
+        if expected_root is not None and config.root != expected_root:
+            raise ConfigError(f"the root folder changed to {config.root}. Nothing changed. Run this again.")
         if rel in config.repos:
             current = config.repos[rel].profile
             if current == profile:
