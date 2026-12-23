@@ -2981,6 +2981,20 @@ class RequestOutputTests(unittest.TestCase):
         self.assertRegex(text, rf"{empty['id']} .*none")
         self.assertRegex(text, rf"{damaged['id']} .*unreadable")
 
+    def test_an_impossible_process_id_or_nesting_is_reported_as_damage(self) -> None:
+        request, (attempt,) = self.saved("team-a")
+        path = self.store.records / request["id"] / "runs.json"
+        records = [json.dumps([{**attempt, "status": "pending", "launch_pid": 2**70}]), "[" * 100_000]
+        # Windows reports a process ID it cannot represent in its own way, so make the refusal the same everywhere.
+        with mock.patch.object(cli.grouped, "pid_alive", side_effect=OverflowError("process ID is too large")):
+            for text in records:
+                with self.subTest(text=text[:20]):
+                    path.write_text(text, encoding="utf-8")
+                    rc, cap = run(self.ws.argv("request", "show", request["id"]))
+                    self.assertEqual(rc, 2)
+                    self.assertIn(f"the saved attempts of request '{request['id']}' are damaged", cap.errtext)
+                    self.assertRegex(self.show("list"), rf"{request['id']} .*unreadable")
+
     def test_help_explains_base_and_profile(self) -> None:
         for action, expected in (
             ("start", ("branch, tag or commit to compare HEAD with", "repeat it for several profiles", "--detach")),

@@ -850,7 +850,7 @@ def _print_request(store: RequestStore, request: dict) -> None:
     try:
         runs = store.runs(request["id"])
         table = _attempts_table(runs) if runs else None
-    except (AttributeError, LookupError, TypeError, ValueError) as exc:
+    except (AttributeError, LookupError, OverflowError, RecursionError, TypeError, ValueError) as exc:
         raise ConfigError(f"the saved attempts of request '{request['id']}' are damaged: {_visible(exc)}") from None
     summary = Table(title="Review request", title_justify="left", show_header=False, box=None)
     summary.add_column(style="dim", no_wrap=True)
@@ -874,7 +874,7 @@ def _attempt_summary(store: RequestStore, request_id: str) -> str:
     """Count a request's attempts by status, such as '2 complete, 1 running'."""
     try:
         statuses = [_attempt_status(run) for run in store.runs(request_id)]
-    except (OSError, ValueError, LookupError, TypeError):
+    except (LookupError, OSError, OverflowError, RecursionError, TypeError, ValueError):
         # One damaged record must not hide the other requests, the same as in the JSON listing.
         return "unreadable"
     return ", ".join(f"{statuses.count(status)} {_visible(status)}" for status in dict.fromkeys(statuses)) or "none"
