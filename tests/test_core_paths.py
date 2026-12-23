@@ -282,6 +282,9 @@ class ConfigErrorTests(unittest.TestCase):
         self.assertEqual(_shell_quote(r"C:\work&notes\config.toml", posix=False), r'"C:\work&notes\config.toml"')
         self.assertEqual(_shell_quote(r"C:\my work\config.toml", posix=False), r'"C:\my work\config.toml"')
         self.assertEqual(_shell_quote(r"C:\$team\it's\config.toml", posix=False), r"'C:\$team\it''s\config.toml'")
+        # PowerShell ends a quoted string at curly quotes too.
+        self.assertEqual(_shell_quote("C:\\$team\\D’Arcy", posix=False), "'C:\\$team\\D’’Arcy'")
+        self.assertEqual(_shell_quote("C:\\a “b”", posix=False), "'C:\\a “b”'")
         self.assertEqual(_shell_quote(r"C:\work\config.toml", posix=False), r"C:\work\config.toml")
 
     def test_the_suggested_setup_command_quotes_the_path(self) -> None:

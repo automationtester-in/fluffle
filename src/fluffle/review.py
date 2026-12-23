@@ -17,7 +17,7 @@ from threading import Event
 from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
-from fluffle.config import Config, ConfigError, settings_command
+from fluffle.config import Config, ConfigError, _escape_powershell_quotes, settings_command
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
 
@@ -428,13 +428,6 @@ def _stop_command_text(cmd: list[str]) -> str:
         if os.name == "posix"
         else "& " + " ".join("'" + _escape_powershell_quotes(part) + "'" for part in redact_command(cmd))
     )
-
-
-_POWERSHELL_SINGLE_QUOTES = "'‘’‚‛"
-
-
-def _escape_powershell_quotes(part: str) -> str:
-    return "".join(ch * 2 if ch in _POWERSHELL_SINGLE_QUOTES else ch for ch in part)
 
 
 def _runner_metadata(log_path: Path) -> dict[str, str]:

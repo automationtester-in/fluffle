@@ -177,13 +177,20 @@ def legacy_settings(config_file: Path) -> Path | None:
     return legacy if legacy.is_file() else None
 
 
+_POWERSHELL_SINGLE_QUOTES = "'‘’‚‛"
+
+
+def _escape_powershell_quotes(part: str) -> str:
+    return "".join(ch * 2 if ch in _POWERSHELL_SINGLE_QUOTES else ch for ch in part)
+
+
 def _shell_quote(path: str, *, posix: bool = os.name == "posix") -> str:
     """Quote a path to paste into a shell. Windows names cannot hold a double quote, so wrapping is enough."""
     if posix:
         return shlex.quote(path)
-    if "$" in path or "`" in path:
-        # PowerShell expands these in double quotes. Its single quotes are literal; cmd.exe has no such form.
-        return "'" + path.replace("'", "''") + "'"
+    if any(char in path for char in "$`“”„"):
+        # PowerShell expands or ends double quotes at these. Its single quotes are literal; cmd.exe has no such form.
+        return "'" + _escape_powershell_quotes(path) + "'"
     return path if re.fullmatch(r"[\w:\\/.~-]+", path) else f'"{path}"'
 
 
