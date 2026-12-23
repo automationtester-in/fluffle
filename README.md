@@ -525,7 +525,9 @@ and [memory, CPU and process limits](#container-resource-limits). This protects 
 it does not limit what CodeRabbit receives. Fluffle and the runner ignore programs named by the Git config of the checkout
 or any of its submodules (fsmonitor, hooks, filters, textconv, signature programs) and refuse a
 checkout whose config sets an external diff command. They refuse a checkout that contains the state
-folder. CodeRabbit receives review input, and reports can contain source excerpts. Treat
+folder. Once started, the installed `fluffle` command does not run programs or Python modules from the
+current folder; [SECURITY.md](https://github.com/automationtester-in/fluffle/blob/main/SECURITY.md) lists the
+limits, including `cmd.exe` on Windows. CodeRabbit receives review input, and reports can contain source excerpts. Treat
 `~/.fluffle/state`, logs, and dashboard screenshots as private.
 
 The dashboard listens on loopback. Use the live dashboard from the machine running Fluffle.

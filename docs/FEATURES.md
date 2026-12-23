@@ -55,6 +55,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
 | Many reviews | `fluffle batch FILE [--jobs N] [--wait] [--api-key-file PATH]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
 | Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
+| Started inside a checkout | automatic | Programs and Python modules in the current folder do not run on the host. Limits: [SECURITY.md](../SECURITY.md). |
 
 ## Hourly target and provider limits
 

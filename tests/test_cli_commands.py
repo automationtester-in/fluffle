@@ -1670,7 +1670,7 @@ class AddCommandTests(unittest.TestCase):
         (repo / ".git").mkdir(parents=True)
         conf = self.ws.base / "[bold]" / "config.toml"
         with (
-            mock.patch.object(cli, "console", cli.Console(width=500, color_system=None)),
+            mock.patch.object(cli, "console", cli.Console(width=500, height=50, color_system=None)),
             mock.patch.object(cli, "_logged_in", return_value=(True, None)),
             mock.patch("builtins.input", return_value="y") as answer,
         ):
