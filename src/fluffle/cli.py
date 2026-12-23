@@ -1325,9 +1325,10 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{existing.profile}[/].")
         return EXIT_OK
     move_from = existing.profile if existing is not None else None
+    command = _same_command(config, state, context)
     # Moving a repository changes an earlier choice, so only a person at a terminal can agree to it here.
     if move_from is not None and (args.yes or not _has_terminal()):
-        raise ConfigError(onboard.already_mapped_message(config, rel, args.profile, args.limit))
+        raise ConfigError(onboard.already_mapped_message(config, rel, args.profile, args.limit, command))
     profile, reason = _choose_profile(args, repo)
     limit = config.profiles[profile].limit if profile in config.profiles else args.limit
 
@@ -1348,14 +1349,14 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
         except EOFError:
             move = False
         if not move:
-            console.print(Text(onboard.already_mapped_message(config, rel, profile, limit)), soft_wrap=True)
+            console.print(Text(onboard.already_mapped_message(config, rel, profile, limit, command)), soft_wrap=True)
             return EXIT_OK
     elif not args.yes and not Confirm.ask("Add this repository?", default=True, console=console):
         console.print("[yellow]Cancelled. Nothing changed.[/]")
         return EXIT_OK
 
     backup = onboard.add_mapping(
-        config.config_file, profile, limit, rel, move_from=move_from, expected_root=config.root
+        config.config_file, profile, limit, rel, move_from=move_from, expected_root=config.root, command=command
     )
     config = parse_config(config.config_file)
     if backup is None:  # another command saved the same mapping while this one was asking
@@ -1396,12 +1397,16 @@ def _has_terminal() -> bool:
     return sys.stdin is not None and sys.stdin.isatty()
 
 
+def _same_command(config: Config, state: State, context: str | None) -> list[str]:
+    """fluffle with the settings, state and context this command used, to start a command the person can paste."""
+    command = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
+    return [*command, "--docker-context", context] if context else command
+
+
 def _login_command(config: Config, state: State, context: str | None, profile: str) -> Text:
     """The sign-in command for a profile, with the settings, state and context this command used."""
-    login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
-    if context:
-        login_args += ["--docker-context", context]
-    return Text(" ".join(_shell_quote(part) for part in [*login_args, "login", "--", profile]), style="bold")
+    command = [*_same_command(config, state, context), "login", "--", profile]
+    return Text(" ".join(_shell_quote(part) for part in command), style="bold")
 
 
 def _print_saved(config: Config, message: str) -> None:
@@ -1437,9 +1442,11 @@ def _mapped_key(config: Config, arg: str) -> str:
         if ".." not in located.parts
         else os.path.join(os.path.realpath(located.parent), located.name)
     )
+    # The saved root is resolved, so a name typed through a symlinked root is under it only once its folder is.
+    named = os.path.join(os.path.realpath(os.path.dirname(typed)), os.path.basename(typed))
     keys = [
         Path(path).relative_to(config.root).as_posix()
-        for path in (typed, os.path.realpath(located))
+        for path in (typed, named, os.path.realpath(located))
         if Path(path).is_relative_to(config.root)
     ]
     for key in keys:
@@ -1738,7 +1745,7 @@ def _first_run_repo(repo_arg: str) -> Path:
     """The repository a first 'fluffle add' names. Checked before any settings file is written."""
     repo = Path(repo_arg).expanduser()
     repo = (repo if repo.is_absolute() else Path.cwd() / repo).resolve()
-    if not (repo / ".git").exists():
+    if not onboard.has_git_marker(repo):
         raise ConfigError(f"not a Git repository: {repo}. No settings were written.")
     return repo
 

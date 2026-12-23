@@ -567,6 +567,37 @@ class ConfigWriteTests(unittest.TestCase):
             onboard._refuse_changed_root(config, PureWindowsPath("C:/Code"))
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_a_move_is_refused_when_the_checkout_was_replaced_after_it_was_shown(self) -> None:
+        onboard.add_mapping(self.conf, "team", 2, "app")
+        before = self.conf.read_text(encoding="utf-8")
+        shown = parse_config(self.conf).root
+        app, other = self.root / "app", self.root / "other"
+        (app / ".git").mkdir(parents=True, exist_ok=True)
+        (other / ".git").mkdir(parents=True, exist_ok=True)
+
+        def replace_checkout() -> None:
+            app.rename(self.root / "moved")
+            app.symlink_to(other)
+
+        real_write_backup = onboard._write_backup
+
+        def replaced_during_the_save(*args, **kwargs):
+            replace_checkout()
+            return real_write_backup(*args, **kwargs)
+
+        def move() -> None:
+            onboard.add_mapping(self.conf, "other", 2, "app", move_from="team", expected_root=shown)
+
+        with (
+            mock.patch.object(onboard, "_write_backup", side_effect=replaced_during_the_save),
+            self.assertRaisesRegex(ConfigError, "checkout 'app' changed. Nothing changed"),
+        ):
+            move()
+        with self.assertRaisesRegex(ConfigError, "checkout 'app' changed. Nothing changed"):
+            move()  # already replaced when the settings are read
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_a_mapping_is_not_saved_when_the_root_symlink_moves_during_the_save(self) -> None:
         onboard.add_mapping(self.conf, "team", 2, "app")
         link, other = self.root.parent / "current", self.root.parent / "other-root"
