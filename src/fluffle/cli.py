@@ -58,7 +58,15 @@ from fluffle.config import (
     settings_command,
 )
 from fluffle.request_store import RequestStore
-from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, ensure_private_dir, restrict, utc_iso
+from fluffle.state import (
+    DASHBOARD_REQUEST_ID_ENV,
+    REQUEST_ID_RE,
+    State,
+    ensure_private_dir,
+    process_started,
+    restrict,
+    utc_iso,
+)
 from fluffle.worker_ssh import SSHWorker
 
 EXIT_OK = 0
@@ -776,10 +784,9 @@ def cmd_history(args: argparse.Namespace, config: Config, state: State, context:
 def _local_time(stamp: str) -> str:
     """'2026-12-01T12:08:15Z' -> '01 Dec 12:08' in this computer's time zone."""
     try:
-        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    except ValueError:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone().strftime("%d %b %H:%M")
+    except (OSError, OverflowError, ValueError):  # not a date, or one this computer's time zone cannot show
         return stamp
-    return moment.astimezone().strftime("%d %b %H:%M")
 
 
 def cmd_review(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
@@ -825,6 +832,14 @@ def _request_scope(request: dict) -> str:
     return f"{'local edits and new files' if request['include_untracked'] else 'local edits'} on {request['head'][:12]}"
 
 
+def _saved_attempts(store: RequestStore, request_id: str) -> list[dict]:
+    """The attempts to display. Anything but a list is a damaged record, not a request without attempts."""
+    runs = store.runs(request_id)
+    if not isinstance(runs, list):
+        raise TypeError("the attempts are not a list")
+    return runs
+
+
 def _attempts_table(runs: list[dict]) -> Table:
     ids = [_visible(run["id"]) for run in runs]
     table = Table(title="Attempts", title_justify="left", header_style="bold")
@@ -848,7 +863,7 @@ def _attempts_table(runs: list[dict]) -> Table:
 
 def _print_request(store: RequestStore, request: dict) -> None:
     try:
-        runs = store.runs(request["id"])
+        runs = _saved_attempts(store, request["id"])
         table = _attempts_table(runs) if runs else None
     except (AttributeError, LookupError, OverflowError, RecursionError, TypeError, ValueError) as exc:
         raise ConfigError(f"the saved attempts of request '{request['id']}' are damaged: {_visible(exc)}") from None
@@ -873,7 +888,7 @@ def _print_request(store: RequestStore, request: dict) -> None:
 def _attempt_summary(store: RequestStore, request_id: str) -> str:
     """Count a request's attempts by status, such as '2 complete, 1 running'."""
     try:
-        statuses = [_attempt_status(run) for run in store.runs(request_id)]
+        statuses = [_attempt_status(run) for run in _saved_attempts(store, request_id)]
     except (LookupError, OSError, OverflowError, RecursionError, TypeError, ValueError):
         # One damaged record must not hide the other requests, the same as in the JSON listing.
         return "unreadable"
@@ -914,18 +929,23 @@ def _detach_request(
     if args.wait:
         argv.append("--wait")
     run_ids = {run["id"] for run in runs}
+    owner: dict[str, object] = {}
+
+    def hand_over(worker_pid: int) -> None:
+        manager.store.transfer_launch(request_id, run_ids, worker_pid)
+        owner.update(launch_pid=worker_pid, launch_started=process_started(worker_pid))
+
     try:
         with state.transition():
-            dashboard.spawn(
-                argv,
-                state.root / "launches",
-                on_start=lambda worker_pid: manager.store.transfer_launch(request_id, run_ids, worker_pid),
-            )
+            dashboard.spawn(argv, state.root / "launches", on_start=hand_over)
     except (OSError, RuntimeError) as exc:
         message = "Could not launch the review worker. Retry the attempt."
         with suppress(OSError):  # the message matters more than recording it, so it is printed anyway
-            dashboard.settle_worker_failure(state, manager.store, request_id, run_ids, message)
-        print(f"error: {message} ({exc})", file=sys.stderr)
+            # The worker can die after it became the owner and before it got permission to start.
+            dashboard.settle_worker_failure(
+                state, manager.store, request_id, run_ids, message, worker_pid=owner.get("launch_pid")
+            )
+        print(f"error: {message} ({_visible(exc)})", file=sys.stderr)
         code = EXIT_FAIL
     else:
         print(
@@ -938,7 +958,7 @@ def _detach_request(
     try:
         runs = [run for run in manager.store.runs(request_id) if run["id"] in run_ids]
     except (OSError, ValueError):
-        pass  # the attempts as created, if their records cannot be read back
+        runs = [{**run, **owner} for run in runs]  # as created, with the worker that took over
     print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
     return code
 

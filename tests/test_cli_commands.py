@@ -2930,13 +2930,26 @@ class RequestOutputTests(unittest.TestCase):
         text = self.show("show", request["id"])
         self.assertNotIn("\x1b", text)
         self.assertIn("run-\\x1b[2Jx", text)
-        for damaged in ("[1]", '[{"id": "run-x"}]', "[", '{"id": 1}'):
+        for damaged in ("[1]", '[{"id": "run-x"}]', "[", '{"id": 1}', "{}", "null"):
             with self.subTest(damaged=damaged):
                 path.write_text(damaged, encoding="utf-8")
                 rc, cap = run(self.ws.argv("request", "show", request["id"]))
                 self.assertEqual(rc, 2)
                 self.assertIn(f"the saved attempts of request '{request['id']}' are damaged", cap.errtext)
                 self.assertEqual(cap.text, "")
+                self.assertRegex(self.show("list"), rf"{request['id']} .*unreadable")
+
+    def test_a_date_outside_this_time_zone_is_shown_as_saved(self) -> None:
+        request, _ = self.saved("team-a")
+        path = self.store.records / request["id"] / "request.json"
+        for stamp in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"):  # one fails in every time zone
+            path.write_text(json.dumps({**request, "created_at_utc": stamp}), encoding="utf-8")
+            with self.subTest(stamp=stamp):
+                self.assertIn(request["id"], self.show("list"))
+                self.assertIn(request["id"], self.show("show", request["id"]))
+        with mock.patch.object(cli, "datetime") as clock:
+            clock.fromisoformat.return_value.astimezone.side_effect = OverflowError("date value out of range")
+            self.assertEqual(cli._local_time(stamp), stamp)
 
     def test_the_logs_hint_is_not_highlighted(self) -> None:
         request, _ = self.saved("team-a")
@@ -3068,6 +3081,33 @@ class RequestOutputTests(unittest.TestCase):
         self.assertEqual(row["status"], "failure")
         self.assertIn("Could not launch the review worker", row["reason"])
         self.assertEqual(printed["runs"], [row])
+
+    def test_a_worker_that_dies_during_the_handoff_settles_its_attempts(self) -> None:
+        worker = 2**22 + 1  # above the largest process ID, so it is not running
+
+        def broken_handoff(_argv, _log_dir, *, on_start):
+            on_start(worker)
+            raise BrokenPipeError("pipe\x1b[2J closed")
+
+        with (
+            mock.patch.object(dashboard, "spawn", side_effect=broken_handoff),
+            mock.patch.object(cli.grouped, "pid_alive", return_value=False),
+        ):
+            rc, cap = self.start()
+        self.assertEqual(rc, 1)
+        self.assertIn("(pipe\\x1b[2J closed)", cap.errtext)
+        (row,) = json.loads(cap.text)["runs"]
+        self.assertEqual((row["status"], row["launch_pid"]), ("failure", worker))
+
+    def test_the_printed_attempts_name_the_worker_even_when_they_cannot_be_read_back(self) -> None:
+        def handoff(_argv, _log_dir, *, on_start):
+            on_start(os.getppid())
+            self.enterContext(mock.patch.object(RequestStore, "runs", side_effect=OSError("disk gone")))
+
+        with mock.patch.object(dashboard, "spawn", side_effect=handoff):
+            rc, cap = self.start()
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertEqual(json.loads(cap.text)["runs"][0]["launch_pid"], os.getppid())
 
     def test_a_failed_launch_says_so_even_when_its_attempts_cannot_be_settled(self) -> None:
         def unreadable_records(*_args, **_options):
