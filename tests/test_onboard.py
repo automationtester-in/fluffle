@@ -353,7 +353,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_resolve_repo_preserves_redundant_relative_tilde_prefix(self) -> None:
         repo = self.root / "~" / "app"
         (repo / ".git").mkdir(parents=True)
-        self.assertEqual(onboard.resolve_repo(self.root.resolve(), ".//~/app"), repo.resolve())
+        self.assertEqual(onboard.resolve_repo(self.root.resolve(), ".//~/app", config_file=self.conf), repo.resolve())
 
     def test_repository_path_preserves_relative_tilde_component_and_posix_backslash(self) -> None:
         self.assertEqual(onboard.repository_path("./~team/app"), Path("~team/app"))
@@ -545,6 +545,18 @@ class ConfigWriteTests(unittest.TestCase):
             onboard.add_mapping(self.conf, "other", 2, "app", move_from="someone")
         self.assertIsNotNone(onboard.add_mapping(self.conf, "other", 2, "app", move_from="team"))
         self.assertEqual(parse_config(self.conf).repos["app"].profile, "other")
+
+    def test_a_mapping_is_refused_when_the_root_changed_after_the_checkout_was_shown(self) -> None:
+        shown = parse_config(self.conf).root
+        onboard.add_mapping(self.conf, "team", 2, "app", expected_root=shown)
+        other = self.root.parent / "other-root"
+        (other / "app/.git").mkdir(parents=True)
+        onboard.set_root(self.conf, other.resolve())
+        before = self.conf.read_text(encoding="utf-8")
+        for rel, move_from in (("app", "team"), ("fresh", None)):
+            with self.subTest(rel=rel), self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"):
+                onboard.add_mapping(self.conf, "other", 2, rel, move_from=move_from, expected_root=shown)
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
 
     def test_a_move_is_refused_when_the_mapping_is_gone(self) -> None:
         onboard.add_profile(self.conf, "other", 2)

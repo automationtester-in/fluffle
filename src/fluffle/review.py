@@ -17,7 +17,7 @@ from threading import Event
 from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
-from fluffle.config import Config, ConfigError
+from fluffle.config import Config, ConfigError, settings_command
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
 
@@ -71,7 +71,8 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
     if mapping is None and not profile_override:
         raise ConfigError(
             f"repository '{rel}' has no profile mapping in {config.config_file}. "
-            "Map it with `fluffle map REPO PROFILE`, or pass --profile NAME for this run."
+            f"Map it with `{settings_command(config.config_file, 'map REPO PROFILE')}`, "
+            "or pass --profile NAME for this run."
         )
     profile = profile_override or mapping.profile
     config.profile(profile)  # raises for unknown names

@@ -1724,19 +1724,23 @@ class OnboardEdgeTests(unittest.TestCase):
             root = Path(tmp).resolve()
             (root / "app" / ".git").mkdir(parents=True)
             (root / "plain").mkdir()
-            self.assertEqual(onboard.resolve_repo(root, "app"), root / "app")
-            self.assertEqual(onboard.resolve_repo(root, str(root / "app")), root / "app")
+            self.assertEqual(onboard.resolve_repo(root, "app", config_file=root / "config.toml"), root / "app")
+            self.assertEqual(
+                onboard.resolve_repo(root, str(root / "app"), config_file=root / "config.toml"), root / "app"
+            )
             with self.assertRaisesRegex(ConfigError, "not a folder"):
-                onboard.resolve_repo(root, "missing")
+                onboard.resolve_repo(root, "missing", config_file=root / "config.toml")
             with self.assertRaisesRegex(ConfigError, "not a Git repository"):
-                onboard.resolve_repo(root, "plain")
+                onboard.resolve_repo(root, "plain", config_file=root / "config.toml")
             other = Path(tempfile.mkdtemp()).resolve()
             self.addCleanup(lambda: __import__("shutil").rmtree(other, ignore_errors=True))
             (other / ".git").mkdir()
             with self.assertRaisesRegex(ConfigError, "outside the root"):
-                onboard.resolve_repo(root, str(other))
+                onboard.resolve_repo(root, str(other), config_file=root / "config.toml")
             (root / "cwdrepo" / ".git").mkdir(parents=True)
-            self.assertEqual(onboard.resolve_repo(root, "cwdrepo", cwd=root), root / "cwdrepo")
+            self.assertEqual(
+                onboard.resolve_repo(root, "cwdrepo", cwd=root, config_file=root / "config.toml"), root / "cwdrepo"
+            )
 
     def test_owner_relation_is_none_for_a_stranger(self) -> None:
         self.assertIsNone(onboard.owner_relation("nobody", onboard.GhIdentity(login="me")))

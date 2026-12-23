@@ -50,10 +50,12 @@ from fluffle.config import (
     SETTINGS_FILE_NAME,
     Config,
     ConfigError,
+    _shell_quote,
     legacy_message,
     legacy_settings,
     parse_config,
     resolve_path,
+    settings_command,
 )
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, ensure_private_dir, restrict, utc_iso
@@ -1288,7 +1290,7 @@ def cmd_check_config(args: argparse.Namespace, config: Config, state: State, con
 
 def _resolve_repo(config: Config, arg: str) -> Path:
     """A repository folder inside the root. A relative path is taken from here first, then from the root."""
-    return onboard.resolve_repo(config.root, arg, Path.cwd())
+    return onboard.resolve_repo(config.root, arg, Path.cwd(), config_file=config.config_file)
 
 
 def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
@@ -1351,7 +1353,9 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
         console.print("[yellow]Cancelled. Nothing changed.[/]")
         return EXIT_OK
 
-    backup = onboard.add_mapping(config.config_file, profile, limit, rel, move_from=move_from)
+    backup = onboard.add_mapping(
+        config.config_file, profile, limit, rel, move_from=move_from, expected_root=config.root
+    )
     config = parse_config(config.config_file)
     if backup is None:  # another command saved the same mapping while this one was asking
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{profile}[/].")
@@ -1396,7 +1400,7 @@ def _login_command(config: Config, state: State, context: str | None, profile: s
     login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
     if context:
         login_args += ["--docker-context", context]
-    return Text(review.format_command([*login_args, "login", "--", profile]), style="bold")
+    return Text(" ".join(_shell_quote(part) for part in [*login_args, "login", "--", profile]), style="bold")
 
 
 def _print_saved(config: Config, message: str) -> None:
@@ -1425,9 +1429,15 @@ def _mapped_key(config: Config, arg: str) -> str:
     The path as typed wins, so removing a symlink's own mapping leaves the mapping of its target alone.
     """
     located = onboard.locate_repo(config.root, arg, Path.cwd())
+    # '..' after a symlink means the parent of its target, so resolve everything but the last name.
+    typed = (
+        os.path.abspath(located)
+        if ".." not in located.parts
+        else os.path.join(os.path.realpath(located.parent), located.name)
+    )
     keys = [
         Path(path).relative_to(config.root).as_posix()
-        for path in (os.path.abspath(located), os.path.realpath(located))
+        for path in (typed, os.path.realpath(located))
         if Path(path).is_relative_to(config.root)
     ]
     for key in keys:
@@ -1435,7 +1445,7 @@ def _mapped_key(config: Config, arg: str) -> str:
             return key
     raise ConfigError(
         f"{located} is not mapped to a profile. Nothing changed. "
-        "Run `fluffle list --no-auth-check` to see mapped repositories."
+        f"Run `{settings_command(config.config_file, 'list --no-auth-check')}` to see mapped repositories."
     )
 
 

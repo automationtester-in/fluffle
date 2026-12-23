@@ -673,12 +673,12 @@ def make_handler(
                             raise ConfigError("Check the repository again before saving its mapping.")
                         mapping_repo = repo
                         try:
-                            onboard.resolve_repo(config.root, mapping_repo)
+                            onboard.resolve_repo(config.root, mapping_repo, config_file=config.config_file)
                         except (ValueError, RuntimeError):
                             trimmed_repo = repo.strip()
                             if trimmed_repo == repo:
                                 raise
-                            onboard.resolve_repo(config.root, trimmed_repo)
+                            onboard.resolve_repo(config.root, trimmed_repo, config_file=config.config_file)
                             mapping_repo = trimmed_repo
                         updated = onboard.set_mapping(
                             write_path,
@@ -1184,7 +1184,7 @@ def make_handler(
                 return
             selected_text = repo_text or "."
             try:
-                repo = onboard.resolve_repo(current.root, selected_text)
+                repo = onboard.resolve_repo(current.root, selected_text, config_file=current.config_file)
             except OSError:
                 self._json(200, {"profile": None, "reason": "Could not read this checkout.", "valid": False})
                 return
@@ -1194,7 +1194,7 @@ def make_handler(
                     self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                     return
                 try:
-                    repo = onboard.resolve_repo(current.root, trimmed_text)
+                    repo = onboard.resolve_repo(current.root, trimmed_text, config_file=current.config_file)
                 except OSError:
                     self._json(200, {"profile": None, "reason": "Could not read this checkout.", "valid": False})
                     return
@@ -1243,7 +1243,7 @@ def make_handler(
                 self._json(500, {"error": f"Could not read current settings: {exc}"})
                 return
             try:
-                repo = onboard.resolve_repo(current.root, repo_text or ".")
+                repo = onboard.resolve_repo(current.root, repo_text or ".", config_file=current.config_file)
             except OSError:
                 self._json(200, {"profile": None, "reason": "Could not read this checkout.", "valid": False})
                 return

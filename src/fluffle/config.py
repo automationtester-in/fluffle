@@ -109,8 +109,8 @@ class Config:
             return self.profiles[name]
         except KeyError:
             raise ConfigError(
-                f"Unknown profile '{name}'. Run 'fluffle list' to see configured profiles, "
-                f"or `fluffle profile add {_shell_quote(name)}` to add it."
+                f"Unknown profile '{name}'. Run `{settings_command(self.config_file, 'list')}` to see configured "
+                f"profiles, or `{settings_command(self.config_file, f'profile add {_shell_quote(name)}')}` to add it."
             ) from None
 
 
@@ -187,14 +187,14 @@ def _shell_quote(path: str, *, posix: bool = os.name == "posix") -> str:
     return path if re.fullmatch(r"[\w:\\/.~-]+", path) else f'"{path}"'
 
 
-def _setup_command(config_file: Path) -> str:
-    """The setup command for these settings, quoted for a shell. --config is a global option, so it comes first."""
-    return f"fluffle --config {_shell_quote(str(config_file))} setup"
+def settings_command(config_file: Path, command: str) -> str:
+    """A command that uses these settings, quoted for a shell. --config is a global option, so it comes first."""
+    return f"fluffle --config {_shell_quote(str(config_file))} {command}"
 
 
 def legacy_message(legacy: Path, config_file: Path, *, default: bool = False) -> str:
     """How to convert old settings. ``default`` means a plain 'fluffle setup' selects this same file."""
-    setup = "fluffle setup" if default else _setup_command(config_file)
+    setup = "fluffle setup" if default else settings_command(config_file, "setup")
     return (
         f"Fluffle now keeps settings in {config_file.name}, and {legacy} uses the old format. "
         f"Run `{setup}` to convert it. The old file stays in place for older Fluffle builds."
@@ -236,7 +236,8 @@ def load_document(text: str, config_file: Path | None = None) -> dict:
             elif target.exists():
                 hint = f"Point --config or FLUFFLE_CONFIG at {target} instead."
             else:
-                hint = f"Convert it with `{_setup_command(target)}`, then point --config or FLUFFLE_CONFIG at {target}."
+                setup = settings_command(target, "setup")
+                hint = f"Convert it with `{setup}`, then point --config or FLUFFLE_CONFIG at {target}."
             raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
         # Only the line that failed counts: a correct Windows path elsewhere is not the problem.
         # An error without a position is at the end of the document.
@@ -353,7 +354,7 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
     except FileNotFoundError:
         raise ConfigError(
             f"root directory does not exist: {root}{_escape_hint(root_raw)}. "
-            "Create it, or run `fluffle root set FOLDER` to choose another folder."
+            f"Create it, or run `{settings_command(config_file, 'root set FOLDER')}` to choose another folder."
         ) from None
     except OSError as exc:
         hint = _escape_hint(root_raw)
