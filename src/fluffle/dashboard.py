@@ -34,7 +34,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from fluffle import docker, onboard, policy, review, setup
-from fluffle.config import Config, ConfigError, parse_config, safe_repository_key
+from fluffle.config import Config, ConfigError, contained_path, parse_config, safe_repository_key
 from fluffle.grouped import (
     GroupedReviews,
     abandoned_run,
@@ -327,11 +327,8 @@ def _contained_checkout(path: Path, root: Path) -> bool:
 
 def _resolved_contained_checkout(path: Path, root: Path) -> Path | None:
     try:
-        resolved_root = root.resolve()
-        resolved_path = path.resolve()
-        return (
-            resolved_path if resolved_path.is_relative_to(resolved_root) and _is_git_checkout(resolved_path) else None
-        )
+        resolved_path = contained_path(root.resolve(), path)
+        return resolved_path if resolved_path is not None and _is_git_checkout(resolved_path) else None
     except (OSError, RuntimeError):
         return None
 
@@ -865,10 +862,13 @@ def make_handler(
                     current = self._current_settings_or_reply()
                     if current is None:
                         return
+                    # The worker's command uses the ID from the saved record, never the text from the URL.
+                    request_id = grouped.store.read(request_id)["id"]
                     runs = grouped.add(request_id, profile.strip(), config=current)
                 elif action == "retry" and run_id:
                     if self._current_settings_or_reply() is None:
                         return
+                    request_id = grouped.store.read(request_id)["id"]
                     runs = grouped.retry(request_id, run_id)
                 elif action == "stop" and (not separator or run_id):
                     self._json(200, grouped.stop(request_id, run_id or None))
@@ -1064,9 +1064,10 @@ def make_handler(
                     self._json(200, {"ok": True, "attempt": attempt})
                     return
             info = state.running_info(request_id) if valid_id else None
-            if info is None:
+            if info is None or info.get("request_id") != request_id:
                 self._json(404, {"error": "that review is not in progress"})
                 return
+            request_id = info["request_id"]  # Docker gets the ID that the runner recorded, not the text from the URL.
             if info.get("status") == "waiting" and state.stop_queued(request_id):
                 # The waiting runner checks for this marker and cleans up itself, on every platform.
                 self._json(200, {"ok": True, "cancel_requested": "queued review"})

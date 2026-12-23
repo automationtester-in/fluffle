@@ -152,6 +152,18 @@ def resolve_path(path: Path) -> Path:
         return path.resolve()
 
 
+def contained_path(root: Path, path: Path) -> Path | None:
+    """The real location of path if that is root or inside it, else None. ``root`` is already resolved.
+
+    Call this before looking at a path from a request, so an answer never says what exists outside root.
+    """
+    real = os.path.realpath(path)
+    # CodeQL knows the prefix comparison as a containment check. is_relative_to then refuses root-other for root.
+    if not real.startswith(str(root)) or not Path(real).is_relative_to(root):
+        return None
+    return Path(real)
+
+
 SETTINGS_FILE_NAME = "config.toml"
 LEGACY_FILE_NAME = "profiles.conf"
 BACKUP_DIR_NAME = "backups"

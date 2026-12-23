@@ -20,6 +20,7 @@ from fluffle.config import (
     RunnerLimits,
     _refuse_escapes,
     _shell_quote,
+    contained_path,
     legacy_document,
     load_document,
     parse_config,
@@ -1737,6 +1738,16 @@ class OnboardEdgeTests(unittest.TestCase):
                 onboard.resolve_repo(root, str(other))
             (root / "cwdrepo" / ".git").mkdir(parents=True)
             self.assertEqual(onboard.resolve_repo(root, "cwdrepo", cwd=root), root / "cwdrepo")
+
+    def test_contained_path_accepts_only_the_root_and_what_is_inside_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "code"
+            root.mkdir()
+            self.assertEqual(contained_path(root, root), root)
+            self.assertEqual(contained_path(root, root / "a/../b"), root / "b")
+            for outside in (root.parent, root.with_name("code-other"), root / "..", root / "../code-other/app"):
+                with self.subTest(outside=outside):
+                    self.assertIsNone(contained_path(root, outside))
 
     def test_owner_relation_is_none_for_a_stranger(self) -> None:
         self.assertIsNone(onboard.owner_relation("nobody", onboard.GhIdentity(login="me")))

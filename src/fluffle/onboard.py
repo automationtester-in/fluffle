@@ -29,6 +29,7 @@ from fluffle.config import (
     RESERVED_PROFILE_NAMES,
     Config,
     ConfigError,
+    contained_path,
     legacy_document,
     load_document,
     parse_config,
@@ -222,18 +223,17 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
 
 def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     """A repository folder inside root. A relative path is taken from cwd first (if given), then from root."""
-    candidate = locate_repo(root, arg, cwd).resolve()
+    located = locate_repo(root, arg, cwd)
+    candidate = contained_path(root, located)
+    if candidate is None:
+        raise ConfigError(
+            f"{located} leads outside the root folder {root}. "
+            "Change root in the settings file to a folder that contains it."
+        )
     if not candidate.is_dir():
         raise ConfigError(f"not a folder: {candidate}")
     if not (candidate / ".git").exists():
         raise ConfigError(f"not a Git repository: {candidate}")
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        raise ConfigError(
-            f"{candidate} is outside the root folder {root}. "
-            "Change root in the settings file to a folder that contains it."
-        ) from None
     return candidate
 
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Dashboard
+
+- Fluffle checks that a repository path is inside the root folder before it looks at the path. An
+  answer from the dashboard no longer shows whether a folder outside the root exists.
+- The commands that start a worker or stop a container use the ID from the saved record.
+
 ## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of

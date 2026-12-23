@@ -20,6 +20,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlencode
 
 from fluffle import dashboard, docker, onboard, policy, review
 from fluffle import grouped as grouped_review
@@ -596,6 +597,7 @@ class GroupedEndpointTests(unittest.TestCase):
         self.ws = Workspace(self)
         self.grouped = mock.Mock()
         self.grouped.store.runs.return_value = [{"id": "run-1", "status": "pending"}]
+        self.grouped.store.read.side_effect = lambda request_id: {"id": request_id}
         self.srv = Server(self, self.ws, command_prefix=["fluffle"], grouped=self.grouped)
         self.payload = {"repo": "projects/app", "base": "main", "profiles": ["team-a", "team-b"]}
 
@@ -1844,6 +1846,40 @@ class GroupedEndpointTests(unittest.TestCase):
         self.grouped.add.side_effect = ConfigError("unknown request")
         self.assertEqual(self.srv.post(path + "/add", {"profile": "team-b"})[0], 400)
 
+    def test_the_worker_command_uses_the_saved_request_id(self) -> None:
+        self.grouped.store.read.side_effect = None
+        self.grouped.store.read.return_value = {"id": "req-saved"}
+        self.grouped.add.return_value = self.grouped.retry.return_value = [{"id": "run-2"}]
+        with mock.patch.object(dashboard, "spawn") as launch:
+            for action, payload in (("add", {"profile": "team-a"}), ("retry/run-1", {})):
+                self.assertEqual(self.srv.post(f"/api/requests/req-typed/{action}", payload)[0], 202)
+                self.assertEqual(launch.call_args.args[0][1:4], ["request", "_execute", "req-saved"])
+
+    def test_no_answer_says_what_exists_outside_the_root(self) -> None:
+        outside = self.ws.base / "outside"
+        (outside / "checkout/.git").mkdir(parents=True)
+        (outside / "plain").mkdir()
+        (outside / "a-file").write_text("", encoding="utf-8")
+        self.srv = Server(self, self.ws, command_prefix=["fluffle"])
+        names = ("checkout", "plain", "a-file", "missing")
+        for endpoint, payload in (
+            ("/api/start", {"profile": "team-a"}),
+            ("/api/setup/mapping", {"profile": "team-a", "canonical_path": "/unused"}),
+        ):
+            answers = set()
+            for name in names:
+                status, body = self.srv.post(endpoint, {**payload, "repo": str(outside / name)})
+                self.assertEqual(status, 400, body)
+                answers.add(body.decode("utf-8").replace(name, "NAME"))
+            self.assertEqual(len(answers), 1, answers)
+        for endpoint in ("/api/suggest", "/api/owner-suggest"):
+            answers = set()
+            for name in names:
+                status, body = self.srv.request("GET", f"{endpoint}?{urlencode({'repo': outside / name})}")
+                self.assertFalse(json.loads(body)["valid"])
+                answers.add(body.decode("utf-8").replace(name, "NAME"))
+            self.assertEqual(len(answers), 1, answers)
+
     def test_add_reloads_settings_but_stop_does_not_require_valid_settings(self) -> None:
         attempts = [{"id": "run-2"}]
         self.grouped.add.return_value = attempts
@@ -2226,19 +2262,19 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
         self.ws.add_repo("projects/unmapped")
         alias.symlink_to(first, target_is_directory=True)
         srv = Server(self, self.ws, command_prefix=["fluffle-cmd"])
-        original_resolve = Path.resolve
+        original_realpath = os.path.realpath
         alias_resolutions = 0
 
-        def resolve(path: Path, *args: object, **kwargs: object) -> Path:
+        def realpath(path: object, **kwargs: object) -> str:  # Path.resolve uses it too
             nonlocal alias_resolutions
-            if path == alias:
+            if str(path) == str(alias):
                 alias_resolutions += 1
-                return first if alias_resolutions == 1 else second
-            return original_resolve(path, *args, **kwargs)
+                return str(first if alias_resolutions == 1 else second)
+            return original_realpath(path, **kwargs)
 
         selection = mock.Mock(repo=first, rel="projects/unmapped", profile="team-b")
         with (
-            mock.patch.object(Path, "resolve", resolve),
+            mock.patch.object(os.path, "realpath", realpath),
             mock.patch.object(dashboard.review, "select_repo", return_value=selection) as select_repo,
             mock.patch.object(dashboard, "spawn", return_value="launch-id"),
         ):
@@ -2616,6 +2652,15 @@ class StopEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200)
         stop.assert_called_once_with("ctx", f"fluffle-{rid}")
         self.assertIn(b"container", body)
+
+    def test_stop_refuses_an_entry_recorded_for_another_review(self) -> None:
+        rid = "20261201T120000Z-12-12"
+        self.entry(rid)
+        entry = self.ws.state.running_dir() / f"{rid}.json"
+        entry.write_text(entry.read_text(encoding="utf-8").replace(rid, "another"), encoding="utf-8")
+        with mock.patch.object(docker, "stop_container") as stop:
+            self.assertEqual(self.srv.post(f"/api/stop/{rid}")[0], 404)
+        stop.assert_not_called()
 
     def test_running_now_stop_routes_grouped_runs_through_the_pinned_target(self) -> None:
         rid = "run-" + "1" * 32
