@@ -1754,16 +1754,18 @@ class AddCommandTests(unittest.TestCase):
     def test_the_move_hint_adds_a_missing_profile_first_and_its_commands_work(self) -> None:
         repo = str(self.ws.root / "projects/app")
         with mock.patch.object(cli, "_has_terminal", return_value=False):
-            rc, cap = run(self.ws.argv("add", repo, "--profile", "fresh-team"))
+            rc, cap = run(self.ws.argv("add", repo, "--profile", "fresh-team", "--limit", "9"))
         self.assertEqual(rc, 2)
         prefix = ["fluffle", "--config", str(self.ws.conf)]
-        steps = (["profile", "add", "fresh-team"], ["map", repo, "fresh-team"])
+        steps = (["profile", "add", "fresh-team", "--limit", "9"], ["map", repo, "fresh-team"])
         commands = [" ".join(_shell_quote(part) for part in [*prefix, *step]) for step in steps]
         self.assertIn(f"run `{commands[0]}`, then `{commands[1]}`.", cap.errtext)
+        self.assertIn("profile add fresh-team --limit 9", cap.errtext)
         for step in steps:
             rc, cap = run([*prefix[1:], *step])
             self.assertEqual(rc, 0, cap.errtext)
         self.assertEqual(self.ws.config().repos["projects/app"].profile, "fresh-team")
+        self.assertEqual(self.ws.config().profiles["fresh-team"].limit, 9)
 
     def test_a_closed_or_redirected_stdin_is_not_a_terminal(self) -> None:
         for stdin, expected in (
@@ -1825,6 +1827,7 @@ class AddCommandTests(unittest.TestCase):
         rc, cap = run(self.ws.argv("add", str(outside), "--profile", "team-a", "--yes"))
         self.assertEqual(rc, 2)
         self.assertIn("outside the root", cap.errtext)
+        self.assertIn("fluffle root set", cap.errtext)
 
     def test_missing_origin_needs_a_profile(self) -> None:
         with mock.patch.object(onboard, "origin_slug", return_value=None):
@@ -1963,7 +1966,9 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertIn("already uses profile team-a", self.assert_unchanged("map", "projects/app", "team-a", rc=0))
 
     def test_map_refuses_an_unknown_profile_and_a_missing_checkout(self) -> None:
-        self.assertIn("Unknown profile 'nobody'", self.assert_unchanged("map", "projects/app", "nobody", rc=2))
+        text = self.assert_unchanged("map", "projects/app", "nobody", rc=2)
+        self.assertIn("Unknown profile 'nobody'", text)
+        self.assertIn("`fluffle profile add nobody`", text)
         self.assertIn("not a folder", self.assert_unchanged("map", "projects/none", "team-b", rc=2))
 
     def test_unmap_removes_the_mapping_and_keeps_the_profile(self) -> None:
@@ -1972,6 +1977,19 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertEqual(config.repos, {})
         self.assertIn("team-a", config.profiles)
         self.assertTrue((self.ws.root / "projects/app/.git").is_dir())
+
+    def test_unmap_names_the_profile_the_repository_had_when_it_was_saved(self) -> None:
+        real_remove_mapping = onboard.remove_mapping
+
+        def moved_by_another_command(*args, **kwargs):
+            # Another command moves the repository after this one loaded the settings and before it takes the lock.
+            onboard.set_mapping(self.ws.conf, str(self.ws.root / "projects/app"), "team-b", "team-a")
+            self.before = self.ws.conf.read_text(encoding="utf-8")
+            shutil.rmtree(self.ws.base / "backups")
+            return real_remove_mapping(*args, **kwargs)
+
+        with mock.patch.object(onboard, "remove_mapping", side_effect=moved_by_another_command):
+            self.assertIn("Unmapped projects/app (was team-b).", self.assert_saved("unmap", "projects/app"))
 
     def test_unmap_works_after_the_checkout_was_deleted(self) -> None:
         shutil.rmtree(self.ws.root / "projects/app")
@@ -2002,7 +2020,7 @@ class SettingsCommandTests(unittest.TestCase):
     def test_profile_add_refuses_a_duplicate_a_case_twin_and_a_bad_limit(self) -> None:
         for args, message in (
             (("team-a",), "already exists"),
-            (("TEAM-A",), "only by case"),
+            (("TEAM-A",), "only by case. Choose another name for the new profile."),
             (("evidence",), "reserved"),
             (("team-c", "--limit", "0"), "positive integer"),
         ):
@@ -2015,6 +2033,22 @@ class SettingsCommandTests(unittest.TestCase):
         config = self.ws.config()
         self.assertEqual({name: row.limit for name, row in config.profiles.items()}, {"team-a": 8, "team-b": 2})
         self.assertEqual(config.repos["projects/app"].profile, "team-a")
+
+    def test_profile_set_limit_reports_the_target_it_replaced_under_the_lock(self) -> None:
+        real_set_limit = onboard.set_limit
+
+        def changed_by_another_command(*args, **kwargs):
+            # Another command changes the target after this one loaded the settings and before it takes the lock.
+            real_set_limit(self.ws.conf, "team-a", 8)
+            self.before = self.ws.conf.read_text(encoding="utf-8")
+            shutil.rmtree(self.ws.base / "backups")
+            return real_set_limit(*args, **kwargs)
+
+        with mock.patch.object(onboard, "set_limit", side_effect=changed_by_another_command):
+            text = self.assert_saved("profile", "set-limit", "team-a", "2")
+        self.assertIn("Set team-a to 2 reviews per hour (was 8).", text)
+        self.assertNotIn("Nothing changed", text)
+        self.assertEqual(self.ws.config().profiles["team-a"].limit, 2)
 
     def test_profile_set_limit_refuses_bad_values_and_ignores_the_current_one(self) -> None:
         self.assertIn("already has 2", self.assert_unchanged("profile", "set-limit", "team-a", "2", rc=0))

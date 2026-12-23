@@ -108,7 +108,10 @@ class Config:
         try:
             return self.profiles[name]
         except KeyError:
-            raise ConfigError(f"Unknown profile '{name}'. Run 'fluffle list' to see configured profiles.") from None
+            raise ConfigError(
+                f"Unknown profile '{name}'. Run 'fluffle list' to see configured profiles, "
+                f"or `fluffle profile add {_shell_quote(name)}` to add it."
+            ) from None
 
 
 def check_profile_name(name: str, lineno: int = 0) -> None:
@@ -348,7 +351,10 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
         root = root.resolve()
         root_mode = root.stat().st_mode
     except FileNotFoundError:
-        raise ConfigError(f"root directory does not exist: {root}{_escape_hint(root_raw)}") from None
+        raise ConfigError(
+            f"root directory does not exist: {root}{_escape_hint(root_raw)}. "
+            "Create it, or run `fluffle root set FOLDER` to choose another folder."
+        ) from None
     except OSError as exc:
         hint = _escape_hint(root_raw)
         if hint:  # Windows refuses such a name as invalid instead of reporting a missing folder.

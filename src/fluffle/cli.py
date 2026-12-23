@@ -1324,7 +1324,7 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     move_from = existing.profile if existing is not None else None
     # Moving a repository changes an earlier choice, so only a person at a terminal can agree to it here.
     if move_from is not None and (args.yes or not _has_terminal()):
-        raise ConfigError(onboard.already_mapped_message(config, rel, args.profile))
+        raise ConfigError(onboard.already_mapped_message(config, rel, args.profile, args.limit))
     profile, reason = _choose_profile(args, repo)
     limit = config.profiles[profile].limit if profile in config.profiles else args.limit
 
@@ -1345,7 +1345,7 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
         except EOFError:
             move = False
         if not move:
-            console.print(Text(onboard.already_mapped_message(config, rel, profile)), soft_wrap=True)
+            console.print(Text(onboard.already_mapped_message(config, rel, profile, limit)), soft_wrap=True)
             return EXIT_OK
     elif not args.yes and not Confirm.ask("Add this repository?", default=True, console=console):
         console.print("[yellow]Cancelled. Nothing changed.[/]")
@@ -1438,8 +1438,8 @@ def _mapped_key(config: Config, arg: str) -> str:
 
 def cmd_unmap(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     rel = _mapped_key(config, args.repo)
-    updated = onboard.remove_mapping(config.config_file, rel)
-    _print_saved(updated, f"Unmapped {rel} (was {config.repos[rel].profile}).")
+    updated, previous = onboard.remove_mapping(config.config_file, rel)
+    _print_saved(updated, f"Unmapped {rel} (was {previous}).")
     return EXIT_OK
 
 
@@ -1449,8 +1449,7 @@ def cmd_profile(args: argparse.Namespace, config: Config, state: State, context:
         _print_saved(updated, f"Added profile {args.profile} with {args.limit} reviews per hour.")
         console.print("Next step:", _login_command(updated, state, context, args.profile), soft_wrap=True)
         return EXIT_OK
-    updated = onboard.set_limit(config.config_file, args.profile, args.limit)
-    previous = config.profile(args.profile).limit
+    updated, previous = onboard.set_limit(config.config_file, args.profile, args.limit)
     if previous == args.limit:
         console.print(f"Nothing changed. {args.profile} already has {previous} reviews per hour.", soft_wrap=True)
         return EXIT_OK

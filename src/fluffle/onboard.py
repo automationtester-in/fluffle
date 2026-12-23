@@ -233,7 +233,7 @@ def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     except ValueError:
         raise ConfigError(
             f"{candidate} is outside the root folder {root}. "
-            "Change root in the settings file to a folder that contains it."
+            "Run `fluffle root set FOLDER` with a folder that contains it."
         ) from None
     return candidate
 
@@ -506,15 +506,19 @@ def add_profile(
         return _write_config(config_file, original, render_settings(doc), before_publish=validate_publish)[0]
 
 
-def set_limit(config_file: Path, profile: str, limit: int) -> Config:
-    """Change the hourly target of an existing profile. Setting the same target again changes nothing."""
+def set_limit(config_file: Path, profile: str, limit: int) -> tuple[Config, int]:
+    """Change the hourly target of an existing profile. Setting the same target again changes nothing.
+
+    Returns the settings and the target read under the lock, so a caller reports what this change replaced.
+    """
     _check_limit(limit)
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
-        if config.profile(profile).limit == limit:
-            return config
+        previous = config.profile(profile).limit
+        if previous == limit:
+            return config, previous
         doc["profiles"][profile]["reviews-per-hour"] = limit
-        return _write_config(config_file, original, render_settings(doc))[0]
+        return _write_config(config_file, original, render_settings(doc))[0], previous
 
 
 def _resolves(root: Path, rel: str) -> bool:
@@ -558,7 +562,7 @@ def _refuse_case_twin(config: Config, profile: str) -> None:
     for existing in config.profiles:
         if existing.casefold() == profile.casefold():
             raise ConfigError(
-                f"profile '{profile}' differs from '{existing}' only by case; rename one of them in the settings file"
+                f"profile '{profile}' differs from '{existing}' only by case. Choose another name for the new profile."
             )
 
 
@@ -584,14 +588,18 @@ def _map(doc: dict, rel: str, profile: str) -> None:
     doc["profiles"][profile].setdefault("repos", []).append(rel)
 
 
-def remove_mapping(config_file: Path, rel: str) -> Config:
-    """Remove one repository mapping. The checkout, its reports and its profile stay."""
+def remove_mapping(config_file: Path, rel: str) -> tuple[Config, str]:
+    """Remove one repository mapping. The checkout, its reports and its profile stay.
+
+    Returns the settings and the profile the repository had when read under the lock.
+    """
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
         if rel not in config.repos:
             raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
+        previous = config.repos[rel].profile
         _unmap(doc, rel)
-        return _write_config(config_file, original, render_settings(doc))[0]
+        return _write_config(config_file, original, render_settings(doc))[0], previous
 
 
 def set_mapping(
@@ -713,7 +721,7 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str, *, move_f
             if current == profile:
                 return None
             if current != move_from:
-                raise ConfigError(already_mapped_message(config, rel, profile))
+                raise ConfigError(already_mapped_message(config, rel, profile, limit))
         if profile not in config.profiles:
             _refuse_case_twin(config, profile)
             doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
@@ -721,11 +729,14 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str, *, move_f
         return _write_config(config_file, original, render_settings(doc))[1]
 
 
-def already_mapped_message(config: Config, rel: str, profile: str) -> str:
-    """Say which profile a repository has and which commands move it to another one."""
+def already_mapped_message(config: Config, rel: str, profile: str, limit: int | None = None) -> str:
+    """Say which profile a repository has and which commands move it to another one.
+
+    ``limit`` is the hourly target asked for a profile that does not exist yet; its add command keeps it.
+    """
     commands = [["map", str(config.root / rel), profile]]
     if profile not in config.profiles:
-        commands.insert(0, ["profile", "add", profile])
+        commands.insert(0, ["profile", "add", profile] + ([] if limit is None else ["--limit", str(limit)]))
     prefix = ["fluffle", "--config", str(config.config_file)]
     steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *command])}`" for command in commands)
     return (

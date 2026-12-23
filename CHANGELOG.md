@@ -12,7 +12,11 @@
   was moved. It refuses, and names the repositories, when a mapped repository is not a Git checkout
   at the same place under the new folder.
 - `fluffle add REPO --profile OTHER` on a mapped repository asks before moving it. Without a
-  terminal, with `--yes`, or when declined, it changes nothing and prints the commands that move it.
+  terminal, with `--yes`, or when declined, it changes nothing and prints the commands that move it,
+  including `--limit` for a profile that does not exist yet.
+- `profile set-limit` and `unmap` report the value they replaced as read when saving, so a change
+  another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
+  and a repository outside the root or a missing root folder points to `fluffle root set`.
 
 ## 0.0.1 - 2026-12-23
 
