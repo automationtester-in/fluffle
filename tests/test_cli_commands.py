@@ -2877,6 +2877,31 @@ class RequestOutputTests(unittest.TestCase):
         self.assertRegex(text, rf"{retry['id']} .*pending .*Retry of {first['id']}")
         self.assertNotIn("Saved input", text)
 
+    def test_tables_show_control_characters_in_saved_text_as_escapes(self) -> None:
+        request, (first, _) = self.saved("team-a", "team-b")
+        record = self.store.records / request["id"] / "request.json"
+        saved = json.loads(record.read_text(encoding="utf-8"))
+        record.write_text(json.dumps({**saved, "repository": "projects/\x1b[2Japp"}), encoding="utf-8")
+        self.store.update_run(
+            request["id"], first["id"], profile="team-\x1b]0;x\x07a", reason="no\x1b[31m output\r", retry_of="r\x1bx"
+        )
+        for args in (("show", request["id"]), ("list",)):
+            with self.subTest(args=args):
+                text = self.show(*args)
+                self.assertNotIn("\x1b", text)
+                self.assertIn("projects/\\x1b[2Japp", text)
+        text = self.show("show", request["id"])
+        for expected in ("team-\\x1b]0;x\\x07a", "no\\x1b[31m output\\r", "Retry of r\\x1bx"):
+            self.assertIn(expected, text)
+
+    def test_the_logs_hint_is_not_highlighted(self) -> None:
+        request, _ = self.saved("team-a")
+        console = cli.Console(width=200, force_terminal=True, color_system="standard")
+        with mock.patch.object(cli, "console", console):
+            rc, cap = run(self.ws.argv("request", "show", request["id"]))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertIn("Read an attempt with fluffle logs <run id>.", cap.text)
+
     def test_ids_stay_whole_on_a_narrow_terminal(self) -> None:
         request, (attempt,) = self.saved("team-a")
         self.store.update_run(request["id"], attempt["id"], profile="long-profile-name-" * 3, reason="why " * 30)
@@ -2947,6 +2972,8 @@ class RequestOutputTests(unittest.TestCase):
         self.assertIn(f"fluffle request show {request_id}", cap.errtext)
         self.assertIn(f"fluffle request stop {request_id}", cap.errtext)
         log_path, worker = next(reversed(dashboard._LAUNCHES.values()))
+        # The printed attempts name the worker that owns them, not this command.
+        self.assertEqual([row["launch_pid"] for row in saved["runs"]], [worker.pid, worker.pid])
         self.assertEqual(worker.wait(timeout=60), 1, log_path.read_text(encoding="utf-8"))
         for row in self.store.runs(request_id):
             self.assertEqual((row["status"], row["launch_pid"]), ("failure", worker.pid), row)
@@ -2976,9 +3003,22 @@ class RequestOutputTests(unittest.TestCase):
             rc, cap = self.start()
         self.assertEqual(rc, 1)
         self.assertIn("Could not launch the review worker. Retry the attempt. (no processes left)", cap.errtext)
-        (row,) = self.store.runs(json.loads(cap.text)["request"]["id"])
+        printed = json.loads(cap.text)
+        (row,) = self.store.runs(printed["request"]["id"])
         self.assertEqual(row["status"], "failure")
         self.assertIn("Could not launch the review worker", row["reason"])
+        self.assertEqual(printed["runs"], [row])
+
+    def test_a_failed_launch_says_so_even_when_its_attempts_cannot_be_settled(self) -> None:
+        def unreadable_records(*_args, **_options):
+            self.enterContext(mock.patch.object(RequestStore, "runs", side_effect=OSError("disk gone")))
+            raise OSError("no processes left")
+
+        with mock.patch.object(dashboard, "spawn", side_effect=unreadable_records):
+            rc, cap = self.start()
+        self.assertEqual(rc, 1)
+        self.assertIn("Could not launch the review worker. Retry the attempt. (no processes left)", cap.errtext)
+        self.assertEqual(json.loads(cap.text)["runs"][0]["status"], "pending")
 
 
 class PathLookupTests(unittest.TestCase):

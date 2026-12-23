@@ -78,8 +78,8 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Start | `fluffle request start REPO --profile A [--profile B ...] [--base REF] [--uncommitted] [--include-untracked] [--wait] [--detach]` | Committed reviews require `--base REF`. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes, or with `--detach` returns once a background worker has the attempts. Output is JSON; the `--detach` hints go to stderr. |
-| Inspect | `fluffle request show REQ [--json]`, `fluffle request list [--json]` | Tables, or JSON with `--json`. An attempt whose worker died shows as "worker exited"; retry it. `request list` warns to stderr and skips damaged saved records. |
+| Start | `fluffle request start REPO --profile A [--profile B ...] [--base REF] [--uncommitted] [--include-untracked] [--wait] [--detach]` | Committed reviews require `--base REF`. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes, or with `--detach` returns once a background worker has the attempts. Output is one JSON document; with `--detach` its attempts name the worker's process, and the hints go to stderr. |
+| Inspect | `fluffle request show REQ [--json]`, `fluffle request list [--json]` | Tables, or JSON with `--json`. Tables show control characters in saved text as escapes such as `\x1b`. An attempt whose worker died shows as "worker exited"; retry it. `request list` warns to stderr and skips damaged saved records. |
 | Add a reviewer | `fluffle request add REQ --profile C [--wait]` | Uses the saved input even after a branch switch. |
 | Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
 | Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running attempts record intent before contacting their saved Docker target. |
@@ -150,7 +150,8 @@ failure code or 0 if all attempts succeeded. Request control commands have their
 and runner evidence keep the underlying result for each attempt.
 
 With `request start --detach`, the exit code covers only the handoff: 0 when the background worker
-took over, 1 when it could not start. Read each attempt's result with `request show`.
+took over, 1 when it could not start. A mistake found before the handoff, such as an unknown profile
+or a missing `--base`, still exits 2. Read each attempt's result with `request show`.
 
 | Code | Meaning |
 |---|---|

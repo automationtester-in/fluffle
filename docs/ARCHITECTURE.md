@@ -267,7 +267,8 @@ failure code or 0 if all attempts succeeded. Request control commands have their
 and runner evidence keep the underlying result for each attempt.
 
 With `request start --detach`, the exit code covers only the handoff: 0 when the background worker
-took over, 1 when it could not start. Read each attempt's result with `request show`.
+took over, 1 when it could not start. A mistake found before the handoff, such as an unknown profile
+or a missing `--base`, still exits 2. Read each attempt's result with `request show`.
 
 | Code | Meaning |
 |---|---|

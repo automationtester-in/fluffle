@@ -15,7 +15,7 @@ import tempfile
 import time
 import webbrowser
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, tzinfo
 from pathlib import Path
 from threading import Event, Thread
@@ -765,7 +765,9 @@ def cmd_history(args: argparse.Namespace, config: Config, state: State, context:
         cells += [Text(result, style=styles.get(result, "")), Text(run.get("request_id", ""))]
         table.add_row(*cells)
     console.print(table)
-    console.print("[dim]Use the ID with fluffle logs <id> or fluffle stop <id>. --wide adds branches.[/]")
+    console.print(
+        "[dim]Use the ID with fluffle logs <id> or fluffle stop <id>. --wide adds branches.[/]", highlight=False
+    )
     return EXIT_OK
 
 
@@ -810,6 +812,11 @@ def _attempt_status(run: dict) -> str:
     return _WORKER_EXITED if grouped.abandoned_run(run) else run["status"]
 
 
+def _visible(value: object) -> str:
+    """Saved text with each non-printable character as a visible escape, so a record cannot drive the terminal."""
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in str(value))
+
+
 def _request_scope(request: dict) -> str:
     if not request["local"]:
         return f"{request['base'][:12]}..{request['head'][:12]}"
@@ -821,11 +828,11 @@ def _print_request(request: dict, runs: list[dict]) -> None:
     summary.add_column(style="dim", no_wrap=True)
     summary.add_column(overflow="fold")
     summary.add_row("ID", Text(request["id"], style="bold"))
-    summary.add_row("Repository", Text(request["repository"]))
-    summary.add_row("Change", Text(_request_scope(request)))
-    summary.add_row("Created", Text(_local_time(request["created_at_utc"])))
+    summary.add_row("Repository", Text(_visible(request["repository"])))
+    summary.add_row("Change", Text(_visible(_request_scope(request))))
+    summary.add_row("Created", Text(_visible(_local_time(request["created_at_utc"]))))
     if request.get("input_expired_at"):
-        expired = f"expired {_local_time(request['input_expired_at'])}; it cannot be reviewed again"
+        expired = f"expired {_visible(_local_time(request['input_expired_at']))}; it cannot be reviewed again"
         summary.add_row("Saved input", Text(expired, style="yellow"))
     console.print(summary)
     if not runs:
@@ -838,15 +845,20 @@ def _print_request(request: dict, runs: list[dict]) -> None:
         table.add_column(column, overflow="fold")
     for run in runs:
         status = _attempt_status(run)
-        details = [run["reason"]] if run.get("reason") else []
+        details = [_visible(run["reason"])] if run.get("reason") else []
         if status == _WORKER_EXITED:
             details.append("Retry this attempt.")
         if run.get("retry_of"):
-            details.append(f"Retry of {run['retry_of']}")
+            details.append(f"Retry of {_visible(run['retry_of'])}")
         style = _ATTEMPT_STYLES.get(status, "yellow")
-        table.add_row(Text(run["id"]), Text(run["profile"]), Text(status, style=style), Text("\n".join(details)))
+        table.add_row(
+            Text(run["id"]),
+            Text(_visible(run["profile"])),
+            Text(_visible(status), style=style),
+            Text("\n".join(details)),
+        )
     console.print(table)
-    console.print("[dim]Read an attempt with fluffle logs <run id>.[/]")
+    console.print("[dim]Read an attempt with fluffle logs <run id>.[/]", highlight=False)
 
 
 def _attempt_summary(store: RequestStore, request_id: str) -> str:
@@ -856,7 +868,7 @@ def _attempt_summary(store: RequestStore, request_id: str) -> str:
     except (OSError, ValueError, LookupError, TypeError):
         # One damaged record must not hide the other requests, the same as in the JSON listing.
         return "unreadable"
-    return ", ".join(f"{statuses.count(status)} {status}" for status in dict.fromkeys(statuses)) or "none"
+    return ", ".join(f"{statuses.count(status)} {_visible(status)}" for status in dict.fromkeys(statuses)) or "none"
 
 
 def _print_requests(store: RequestStore, requests: list[dict]) -> None:
@@ -870,19 +882,22 @@ def _print_requests(store: RequestStore, requests: list[dict]) -> None:
     for request in requests:
         created = _local_time(request["created_at_utc"])
         attempts = _attempt_summary(store, request["id"])
-        table.add_row(Text(request["id"]), Text(created), Text(request["repository"]), Text(attempts))
+        table.add_row(
+            Text(request["id"]), Text(_visible(created)), Text(_visible(request["repository"])), Text(attempts)
+        )
     console.print(table)
     console.print("[dim]Use the ID with fluffle request show <id>.[/]")
 
 
 def _detach_request(
-    args: argparse.Namespace, manager: grouped.GroupedReviews, state: State, request_id: str, runs: list[dict]
+    args: argparse.Namespace, manager: grouped.GroupedReviews, state: State, request: dict, runs: list[dict]
 ) -> int:
     """Hand the attempts to a background worker, with the same handoff the dashboard uses.
 
     The worker waits until the saved records name it as the owner. If it dies, those records show an owner
     that is gone, so Stop, Retry and the dashboard recover the attempts like any other.
     """
+    request_id = request["id"]
     argv = [*_command_prefix(manager.config, state, manager.context), "request", "_execute", request_id]
     argv += [*(run["id"] for run in runs), "--await-launch"]
     if args.wait:
@@ -897,16 +912,24 @@ def _detach_request(
             )
     except (OSError, RuntimeError) as exc:
         message = "Could not launch the review worker. Retry the attempt."
-        dashboard.settle_worker_failure(state, manager.store, request_id, run_ids, message)
+        with suppress(OSError):  # the message matters more than recording it, so it is printed anyway
+            dashboard.settle_worker_failure(state, manager.store, request_id, run_ids, message)
         print(f"error: {message} ({exc})", file=sys.stderr)
-        return EXIT_FAIL
-    # stdout holds only the JSON, so a script can read it.
-    print(
-        f"Reviews run in the background. Follow them: fluffle request show {request_id}\n"
-        f"Stop them: fluffle request stop {request_id}",
-        file=sys.stderr,
-    )
-    return EXIT_OK
+        code = EXIT_FAIL
+    else:
+        print(
+            f"Reviews run in the background. Follow them: fluffle request show {request_id}\n"
+            f"Stop them: fluffle request stop {request_id}",
+            file=sys.stderr,
+        )
+        code = EXIT_OK
+    # stdout holds only the JSON, so a script can read it. The saved attempts name the worker that owns them now.
+    try:
+        runs = [run for run in manager.store.runs(request_id) if run["id"] in run_ids]
+    except (OSError, ValueError):
+        pass  # the attempts as created, if their records cannot be read back
+    print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
+    return code
 
 
 def cmd_request(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
@@ -928,9 +951,9 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
             include_untracked=args.include_untracked,
             **({"github_account": _github_login()} if args.record_github_account else {}),
         )
-        print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
         if args.detach:
-            return _detach_request(args, manager, state, request["id"], runs)
+            return _detach_request(args, manager, state, request, runs)
+        print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
         return manager.execute(request["id"], runs, wait=args.wait)
     if args.request_action == "_execute":
         manager.store.read(args.request_id)

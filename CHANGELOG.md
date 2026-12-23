@@ -22,10 +22,11 @@
 
 - `fluffle request show` and `fluffle request list` print tables. **Scripts that read their JSON must
   now pass `--json`**, which writes the same JSON as before. An attempt whose worker died shows as
-  "worker exited".
+  "worker exited". Tables show control characters in saved text as escapes such as `\x1b`.
 - `fluffle request start --detach` hands the reviews to a background worker and returns. Follow them
   with `request show`, stop them with `request stop`, and retry them as usual. Exit code 0 means that
-  the worker took over, not that the reviews passed.
+  the worker took over, not that the reviews passed; a mistake found before the handoff still exits 2.
+  Its JSON names the worker's process as the owner of each attempt.
 - `fluffle request start --help` and `request add --help` explain `--base` and `--profile`.
 
 ## 0.0.1 - 2026-12-23
