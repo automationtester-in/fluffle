@@ -222,6 +222,12 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     return root / raw
 
 
+def has_git_marker(folder: Path) -> bool:
+    """True when folder has the .git directory or file that a review needs. A special file does not count."""
+    marker = folder / ".git"
+    return marker.is_dir() or marker.is_file()
+
+
 def resolve_repo(root: Path, arg: str, cwd: Path | None = None, *, config_file: Path) -> Path:
     """A repository folder inside root. A relative path is taken from cwd first (if given), then from root.
 
@@ -230,7 +236,7 @@ def resolve_repo(root: Path, arg: str, cwd: Path | None = None, *, config_file: 
     candidate = locate_repo(root, arg, cwd).resolve()
     if not candidate.is_dir():
         raise ConfigError(f"not a folder: {candidate}")
-    if not (candidate / ".git").exists():
+    if not has_git_marker(candidate):
         raise ConfigError(f"not a Git repository: {candidate}")
     try:
         candidate.relative_to(root)
@@ -529,8 +535,15 @@ def _resolves(root: Path, rel: str) -> bool:
     """True when a mapped repository is a Git checkout at exactly this place under root, as a review looks it up."""
     try:
         checkout = resolve_path(root / rel)
-        dot_git = checkout / ".git"
-        return checkout.as_posix() == (root / rel).as_posix() and (dot_git.is_dir() or dot_git.is_file())
+        return checkout.as_posix() == (root / rel).as_posix() and has_git_marker(checkout)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _is_real_folder(folder: Path) -> bool:
+    """True when a resolved path is still a folder and not a symlink to another one."""
+    try:
+        return str(resolve_path(folder)) == str(folder) and folder.is_dir()
     except (OSError, RuntimeError):
         return False
 
@@ -568,6 +581,8 @@ def set_root(config_file: Path, root: Path) -> Config | None:
             return None
 
         def check_repositories() -> None:
+            if not _is_real_folder(config.root):
+                raise ConfigError(f"the folder {config.root} changed. Nothing changed. Run this again.")
             missing = sorted(rel for rel in config.repos if not _resolves(config.root, rel))
             if missing:
                 raise ConfigError(
@@ -751,13 +766,14 @@ def add_mapping(
     *,
     move_from: str | None = None,
     expected_root: Path | None = None,
+    command: list[str] | None = None,
 ) -> Path | None:
     """Add a profile (if new) and map a repository to it.
 
     Returns None if the repository is already mapped to this profile, otherwise the backup of the
     previous settings. Refuses to move a repository that is mapped to another profile, unless the
     person agreed to move it from that profile (``move_from``). ``expected_root`` is the root folder the
-    person was shown.
+    person was shown; the checkout must still be there. ``command`` starts the commands in that refusal.
     """
     _validate_profile(profile)
     _check_representable(rel)
@@ -765,32 +781,43 @@ def add_mapping(
     # read the same file and let the last write drop the other mapping.
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
+        root_unchanged = _root_check(config)
+
+        def check_checkout() -> None:
+            root_unchanged()
+            if expected_root is not None and not _resolves(config.root, rel):
+                raise ConfigError(f"the checkout '{rel}' changed. Nothing changed. Run this again.")
+
         _refuse_changed_root(config, expected_root)
+        check_checkout()
         if rel in config.repos:
             current = config.repos[rel].profile
             if current == profile:
                 return None
             if current != move_from:
-                raise ConfigError(already_mapped_message(config, rel, profile, limit))
+                raise ConfigError(already_mapped_message(config, rel, profile, limit, command))
         elif move_from is not None:
             raise ConfigError(f"'{rel}' is no longer mapped to profile '{move_from}'. Nothing changed. Run this again.")
         if profile not in config.profiles:
             _refuse_case_twin(config, profile)
             doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
         _map(doc, rel, profile)
-        return _write_config(config_file, original, render_settings(doc), before_publish=_root_check(config))[1]
+        return _write_config(config_file, original, render_settings(doc), before_publish=check_checkout)[1]
 
 
-def already_mapped_message(config: Config, rel: str, profile: str, limit: int | None = None) -> str:
+def already_mapped_message(
+    config: Config, rel: str, profile: str, limit: int | None = None, command: list[str] | None = None
+) -> str:
     """Say which profile a repository has and which commands move it to another one.
 
     ``limit`` is the hourly target asked for a profile that does not exist yet; its add command keeps it.
+    ``command`` is fluffle with the global options to keep; by default only the settings file is kept.
     """
     commands = [["map", str(config.root / rel), profile]]
     if profile not in config.profiles:
         commands.insert(0, ["profile", "add", profile] + ([] if limit is None else ["--limit", str(limit)]))
-    prefix = ["fluffle", "--config", str(config.config_file)]
-    steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *command])}`" for command in commands)
+    prefix = command or ["fluffle", "--config", str(config.config_file)]
+    steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *step])}`" for step in commands)
     return (
         f"'{rel}' is already mapped to profile '{config.repos[rel].profile}'. Nothing changed. To move it, run {steps}."
     )

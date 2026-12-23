@@ -1755,9 +1755,10 @@ class AddCommandTests(unittest.TestCase):
     def test_the_move_hint_adds_a_missing_profile_first_and_its_commands_work(self) -> None:
         repo = str(self.ws.root / "projects/app")
         with mock.patch.object(cli, "_has_terminal", return_value=False):
-            rc, cap = run(self.ws.argv("add", repo, "--profile", "fresh-team", "--limit", "9"))
+            options = ["--state-dir", str(self.ws.state_dir), "--docker-context", "remote"]
+            rc, cap = run(self.ws.argv(*options, "add", repo, "--profile", "fresh-team", "--limit", "9"))
         self.assertEqual(rc, 2)
-        prefix = ["fluffle", "--config", str(self.ws.conf)]
+        prefix = ["fluffle", "--config", str(self.ws.conf), *options]
         steps = (["profile", "add", "fresh-team", "--limit", "9"], ["map", repo, "fresh-team"])
         commands = [" ".join(_shell_quote(part) for part in [*prefix, *step]) for step in steps]
         self.assertIn(f"run `{commands[0]}`, then `{commands[1]}`.", cap.errtext)
@@ -2030,6 +2031,15 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertEqual(list(self.ws.config().repos), ["projects/app"])
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_unmap_keeps_the_name_typed_through_a_symlinked_root(self) -> None:
+        (self.ws.root / "alias").symlink_to(self.ws.root / "projects/app")
+        (self.ws.base / "link").symlink_to(self.ws.root)
+        self.ws.append_settings("repo alias team-b\n")
+        self.before = self.ws.conf.read_text(encoding="utf-8")
+        self.assertIn("Unmapped alias (was team-b).", self.assert_saved("unmap", str(self.ws.base / "link/alias")))
+        self.assertEqual(list(self.ws.config().repos), ["projects/app"])
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_unmap_follows_a_symlink_before_its_parent(self) -> None:
         self.ws.add_repo("app")
         self.ws.add_repo("nested/app")
@@ -2171,6 +2181,34 @@ class SettingsCommandTests(unittest.TestCase):
         (self.ws.base / "other/projects/app").mkdir(parents=True)
         os.mkfifo(self.ws.base / "other/projects/app/.git")
         self.assertIn("projects/app", self.assert_unchanged("root", "set", str(self.ws.base / "other"), rc=2))
+        (self.ws.root / "special").mkdir()
+        os.mkfifo(self.ws.root / "special/.git")
+        self.assertIn("not a Git repository", self.assert_unchanged("map", "special", "team-b", rc=2))
+
+    def test_root_set_checks_the_folder_again_when_nothing_is_mapped(self) -> None:
+        settings = onboard.load_document(self.before)
+        for table in settings["profiles"].values():
+            table["repos"] = []
+        self.before = onboard.render_settings(settings)
+        self.ws.conf.write_text(self.before, encoding="utf-8")
+        other = self.ws.base / "other"
+        other.mkdir()
+        real_write_backup = onboard._write_backup
+
+        def folder_leaves(*args, **kwargs):
+            other.rename(self.ws.base / "elsewhere")
+            return real_write_backup(*args, **kwargs)
+
+        with mock.patch.object(onboard, "_write_backup", side_effect=folder_leaves):
+            self.assertIn(f"the folder {other} changed", self.assert_unchanged("root", "set", str(other), rc=2))
+        with mock.patch.object(onboard, "resolve_path", side_effect=RuntimeError("symlink loop")):
+            self.assertFalse(onboard._is_real_folder(self.ws.root))
+
+    def test_root_set_saves_the_new_name_after_a_rename_that_changes_only_the_case(self) -> None:
+        renamed = self.ws.root.with_name(self.ws.root.name.swapcase())
+        self.ws.root.rename(renamed)
+        self.assertIn(f"Set root to {renamed}.", self.assert_saved("root", "set", str(renamed)))
+        self.assertEqual(onboard.load_document(self.ws.conf.read_text(encoding="utf-8"))["root"], str(renamed))
 
     def test_a_root_renamed_only_in_case_is_a_change(self) -> None:
         with mock.patch.object(onboard, "resolve_path", return_value=PureWindowsPath("C:/Code")):
