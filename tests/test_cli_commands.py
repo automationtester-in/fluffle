@@ -2003,6 +2003,14 @@ class SettingsCommandTests(unittest.TestCase):
         self.before = self.ws.conf.read_text(encoding="utf-8")
         self.assertIn("Unmapped alias (was team-b).", self.assert_saved("unmap", "alias"))
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_unmap_prefers_the_mapping_of_the_symlink_that_was_named(self) -> None:
+        (self.ws.root / "alias").symlink_to(self.ws.root / "projects/app")
+        self.ws.append_settings("repo alias team-b\n")
+        self.before = self.ws.conf.read_text(encoding="utf-8")
+        self.assertIn("Unmapped alias (was team-b).", self.assert_saved("unmap", "alias"))
+        self.assertEqual(list(self.ws.config().repos), ["projects/app"])
+
     def test_unmap_uses_the_shared_path_lookup_and_refuses_what_is_not_mapped(self) -> None:
         self.assertIn("is not mapped", self.assert_unchanged("unmap", "projects/other", rc=2))
         # The same relative path exists here, outside the root, so it names that folder and not the mapping.

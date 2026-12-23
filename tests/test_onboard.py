@@ -546,6 +546,13 @@ class ConfigWriteTests(unittest.TestCase):
         self.assertIsNotNone(onboard.add_mapping(self.conf, "other", 2, "app", move_from="team"))
         self.assertEqual(parse_config(self.conf).repos["app"].profile, "other")
 
+    def test_a_move_is_refused_when_the_mapping_is_gone(self) -> None:
+        onboard.add_profile(self.conf, "other", 2)
+        before = self.conf.read_text(encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "no longer mapped to profile 'team'. Nothing changed"):
+            onboard.add_mapping(self.conf, "other", 2, "gone", move_from="team")
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
     def test_remove_mapping_refuses_a_mapping_that_is_already_gone(self) -> None:
         with self.assertRaisesRegex(ConfigError, "'app' is not mapped"):
             onboard.remove_mapping(self.conf, "app")

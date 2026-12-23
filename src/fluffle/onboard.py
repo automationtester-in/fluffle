@@ -722,6 +722,8 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str, *, move_f
                 return None
             if current != move_from:
                 raise ConfigError(already_mapped_message(config, rel, profile, limit))
+        elif move_from is not None:
+            raise ConfigError(f"'{rel}' is no longer mapped to profile '{move_from}'. Nothing changed. Run this again.")
         if profile not in config.profiles:
             _refuse_case_twin(config, profile)
             doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}

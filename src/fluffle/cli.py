@@ -1420,11 +1420,14 @@ def cmd_map(args: argparse.Namespace, config: Config, state: State, context: str
 
 
 def _mapped_key(config: Config, arg: str) -> str:
-    """The mapping a repository argument names. The checkout may be gone, or be a symlink listed by its own name."""
+    """The mapping a repository argument names. The checkout may be gone, or be a symlink listed by its own name.
+
+    The path as typed wins, so removing a symlink's own mapping leaves the mapping of its target alone.
+    """
     located = onboard.locate_repo(config.root, arg, Path.cwd())
     keys = [
         Path(path).relative_to(config.root).as_posix()
-        for path in (os.path.realpath(located), os.path.abspath(located))
+        for path in (os.path.abspath(located), os.path.realpath(located))
         if Path(path).is_relative_to(config.root)
     ]
     for key in keys:
