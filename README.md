@@ -196,8 +196,9 @@ also stops a grouped attempt through its saved Docker target. If that run ID is 
 the hint points to `fluffle runs`.
 
 Saved inputs stay until you prune them. After `fluffle prune` removes a request's saved input, the
-request and its attempts remain in `request list` and `request show` with `input_expired_at`, and
-`request add`, `request retry`, and the dashboard refuse to start new attempts for it.
+request and its attempts remain in `request list` and `request show`, marked as expired
+(`input_expired_at` with `--json`), and `request add`, `request retry`, and the dashboard refuse to
+start new attempts for it.
 
 ## Delete old artifacts
 

@@ -2894,6 +2894,21 @@ class RequestOutputTests(unittest.TestCase):
         for expected in ("team-\\x1b]0;x\\x07a", "no\\x1b[31m output\\r", "Retry of r\\x1bx"):
             self.assertIn(expected, text)
 
+    def test_show_escapes_a_run_id_and_refuses_damaged_attempts(self) -> None:
+        request, (first,) = self.saved("team-a")
+        path = self.store.records / request["id"] / "runs.json"
+        path.write_text(json.dumps([{**first, "id": "run-\x1b[2Jx"}]), encoding="utf-8")
+        text = self.show("show", request["id"])
+        self.assertNotIn("\x1b", text)
+        self.assertIn("run-\\x1b[2Jx", text)
+        for damaged in ("[1]", '[{"id": "run-x"}]', "[", '{"id": 1}'):
+            with self.subTest(damaged=damaged):
+                path.write_text(damaged, encoding="utf-8")
+                rc, cap = run(self.ws.argv("request", "show", request["id"]))
+                self.assertEqual(rc, 2)
+                self.assertIn(f"the saved attempts of request '{request['id']}' are damaged", cap.errtext)
+                self.assertEqual(cap.text, "")
+
     def test_the_logs_hint_is_not_highlighted(self) -> None:
         request, _ = self.saved("team-a")
         console = cli.Console(width=200, force_terminal=True, color_system="standard")
@@ -2918,9 +2933,11 @@ class RequestOutputTests(unittest.TestCase):
         text = self.show("show", request["id"])
         self.assertIn(f"local edits and new files on {request['head'][:12]}", text)
         self.assertIn("cannot be reviewed again", text)
+        self.assertRegex(self.show("list"), rf"{request['id']} .*none; input expired")
         self.assertIn("No attempts yet", text)
         request, _ = self.saved(local=True)
         self.assertIn(f"local edits on {request['head'][:12]}", self.show("show", request["id"]))
+        self.assertNotRegex(self.show("list"), rf"{request['id']} .*expired")
 
     def test_list_counts_attempts_and_survives_a_damaged_attempt_record(self) -> None:
         self.assertIn("No review requests yet", self.show("list"))

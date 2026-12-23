@@ -823,7 +823,33 @@ def _request_scope(request: dict) -> str:
     return f"{'local edits and new files' if request['include_untracked'] else 'local edits'} on {request['head'][:12]}"
 
 
-def _print_request(request: dict, runs: list[dict]) -> None:
+def _attempts_table(runs: list[dict]) -> Table:
+    ids = [_visible(run["id"]) for run in runs]
+    table = Table(title="Attempts", title_justify="left", header_style="bold")
+    # Run IDs are arguments to other commands, so a narrow terminal must not shorten them.
+    table.add_column("Run ID", no_wrap=True, min_width=max(map(len, ids)))
+    for column in ("Profile", "Status", "Details"):
+        table.add_column(column, overflow="fold")
+    for run_id, run in zip(ids, runs, strict=True):
+        status = _attempt_status(run)
+        details = [_visible(run["reason"])] if run.get("reason") else []
+        if status == _WORKER_EXITED:
+            details.append("Retry this attempt.")
+        if run.get("retry_of"):
+            details.append(f"Retry of {_visible(run['retry_of'])}")
+        style = _ATTEMPT_STYLES.get(status, "yellow")
+        table.add_row(
+            Text(run_id), Text(_visible(run["profile"])), Text(_visible(status), style=style), Text("\n".join(details))
+        )
+    return table
+
+
+def _print_request(store: RequestStore, request: dict) -> None:
+    try:
+        runs = store.runs(request["id"])
+        table = _attempts_table(runs) if runs else None
+    except (AttributeError, LookupError, TypeError, ValueError) as exc:
+        raise ConfigError(f"the saved attempts of request '{request['id']}' are damaged: {_visible(exc)}") from None
     summary = Table(title="Review request", title_justify="left", show_header=False, box=None)
     summary.add_column(style="dim", no_wrap=True)
     summary.add_column(overflow="fold")
@@ -835,28 +861,9 @@ def _print_request(request: dict, runs: list[dict]) -> None:
         expired = f"expired {_visible(_local_time(request['input_expired_at']))}; it cannot be reviewed again"
         summary.add_row("Saved input", Text(expired, style="yellow"))
     console.print(summary)
-    if not runs:
+    if table is None:
         console.print("[dim]No attempts yet.[/]")
         return
-    table = Table(title="Attempts", title_justify="left", header_style="bold")
-    # Run IDs are arguments to other commands, so a narrow terminal must not shorten them.
-    table.add_column("Run ID", no_wrap=True, min_width=max(len(run["id"]) for run in runs))
-    for column in ("Profile", "Status", "Details"):
-        table.add_column(column, overflow="fold")
-    for run in runs:
-        status = _attempt_status(run)
-        details = [_visible(run["reason"])] if run.get("reason") else []
-        if status == _WORKER_EXITED:
-            details.append("Retry this attempt.")
-        if run.get("retry_of"):
-            details.append(f"Retry of {_visible(run['retry_of'])}")
-        style = _ATTEMPT_STYLES.get(status, "yellow")
-        table.add_row(
-            Text(run["id"]),
-            Text(_visible(run["profile"])),
-            Text(_visible(status), style=style),
-            Text("\n".join(details)),
-        )
     console.print(table)
     console.print("[dim]Read an attempt with fluffle logs <run id>.[/]", highlight=False)
 
@@ -882,6 +889,8 @@ def _print_requests(store: RequestStore, requests: list[dict]) -> None:
     for request in requests:
         created = _local_time(request["created_at_utc"])
         attempts = _attempt_summary(store, request["id"])
+        if request.get("input_expired_at"):  # no new attempt can start, so the person should see it here
+            attempts += "; input expired"
         table.add_row(
             Text(request["id"]), Text(_visible(created)), Text(_visible(request["repository"])), Text(attempts)
         )
@@ -971,11 +980,10 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         return EXIT_OK
     if args.request_action == "show":
         request = manager.store.read(args.request_id)
-        runs = manager.store.runs(args.request_id)
         if args.json:
-            print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
+            print(json.dumps({"request": request, "runs": manager.store.runs(args.request_id)}, sort_keys=True))
         else:
-            _print_request(request, runs)
+            _print_request(manager.store, request)
     elif args.request_action == "add":
         runs = manager.add(args.request_id, args.profile)
         print(json.dumps(runs, sort_keys=True))
