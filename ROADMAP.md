@@ -168,13 +168,13 @@ package metadata, and changelog. Any source change after step 4 starts, docs inc
 again at 4.1. Record step 4 and 5 results in the owner's private release record, not in this file,
 so recording them does not change the candidate. Tick them here in one commit after the release.
 
-- [ ] **4.1 Hosted CI and Security green on the candidate SHA.** Every CI job (gate, test
+- [x] **4.1 Hosted CI and Security green on the candidate SHA.** Every CI job (gate, test
   matrix, package builds, both runner images) and every Security job.
-- [ ] **4.2 Installed-package checks.** `uv build`, `twine check --strict`; install the wheel
+- [x] **4.2 Installed-package checks.** `uv build`, `twine check --strict`; install the wheel
   and the sdist on macOS, Linux, and Windows; `fluffle --version` and `--help` work; the sdist
   contains `LICENSE` and `fluffle/image/*` and no state or settings; record checksums;
   `scripts/check_pii.py --history` is clean.
-- [ ] **4.3 Live two-profile acceptance (owner-run, real accounts).** Record privately with
+- [x] **4.3 Live two-profile acceptance (owner-run, real accounts).** Record privately with
   SHA, CodeRabbit CLI version, date, and outcome per step:
   1. `fluffle setup` passes on a clean user account.
   2. Create profiles A and B (`fluffle add REPO --profile A`, then a second profile in
@@ -198,9 +198,9 @@ so recording them does not change the candidate. Tick them here in one commit af
 
 ### 5. Release
 
-- [ ] **5.1 Owner approval recorded** for the exact SHA and version.
-- [ ] **5.2 Tag `v0.0.1` and dispatch Publish** with the tag.
-- [ ] **5.3 Post-install check.** `uv tool run --isolated --from fluffle==0.0.1 fluffle --version`
+- [x] **5.1 Owner approval recorded** for the exact SHA and version.
+- [x] **5.2 Tag `v0.0.1` and dispatch Publish** with the tag.
+- [x] **5.3 Post-install check.** `uv tool run --isolated --from fluffle==0.0.1 fluffle --version`
   works, `fluffle coderabbit-version` builds the bundled image, and PyPI shows the expected
   files and attestations.
 
