@@ -556,6 +556,8 @@ class ConfigWriteTests(unittest.TestCase):
         for rel, move_from in (("app", "team"), ("fresh", None)):
             with self.subTest(rel=rel), self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"):
                 onboard.add_mapping(self.conf, "other", 2, rel, move_from=move_from, expected_root=shown)
+        with self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"):
+            onboard.remove_mapping(self.conf, "app", expected_root=shown)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
 
     def test_a_move_is_refused_when_the_mapping_is_gone(self) -> None:

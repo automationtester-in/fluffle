@@ -1451,7 +1451,7 @@ def _mapped_key(config: Config, arg: str) -> str:
 
 def cmd_unmap(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     rel = _mapped_key(config, args.repo)
-    updated, previous = onboard.remove_mapping(config.config_file, rel)
+    updated, previous = onboard.remove_mapping(config.config_file, rel, expected_root=config.root)
     _print_saved(updated, f"Unmapped {rel} (was {previous}).")
     return EXIT_OK
 
@@ -1477,7 +1477,7 @@ def cmd_root(args: argparse.Namespace) -> int:
         raise ConfigError(_no_settings_message(settings))
     try:
         settings, root = resolve_path(settings.absolute()), resolve_path(args.path.expanduser().absolute())
-    except RuntimeError as exc:
+    except (OSError, RuntimeError) as exc:
         raise ConfigError(f"cannot resolve {args.path}: {exc}") from None
     updated = onboard.set_root(settings, root)
     if updated is None:

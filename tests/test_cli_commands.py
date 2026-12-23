@@ -16,7 +16,7 @@ import time
 import types
 import unittest
 from concurrent.futures import Future
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from threading import Event
 from unittest import mock
 from urllib.parse import urlsplit
@@ -2133,8 +2133,32 @@ class SettingsCommandTests(unittest.TestCase):
     def test_root_set_refuses_an_unusable_folder(self) -> None:
         self.assertIn("does not exist", self.assert_unchanged("root", "set", str(self.ws.base / "none"), rc=2))
         self.assertIn("not a directory", self.assert_unchanged("root", "set", str(self.ws.conf), rc=2))
-        with mock.patch.object(cli, "resolve_path", side_effect=[self.ws.conf, RuntimeError("symlink loop")]):
-            self.assertIn("cannot resolve loop: symlink loop", self.assert_unchanged("root", "set", "loop", rc=2))
+        for error in (RuntimeError("symlink loop"), OSError("symlink loop")):  # which one depends on the Python version
+            with mock.patch.object(cli, "resolve_path", side_effect=[self.ws.conf, error]):
+                self.assertIn("cannot resolve loop: symlink loop", self.assert_unchanged("root", "set", "loop", rc=2))
+
+    def test_root_set_checks_the_repositories_again_before_it_saves(self) -> None:
+        other = self.ws.base / "other"
+        (other / "projects/app/.git").mkdir(parents=True)
+        real_write_backup = onboard._write_backup
+
+        def repository_leaves(*args, **kwargs):
+            (other / "projects/app").rename(other / "elsewhere")
+            return real_write_backup(*args, **kwargs)
+
+        with mock.patch.object(onboard, "_write_backup", side_effect=repository_leaves):
+            self.assertIn(": projects/app. Nothing changed.", self.assert_unchanged("root", "set", str(other), rc=2))
+
+    @unittest.skipIf(os.name == "nt", "Windows has no named pipes in folders")
+    def test_root_set_refuses_a_checkout_that_a_review_would_refuse(self) -> None:
+        (self.ws.base / "other/projects/app").mkdir(parents=True)
+        os.mkfifo(self.ws.base / "other/projects/app/.git")
+        self.assertIn("projects/app", self.assert_unchanged("root", "set", str(self.ws.base / "other"), rc=2))
+
+    def test_a_root_renamed_only_in_case_is_a_change(self) -> None:
+        with mock.patch.object(onboard, "resolve_path", return_value=PureWindowsPath("C:/Code")):
+            self.assertFalse(onboard._same_root("C:/Code", self.ws.conf, PureWindowsPath("C:/code")))
+            self.assertTrue(onboard._same_root("C:/Code", self.ws.conf, PureWindowsPath("C:/Code")))
 
     def test_root_set_without_settings_points_to_the_first_step(self) -> None:
         rc, cap = run(["--config", str(self.ws.base / "none.toml"), "root", "set", str(self.ws.root)])
