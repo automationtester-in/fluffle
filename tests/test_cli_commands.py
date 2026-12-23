@@ -1769,6 +1769,20 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(self.ws.config().repos["projects/app"].profile, "fresh-team")
         self.assertEqual(self.ws.config().profiles["fresh-team"].limit, 9)
 
+    def test_the_move_hint_is_not_printed_for_a_profile_that_could_not_be_added(self) -> None:
+        repo = str(self.ws.root / "projects/app")
+        for profile, limit, message in (
+            ("TEAM-B", "3", "only by case"),
+            ("evidence", "3", "reserved"),
+            ("bad name", "3", "invalid profile name"),
+            ("fresh-team", "0", "positive integer"),
+        ):
+            with self.subTest(profile=profile), mock.patch.object(cli, "_has_terminal", return_value=False):
+                rc, cap = run(self.ws.argv("add", repo, "--profile", profile, "--limit", limit))
+            self.assertEqual(rc, 2)
+            self.assertIn(message, cap.errtext)
+            self.assertNotIn("profile add", cap.errtext)
+
     def test_a_closed_or_redirected_stdin_is_not_a_terminal(self) -> None:
         for stdin, expected in (
             (None, False),

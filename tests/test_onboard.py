@@ -1298,6 +1298,17 @@ class ConfigWriteTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "already exists; nothing was converted"):
             onboard.convert_legacy(legacy, target)
 
+    def test_a_conversion_with_a_missing_root_points_to_the_old_file(self) -> None:
+        home = self.base.resolve() / "old-home"
+        home.mkdir()
+        legacy = home / "profiles.conf"
+        legacy.write_text("root gone\n", encoding="utf-8")
+        with self.assertRaises(ConfigError) as caught:
+            onboard.convert_legacy(legacy, home / "config.toml")
+        self.assertIn(f"change root in {legacy} and run setup again", str(caught.exception))
+        self.assertNotIn("root set", str(caught.exception))
+        self.assertFalse((home / "config.toml").exists())
+
     @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
     def test_convert_legacy_keeps_relative_folders_of_a_symlinked_file(self) -> None:
         shared = self.base / "shared"
