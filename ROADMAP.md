@@ -135,7 +135,6 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   AC: a build from a tree with planted `.env`, `profiles.conf` and `state/` files ships none of
   them; `fluffle add --help` shows the new default.
   Docs: README, FEATURES, ARCHITECTURE, CHANGELOG, `profiles.conf.example`.
-
 - [x] **2.14 Settings in TOML (owner decision, 22 Dec 2026).** Settings move from the line-based
   `profiles.conf` to `~/.fluffle/config.toml`, written in a fixed, sorted order. Every save keeps the
   previous version under a timestamped name in `backups/`; Fluffle never deletes backups.
@@ -146,12 +145,18 @@ One pull request each, gate green, docs updated in the same pull request. Order 
   no backup; tests cover each path.
   Docs: README, CHANGELOG, FEATURES, ARCHITECTURE, SECURITY, DASHBOARD, USER-JOURNEYS,
   `config.example.toml`.
+- [x] **2.15 Nothing in the current folder runs on the host.** Fluffle can be started inside the
+  checkout under review. Its Python helpers imported modules from that folder first, and Windows
+  looks there first for programs such as `git`.
+  AC: a planted module does not run when a container is created; a test covers every place Fluffle
+  starts Python; a Windows test shows a planted program is not run.
+  Docs: SECURITY, CHANGELOG.
 
 ### 3. Publishing setup
 
 - [x] **3.1 Package metadata.** Add `[project.urls]` to `pyproject.toml`; `uv lock --check`
   passes.
-- [ ] **3.2 Repository settings.** GitHub private vulnerability reporting is on (done); the `pypi`
+- [x] **3.2 Repository settings.** GitHub private vulnerability reporting is on (done); the `pypi`
   environment is protected; a PyPI Trusted Publisher is registered for `publish.yml`.
 - [x] **3.3 CHANGELOG.** One `## 0.0.1 - YYYY-MM-DD` section, dated for the planned release day, replaces the pre-release
   sections, with no entry that contradicts current behavior.

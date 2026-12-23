@@ -46,6 +46,14 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   (`diff.external` or `diff.<driver>.command`) or cannot be read. Fluffle needs Git 2.31 or newer
   for this. Git LFS and other drivers from your global config still run inside the runner when
   CodeRabbit runs Git there.
+- Once the installed `fluffle` command has started, it does not run files from the current folder, which
+  can be a reviewed checkout. The Python helpers it starts leave the current folder off their import
+  path, and on Windows it turns off the lookup of programs such as `git` and `docker` there. This does
+  not cover:
+  - `python -m fluffle`, which makes Python itself import from the current folder.
+  - A `PATH` or `PYTHONPATH` of your own that includes the current folder (`.` or an empty entry).
+  - How your shell finds `fluffle`. Windows `cmd.exe` looks in the current folder first, so inside a
+    checkout you do not trust, use PowerShell or the full path to `fluffle`.
 - `fluffle review`, `fluffle upstream --repo`, and grouped requests refuse a checkout that contains
   the state folder, because the runner would mount every profile's sign-in and API key files with it.
 - Settings come from `--config`, `FLUFFLE_CONFIG`, or `~/.fluffle/config.toml`. Fluffle does not

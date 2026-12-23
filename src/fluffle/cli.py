@@ -24,6 +24,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from argcomplete import autocomplete, shellcode
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm
 from rich.table import Table
@@ -884,6 +885,7 @@ def _github_login() -> str:
 def _launch_worker(args: argparse.Namespace, config: Config, state: State, context: str, run_id: str) -> None:
     command = [
         sys.executable,
+        "-P",  # without it, -m imports from the current directory first, which can be the checkout under review
         "-m",
         "fluffle.cli",
         "--config",
@@ -983,6 +985,7 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
     # The dashboard's start button runs the same command line, so it uses the same config, state and context.
     prefix = [
         sys.executable,
+        "-P",  # without it, -m imports from the current directory first, which can be the checkout under review
         "-m",
         "fluffle",
         "--config",
@@ -1289,8 +1292,8 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     if backup is None:  # another command saved the same mapping while this one was asking
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{profile}[/].")
     else:
-        console.print(f"[green]Onboarded.[/] {rel} → {profile}. Saved in {config.config_file}.")
-        console.print(f"[dim]The previous settings are in {backup}.[/]")
+        console.print(f"[green]Onboarded.[/] {escape(rel)} → {profile}. Saved in {escape(str(config.config_file))}.")
+        console.print(f"[dim]The previous settings are in {escape(str(backup))}.[/]")
     login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
     if context:
         login_args += ["--docker-context", context]
@@ -1571,6 +1574,9 @@ def _first_run_repo(repo_arg: str) -> Path:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if os.name == "nt":  # pragma: no cover - Windows only: CreateProcess otherwise tries the current directory first
+        # The current directory can be the checkout under review, which must not supply git, docker or gh.
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     try:
         args = parse_argv(sys.argv[1:] if argv is None else argv)
         if args.command == "completion":
@@ -1596,14 +1602,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             config_file = _config_path(args)
             repo = _first_run_repo(args.repo)
             if not args.yes and not Confirm.ask(
-                f"No settings yet. Create {config_file} with root {repo.parent} and add this repository?",
+                escape(f"No settings yet. Create {config_file} with root {repo.parent} and add this repository?"),
                 default=True,
                 console=console,
             ):
                 console.print("[yellow]Cancelled. Nothing changed.[/]")
                 return EXIT_OK
             onboard.create_config(config_file, repo.parent, private_parent=config_file.parent == user_config_dir())
-            console.print(f"Created {config_file.resolve()} with root {repo.parent}.")
+            console.print(escape(f"Created {config_file.resolve()} with root {repo.parent}."))
         if args.command == "setup":
             return cmd_setup(args, context)
         if args.command == "archive":

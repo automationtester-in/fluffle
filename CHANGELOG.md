@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.1 - 2026-12-22
+## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of
 local Git checkouts in disposable Docker containers, with one profile per CodeRabbit account.
@@ -72,6 +72,8 @@ local Git checkouts in disposable Docker containers, with one profile per CodeRa
   `gpg.program` with `log.showSignature`, the pager, credential helpers), do not run in Fluffle's
   host Git calls or in the runner. A checkout or submodule that sets an external diff command, or
   whose Git config cannot be read, is refused.
+- Once started inside a checkout, the installed `fluffle` command does not run files from it: Fluffle's Python helpers do not
+  import modules from the current folder, and on Windows programs such as `git` are not looked up there.
 - `fluffle review` and `fluffle upstream --repo` refuse a checkout that contains the state folder,
   as grouped requests already did, so the runner never mounts other profiles' sign-ins.
 - `review`, `batch`, and grouped requests share one exit-code table (see
