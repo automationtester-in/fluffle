@@ -1020,7 +1020,9 @@ def make_handler(
                     if exact_repo:
                         self._json(400, {"error": "The saved checkout no longer exists. Choose a checkout again."})
                         return
-                    resolved_path = path.resolve()
+                    resolved_path = contained_path(current.root.resolve(), path)
+                    if resolved_path is None:
+                        raise ConfigError(f"repository must be inside the configured root: {current.root}")
                 if exact_repo and expected_checkout is None:
                     # A saved key can name a different checkout under a new root, so an exact rerun must
                     # carry the checkout the person confirmed.

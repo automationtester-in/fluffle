@@ -1872,6 +1872,15 @@ class GroupedEndpointTests(unittest.TestCase):
                 self.assertEqual(status, 400, body)
                 answers.add(body.decode("utf-8").replace(name, "NAME"))
             self.assertEqual(len(answers), 1, answers)
+        if os.name != "nt":  # Windows symlink creation can require Developer Mode
+            (outside / "link").symlink_to(outside / "plain", target_is_directory=True)
+        answers = set()
+        for name in (*names, "link"):
+            typed = str(outside / name)
+            status, body = self.srv.post("/api/start", {"profile": "team-a", "repo": typed, "expected_checkout": typed})
+            self.assertEqual(status, 400, body)
+            answers.add(json.loads(body)["error"])
+        self.assertEqual(answers, {f"repository must be inside the configured root: {self.ws.root}"})
         for endpoint in ("/api/suggest", "/api/owner-suggest"):
             answers = set()
             for name in names:
