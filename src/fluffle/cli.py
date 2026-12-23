@@ -513,7 +513,7 @@ def _load(args: argparse.Namespace) -> tuple[Config, State]:
     elif args.command == "dashboard" and args.serve and not config_path.exists():
         config = Config(config_path.resolve(), Path.cwd(), {}, {}, source_path=config_path.absolute())
     else:
-        raise ConfigError(_no_settings_message(config_path))
+        raise ConfigError(_no_settings_message(args, config_path))
     state_dir = (
         args.state_dir
         or (Path(os.environ["FLUFFLE_STATE_DIR"]) if os.environ.get("FLUFFLE_STATE_DIR") else None)
@@ -523,8 +523,9 @@ def _load(args: argparse.Namespace) -> tuple[Config, State]:
     return config, State(Path(state_dir).expanduser().resolve())
 
 
-def _no_settings_message(config_path: Path) -> str:
-    return f"no settings yet at {config_path}. Onboard a repository first: fluffle add <repo>"
+def _no_settings_message(args: argparse.Namespace, config_path: Path) -> str:
+    add = settings_command(config_path, "add <repo>") if args.config is not None else "fluffle add <repo>"
+    return f"no settings yet at {config_path}. Onboard a repository first: {add}"
 
 
 def user_state_dir(platform: str = os.name, env: Mapping[str, str] = os.environ) -> Path:
@@ -1608,6 +1609,7 @@ def cmd_map(args: argparse.Namespace, config: Config, state: State, context: str
     mapping = config.repos.get(rel)
     previous = mapping.profile if mapping is not None else None
     updated = onboard.set_mapping(config.config_file, str(repo), args.profile, previous)
+    rel = repo.relative_to(updated.root).as_posix()  # another command may have moved root to a folder above
     if previous == args.profile:
         console.print(Text(f"Nothing changed. {rel} already uses profile {previous}."), soft_wrap=True)
         return EXIT_OK
@@ -1666,7 +1668,7 @@ def cmd_root(args: argparse.Namespace) -> int:
     """Change root. Runs before the settings are loaded, because loading fails once the old root is gone."""
     settings = _config_path(args)
     if not settings.is_file():
-        raise ConfigError(_no_settings_message(settings))
+        raise ConfigError(_no_settings_message(args, settings))
     try:
         settings, root = resolve_path(settings.absolute()), resolve_path(args.path.expanduser().absolute())
     except (OSError, RuntimeError) as exc:

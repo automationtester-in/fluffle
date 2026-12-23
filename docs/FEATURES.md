@@ -176,6 +176,9 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - With an API key, the pinned CodeRabbit CLI receives it as `--api-key` inside the container. On
   a Linux host, other local users can read it from the process list while the review runs;
   `review` and `batch` print a warning there. Prefer browser sign-in on shared machines.
+- On Windows, Fluffle compares paths without case. If you turned on case sensitivity for a folder,
+  do not keep two folders there whose names differ only by case: a checkout in one can be taken for
+  the same path in the other.
 
 ## Optional review checks
 

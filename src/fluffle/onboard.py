@@ -538,8 +538,13 @@ def _resolves(root: Path, rel: str) -> bool:
 def _same_root(saved: object, config_file: Path, root: Path) -> bool:
     """True when the saved root setting, which may be relative or use ~, already leads to this resolved folder."""
     try:
-        # As text, because Windows paths compare equal after a rename that changes only the case.
-        return str(resolve_path(config_file.parent / Path(str(saved)).expanduser())) == str(root)
+        located = config_file.parent / Path(str(saved)).expanduser()
+        # A rename that changes only the case is a change. Compare text, because Windows paths ignore case, and
+        # compare the setting as written, because Windows resolves it to the new case.
+        written = os.path.abspath(located)
+        if written != str(root) and written.casefold() == str(root).casefold():
+            return False
+        return str(resolve_path(located)) == str(root)
     except (OSError, RuntimeError, ValueError):
         return False  # An unusable root is a reason to set another one.
 
@@ -579,8 +584,14 @@ def set_root(config_file: Path, root: Path) -> Config | None:
 
 def _refuse_changed_root(config: Config, expected_root: Path | None) -> None:
     """Under another root the same relative path is a different checkout than the person was shown."""
-    if expected_root is not None and config.root != expected_root:
+    # As text, because Windows paths ignore case even in a folder that is case-sensitive.
+    if expected_root is not None and str(config.root) != str(expected_root):
         raise ConfigError(f"the root folder changed to {config.root}. Nothing changed. Run this again.")
+
+
+def _root_check(config: Config) -> Callable[[], None]:
+    """A check for just before a save: root can be a symlink that was pointed elsewhere since it was read."""
+    return lambda: _refuse_changed_root(parse_config(config.config_file), config.root)
 
 
 def _refuse_case_twin(config: Config, profile: str) -> None:
@@ -627,7 +638,8 @@ def remove_mapping(config_file: Path, rel: str, *, expected_root: Path | None = 
             raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
         previous = config.repos[rel].profile
         _unmap(doc, rel)
-        return _write_config(config_file, original, render_settings(doc))[0], previous
+        updated = render_settings(doc)
+        return _write_config(config_file, original, updated, before_publish=_root_check(config))[0], previous
 
 
 def set_mapping(
@@ -766,7 +778,7 @@ def add_mapping(
             _refuse_case_twin(config, profile)
             doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
         _map(doc, rel, profile)
-        return _write_config(config_file, original, render_settings(doc))[1]
+        return _write_config(config_file, original, render_settings(doc), before_publish=_root_check(config))[1]
 
 
 def already_mapped_message(config: Config, rel: str, profile: str, limit: int | None = None) -> str:
