@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -21,7 +22,7 @@ from threading import Event, Lock
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
 from fluffle.gitenv import git_checkout_environment, harden
-from fluffle.state import State
+from fluffle.state import State, ensure_private_dir, pid_alive
 
 _LIMITS = {
     "max_parallel": (1, 16),
@@ -114,6 +115,22 @@ def onboarding(state: State) -> str:
         "usage_summary"
     ) or "No measurements yet. Time, CPU, RAM, tokens and cost appear after review."
     return f"{info} Last run: {last}"
+
+
+@contextmanager
+def scan_folder(state: State):
+    """A private folder for one set of checks, in the state folder because Docker already shares it.
+
+    A Mac's Docker often cannot read the system temporary folder. The system does not empty this one, so
+    each use first removes what a killed Fluffle process left behind.
+    """
+    root = ensure_private_dir(state.root / "scans")
+    for entry in root.iterdir():
+        owner = entry.name.partition("-")[0]
+        if owner.isdigit() and not pid_alive(int(owner)):
+            shutil.rmtree(entry, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=f"{os.getpid()}-", dir=root) as folder:
+        yield Path(folder).resolve()
 
 
 def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str] | None = None) -> list[str]:
@@ -366,6 +383,7 @@ class CheckSet:
         base: str | None = None,
         *,
         committed_head: str | None = None,
+        docker_host: str = docker.DEFAULT_SCANNER_HOST,
     ) -> dict:
         if not policy.images:
             return {}
@@ -378,8 +396,8 @@ class CheckSet:
             results = {name: {**row, "reused": True} for name, row in self.results.items()}
             if len(results) == len(policy.images):
                 return results
-            with tempfile.TemporaryDirectory() as tmp:
-                dest = Path(tmp) / "source"
+            with scan_folder(state) as tmp:
+                dest = tmp / "source"
                 dest.mkdir()
                 omitted = []
                 try:
@@ -442,6 +460,7 @@ class CheckSet:
                                 timeout=policy.timeout,
                                 cancellation=cancel,
                                 marker=ready,
+                                host=docker_host,
                             )
                             if rc == 130 and cancel is not None and cancel.is_set():
                                 row = {"status": "cancelled"}

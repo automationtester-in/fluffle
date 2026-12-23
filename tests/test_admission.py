@@ -65,16 +65,29 @@ class AdmissionTests(unittest.TestCase):
             marker = root / "admission-0.scanner"
             marker.write_text("fluffle-check-" + "c" * 32)
 
-            def fail_cleanup(_name: str) -> bool:
+            def fail_cleanup(_name: str, _host: str) -> bool:
                 event.set()
                 return False
 
             with mock.patch.object(admission.docker, "remove_scanner", side_effect=fail_cleanup) as remove:
                 with admission.admit(root, 16, 80, 100, event) as slot:
                     self.assertIsNone(slot)
-            remove.assert_called_once_with("fluffle-check-" + "c" * 32)
+            remove.assert_called_once_with("fluffle-check-" + "c" * 32, admission.docker.DEFAULT_SCANNER_HOST)
             self.assertTrue(marker.exists())
             self.assertFalse((root / "admission-1.lock").exists())
+
+    def test_cleanup_uses_the_docker_that_the_scanner_ran_on(self):
+        name, host = "fluffle-check-" + "d" * 32, "unix:///Users/you/.colima/default/docker.sock"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.object(admission.docker, "remove_scanner", return_value=True) as remove,
+            mock.patch.object(admission, "host_resources", return_value={"cpu_percent": 1, "available_mb": 500}),
+        ):
+            marker = Path(directory) / "admission-0.scanner"
+            marker.write_text(f"{name}\n{host}", encoding="utf-8")
+            with admission.admit(Path(directory), 1, 80, 100) as slot:
+                self.assertEqual(slot, marker)
+        remove.assert_called_once_with(name, host)
 
     def test_unconfirmed_cleanup_explains_wait_and_allows_stop(self):
         event = Event()

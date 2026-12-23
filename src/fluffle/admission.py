@@ -110,8 +110,11 @@ def admit(
                 held = candidate
                 marker = root / f"admission-{index}.scanner"
                 if marker.exists():
-                    if not docker.remove_scanner(marker.read_text(encoding="ascii")):
-                        reason = "scanner cleanup on the local Docker daemon"
+                    # Fluffle 0.0.1 recorded only the name, and always used the standard socket.
+                    name, _, host = marker.read_text(encoding="utf-8").partition("\n")
+                    host = host or docker.DEFAULT_SCANNER_HOST
+                    if not docker.remove_scanner(name, host):
+                        reason = f"scanner cleanup on the Docker daemon at {host}"
                         held.__exit__(None, None, None)
                         held = None
                         continue

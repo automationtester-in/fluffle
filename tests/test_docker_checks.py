@@ -12,6 +12,9 @@ from unittest.mock import patch
 
 from fluffle import docker
 
+HOST = docker.DEFAULT_SCANNER_HOST
+COLIMA = "unix:///Users/you/.colima/default/docker.sock"
+
 
 class FakeProcess:
     def __init__(self, output: bytes = b'{"ok":true}\n', *, running_once: bool = False) -> None:
@@ -96,6 +99,51 @@ class DockerCheckTests(unittest.TestCase):
         ):
             self.assertTrue(any(expected in arg for arg in command), expected)
         self.assertNotIn("DOCKER_HOST", popen.call_args.kwargs["env"])
+
+    def test_every_scanner_command_uses_the_selected_socket(self) -> None:
+        done = docker.subprocess.CompletedProcess([], 0, "")
+        with (
+            patch.object(docker.subprocess, "Popen", return_value=FakeProcess()) as popen,
+            patch.object(docker.subprocess, "run", return_value=done) as run,
+        ):
+            docker.run_check("a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=None, host=COLIMA)
+        for call in [*run.call_args_list, popen.call_args]:
+            self.assertEqual(call.args[0][3:5], ["--host", COLIMA])
+
+    def test_scanner_host_is_the_local_socket_of_the_selected_docker(self) -> None:
+        target = docker.DockerTarget(Path("/private/config"), "pinned")
+        fields = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+        for context, command in (
+            (None, ["docker", *fields]),
+            ("colima", ["docker", "--context", "colima", *fields, "colima"]),
+            (target, ["docker", "--config", str(target.config_dir), "--context", "pinned", *fields, "pinned"]),
+        ):
+            with (
+                self.subTest(context=context),
+                patch.dict(docker.os.environ, {"DOCKER_HOST": ""}),
+                patch.object(docker, "_run_captured") as run,
+            ):
+                run.return_value = docker.subprocess.CompletedProcess([], 0, COLIMA + "\n")
+                self.assertEqual(docker.scanner_host(context), COLIMA)
+                self.assertEqual(run.call_args.args[0], command)
+                for code, answer in ((0, "ssh://docker.example"), (0, ""), (0, COLIMA + "\nunix:///x"), (1, COLIMA)):
+                    run.return_value = docker.subprocess.CompletedProcess([], code, answer)
+                    self.assertEqual(docker.scanner_host(context), HOST)
+                for error in (docker.DockerError("no docker"), docker.subprocess.TimeoutExpired("docker", 10)):
+                    run.side_effect = error
+                    self.assertEqual(docker.scanner_host(context), HOST)
+
+    def test_scanner_host_follows_docker_host_unless_a_context_is_named(self) -> None:
+        with (
+            patch.dict(docker.os.environ, {"DOCKER_HOST": "unix:///run/user/1000/docker.sock"}),
+            patch.object(docker, "_run_captured") as run,
+        ):
+            self.assertEqual(docker.scanner_host(None), "unix:///run/user/1000/docker.sock")
+            run.assert_not_called()
+            run.return_value = docker.subprocess.CompletedProcess([], 0, COLIMA)
+            self.assertEqual(docker.scanner_host("colima"), COLIMA)
+            docker.os.environ["DOCKER_HOST"] = "tcp://docker.example:2376"
+            self.assertEqual(docker.scanner_host(None), HOST)
 
     def test_digest_and_missing_snapshot_validation(self) -> None:
         with self.assertRaises(docker.DockerError):
@@ -197,7 +245,7 @@ class DockerCheckTests(unittest.TestCase):
 
         def timeout(command, **kwargs):
             self.assertEqual(command[5], "create")
-            self.assertEqual(marker.read_text(), command[command.index("--name") + 1])
+            self.assertEqual(marker.read_text(), f"{command[command.index('--name') + 1]}\n{HOST}")
             raise docker.subprocess.TimeoutExpired("docker", kwargs["timeout"])
 
         for removed in (False, True):
@@ -214,12 +262,12 @@ class DockerCheckTests(unittest.TestCase):
             self.assertEqual(isinstance(error.exception, docker.CleanupPendingError), not removed)
             command = create.call_args.args[0]
             name = command[command.index("--name") + 1]
-            cleanup.assert_called_once_with(name, Path(command[2]))
+            cleanup.assert_called_once_with(name, HOST, Path(command[2]))
             start.assert_not_called()
             if removed:
                 self.assertFalse(marker.exists())
             else:
-                self.assertEqual(marker.read_text(), name)
+                self.assertEqual(marker.read_text(), f"{name}\n{HOST}")
                 marker.unlink()
 
     def test_cleanup_pending_preserves_slot_until_confirmed_absent(self):
@@ -233,21 +281,23 @@ class DockerCheckTests(unittest.TestCase):
             docker.run_check(
                 "a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=None, marker=marker
             )
-        name = marker.read_text()
+        name, _, host = marker.read_text().partition("\n")
+        self.assertEqual(host, HOST)
         failed = docker.subprocess.CompletedProcess([], 1)
         with patch.object(docker.subprocess, "run") as run:
-            self.assertFalse(docker.remove_scanner("other"))
+            self.assertFalse(docker.remove_scanner("other", HOST))
+            self.assertFalse(docker.remove_scanner(name, "tcp://docker.example:2376"))
             run.assert_not_called()
             run.side_effect = [failed, docker.subprocess.CompletedProcess([], 0, "existing")]
-            self.assertFalse(docker.remove_scanner(name))
+            self.assertFalse(docker.remove_scanner(name, HOST))
             run.side_effect = [failed, docker.subprocess.CompletedProcess([], 0, "")]
-            self.assertTrue(docker.remove_scanner(name))
+            self.assertTrue(docker.remove_scanner(name, HOST))
             self.assertEqual(run.call_args.args[0][1], "--config")
             self.assertEqual(run.call_args.args[0][:5], run.call_args_list[-2].args[0][:5])
             self.assertFalse(Path(run.call_args.args[0][2]).exists())
             self.assertEqual(run.call_args.args[0][-1], f"name=^/{name}$")
             run.side_effect = OSError()
-            self.assertFalse(docker.remove_scanner(name))
+            self.assertFalse(docker.remove_scanner(name, HOST))
 
     def test_timeout_forces_kill_when_wait_does_not_finish(self) -> None:
         process = FakeProcess(running_once=True)

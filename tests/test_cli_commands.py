@@ -1070,7 +1070,7 @@ class ReviewCommandTests(unittest.TestCase):
         ):
             rc, _ = run(self.ws.argv("review", str(repo), "--", "--committed", "--base-commit", head))
         self.assertEqual(rc, 0)
-        self.assertEqual(checks.call_args.kwargs, {"committed_head": head})
+        self.assertEqual(checks.call_args.kwargs["committed_head"], head)
 
     def test_policy_review_classifies_marker_only_docker_abort_as_interrupted(self) -> None:
         (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
