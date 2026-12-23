@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.1 - 2026-12-22
+## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of
 local Git checkouts in disposable Docker containers, with one profile per CodeRabbit account.
