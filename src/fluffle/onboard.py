@@ -529,7 +529,8 @@ def _resolves(root: Path, rel: str) -> bool:
     """True when a mapped repository is a Git checkout at exactly this place under root, as a review looks it up."""
     try:
         checkout = resolve_path(root / rel)
-        return checkout.as_posix() == (root / rel).as_posix() and (checkout / ".git").exists()
+        dot_git = checkout / ".git"
+        return checkout.as_posix() == (root / rel).as_posix() and (dot_git.is_dir() or dot_git.is_file())
     except (OSError, RuntimeError):
         return False
 
@@ -537,7 +538,8 @@ def _resolves(root: Path, rel: str) -> bool:
 def _same_root(saved: object, config_file: Path, root: Path) -> bool:
     """True when the saved root setting, which may be relative or use ~, already leads to this resolved folder."""
     try:
-        return resolve_path(config_file.parent / Path(str(saved)).expanduser()) == root
+        # As text, because Windows paths compare equal after a rename that changes only the case.
+        return str(resolve_path(config_file.parent / Path(str(saved)).expanduser())) == str(root)
     except (OSError, RuntimeError, ValueError):
         return False  # An unusable root is a reason to set another one.
 
@@ -559,15 +561,26 @@ def set_root(config_file: Path, root: Path) -> Config | None:
         config = parse_config(config_file, text=updated)
         if unchanged:
             return None
-        missing = sorted(rel for rel in config.repos if not _resolves(config.root, rel))
-        if missing:
-            raise ConfigError(
-                f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
-                "Nothing changed. Move them there first, or remove each mapping with "
-                f"`{settings_command(config_file, 'unmap REPO')}`. If the current root no longer exists, "
-                f"take them out of repos in {config_file} instead."
-            )
-        return _write_config(config_file, original, updated)[0]
+
+        def check_repositories() -> None:
+            missing = sorted(rel for rel in config.repos if not _resolves(config.root, rel))
+            if missing:
+                raise ConfigError(
+                    f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
+                    "Nothing changed. Move them there first, or remove each mapping with "
+                    f"`{settings_command(config_file, 'unmap REPO')}`. If the current root no longer exists, "
+                    f"take them out of repos in {config_file} instead."
+                )
+
+        check_repositories()
+        # Again just before the settings are replaced, because a folder can change while they are staged.
+        return _write_config(config_file, original, updated, before_publish=check_repositories)[0]
+
+
+def _refuse_changed_root(config: Config, expected_root: Path | None) -> None:
+    """Under another root the same relative path is a different checkout than the person was shown."""
+    if expected_root is not None and config.root != expected_root:
+        raise ConfigError(f"the root folder changed to {config.root}. Nothing changed. Run this again.")
 
 
 def _refuse_case_twin(config: Config, profile: str) -> None:
@@ -601,13 +614,15 @@ def _map(doc: dict, rel: str, profile: str) -> None:
     doc["profiles"][profile].setdefault("repos", []).append(rel)
 
 
-def remove_mapping(config_file: Path, rel: str) -> tuple[Config, str]:
+def remove_mapping(config_file: Path, rel: str, *, expected_root: Path | None = None) -> tuple[Config, str]:
     """Remove one repository mapping. The checkout, its reports and its profile stay.
 
-    Returns the settings and the profile the repository had when read under the lock.
+    Returns the settings and the profile the repository had when read under the lock. ``expected_root`` is the
+    root folder that ``rel`` was worked out from.
     """
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
+        _refuse_changed_root(config, expected_root)
         if rel not in config.repos:
             raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
         previous = config.repos[rel].profile
@@ -730,7 +745,7 @@ def add_mapping(
     Returns None if the repository is already mapped to this profile, otherwise the backup of the
     previous settings. Refuses to move a repository that is mapped to another profile, unless the
     person agreed to move it from that profile (``move_from``). ``expected_root`` is the root folder the
-    person was shown; under another root the same relative path is a different checkout.
+    person was shown.
     """
     _validate_profile(profile)
     _check_representable(rel)
@@ -738,8 +753,7 @@ def add_mapping(
     # read the same file and let the last write drop the other mapping.
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
-        if expected_root is not None and config.root != expected_root:
-            raise ConfigError(f"the root folder changed to {config.root}. Nothing changed. Run this again.")
+        _refuse_changed_root(config, expected_root)
         if rel in config.repos:
             current = config.repos[rel].profile
             if current == profile:
