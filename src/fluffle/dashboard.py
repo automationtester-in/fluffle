@@ -1020,9 +1020,9 @@ def make_handler(
                     if exact_repo:
                         self._json(400, {"error": "The saved checkout no longer exists. Choose a checkout again."})
                         return
-                    resolved_path = contained_path(current.root.resolve(), path)
-                    if resolved_path is None:
+                    if contained_path(current.root.resolve(), path) is None:
                         raise ConfigError(f"repository must be inside the configured root: {current.root}")
+                    resolved_path = path.resolve()
                 if exact_repo and expected_checkout is None:
                     # A saved key can name a different checkout under a new root, so an exact rerun must
                     # carry the checkout the person confirmed.
@@ -1034,18 +1034,14 @@ def make_handler(
                     self._json(400, {"error": "The selected checkout changed. Check the repository path again."})
                     return
                 if profile is None and fallback_profile:
-                    try:
-                        relative = resolved_path.relative_to(current.root.resolve()).as_posix()
-                    except ValueError:
-                        pass
-                    else:
-                        if (
-                            relative not in current.repos
-                            and fallback_checkout is not None
-                            and Path(fallback_checkout).is_absolute()
-                            and resolved_path == Path(fallback_checkout)
-                        ):
-                            profile = fallback_profile
+                    relative = resolved_path.relative_to(current.root.resolve()).as_posix()
+                    if (
+                        relative not in current.repos
+                        and fallback_checkout is not None
+                        and Path(fallback_checkout).is_absolute()
+                        and resolved_path == Path(fallback_checkout)
+                    ):
+                        profile = fallback_profile
                 sel = review.select_repo(current, str(resolved_path), profile)
             except (ConfigError, RuntimeError, ValueError) as exc:
                 self._json(400, {"error": str(exc)})
