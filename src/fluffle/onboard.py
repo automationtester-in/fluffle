@@ -805,9 +805,7 @@ def add_mapping(
         return _write_config(config_file, original, render_settings(doc), before_publish=check_checkout)[1]
 
 
-def already_mapped_message(
-    config: Config, rel: str, profile: str, limit: int | None = None, command: list[str] | None = None
-) -> str:
+def already_mapped_message(config: Config, rel: str, profile: str, limit: int, command: list[str] | None = None) -> str:
     """Say which profile a repository has and which commands move it to another one.
 
     ``limit`` is the hourly target asked for a profile that does not exist yet; its add command keeps it.
@@ -815,7 +813,11 @@ def already_mapped_message(
     """
     commands = [["map", str(config.root / rel), profile]]
     if profile not in config.profiles:
-        commands.insert(0, ["profile", "add", profile] + ([] if limit is None else ["--limit", str(limit)]))
+        # Refuse what 'profile add' would refuse, rather than print a command that cannot work.
+        _validate_profile(profile)
+        _refuse_case_twin(config, profile)
+        _check_limit(limit)
+        commands.insert(0, ["profile", "add", profile, "--limit", str(limit)])
     prefix = command or ["fluffle", "--config", str(config.config_file)]
     steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *step])}`" for step in commands)
     return (
