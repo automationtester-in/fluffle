@@ -4377,17 +4377,17 @@ function performRefresh() {
         });
         const answer = await Promise.race([response, timedOut]);
         const kept = historyAnchor();
-        if (kept && kept !== anchor && !answer.runs.some((run) => run.request_id === kept)) {
-          refreshActionWaiters.unshift(...waiters); // focus moved to a run this answer would remove, so ask again
+        // Ask again when the person asked for other runs meanwhile, or moved focus to a run this answer would remove.
+        if (choices !== runChoices
+            || (kept && kept !== anchor && !answer.runs.some((run) => run.request_id === kept))) {
+          refreshActionWaiters.unshift(...waiters);
           refreshRequested = true;
           continue;
         }
         DATA = withKnownDetails(answer, DATA.attempts);
         DATA.settings_observation = observation;
-        if (choices === runChoices) { // otherwise the person asked for something else, and the next answer shows it
-          runPage = DATA.history.page;
-          runPageChosen = false;
-        }
+        runPage = DATA.history.page;
+        runPageChosen = false;
         settingsRefreshGeneration++;
         succeeded = true;
         settingsConfirmed = !DATA.settings_error;

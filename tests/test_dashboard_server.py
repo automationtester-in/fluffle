@@ -7182,6 +7182,7 @@ const reply = async (data) => {
   $("f-q").oninput({target: {value: "topic"}});
   await reply(answer([27], 2));
   assert.deepEqual([runPage, last().page], [0, "0"]);
+  assert.equal(body.children[0].dataset.run, "run-5", "runs for the older question are not shown");
   await reply(answer([5], 0, 1));
 
   setSort("exit");
@@ -7734,6 +7735,17 @@ class HistoryPagingTests(unittest.TestCase):
                     self.ws.state.append_run({"request_id": f"run-{name}", "started_at_utc": "2026-02-02T00:00:00Z"})
                 self.assertEqual(self.ids(), ["last", "next", "cut", "0"])
                 self.assertEqual(self.ws.state.runs_csv.read_bytes().count(b"\n"), 5)
+
+    def test_a_header_that_was_cut_short_is_written_again(self) -> None:
+        self.add_runs(0)
+        header = self.ws.state.runs_csv.read_bytes()
+        for length in range(len(header) + 1):
+            with self.subTest(length=length):
+                self.ws.state.runs_csv.write_bytes(header[:length])
+                self.ws.state.append_run({"request_id": "run-next", "result": "success"})
+                self.assertTrue(self.ws.state.runs_csv.read_bytes().startswith(header))
+                self.assertEqual([row["result"] for row in self.ws.state.read_runs()], ["success"])
+                self.assertIsNotNone(self.ws.state.find_run("run-next"))
 
     def test_damage_that_an_earlier_version_left_does_not_hide_new_runs(self) -> None:
         cut = 'run-cut,2026-02-01T00:00:00Z,,team-a,"projects/a, '

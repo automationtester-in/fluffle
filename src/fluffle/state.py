@@ -428,16 +428,17 @@ class State:
         with file_lock(self.data_dir / ".runs.lock"):
             with self.runs_csv.open("a", encoding="utf-8", newline="") as fh:
                 writer = csv.DictWriter(fh, fieldnames=RUNS_HEADER)
-                if fh.tell() == 0:
+                header = (",".join(RUNS_HEADER) + "\r\n").encode()
+                saved = self.runs_csv.read_bytes()
+                if saved != header and header.startswith(saved):  # a new index, or one whose header was cut short
+                    fh.truncate(0)
                     writer.writeheader()
-                else:
-                    # End a line that a full disk cut short, or this run would become part of it. An open quote
-                    # can also be further up, where an earlier version added runs after it.
-                    saved = self.runs_csv.read_bytes()
-                    if _ends_in_open_quote(saved.decode("utf-8", errors="replace")):
-                        fh.write('"\r\n')
-                    elif not saved.endswith(b"\n"):
-                        fh.write("\r\n")
+                # End a line that a full disk cut short, or this run would become part of it. An open quote
+                # can also be further up, where an earlier version added runs after it.
+                elif _ends_in_open_quote(saved.decode("utf-8", errors="replace")):
+                    fh.write('"\r\n')
+                elif not saved.endswith(b"\n"):
+                    fh.write("\r\n")
                 writer.writerow({key: row.get(key, "") for key in RUNS_HEADER})
             restrict(self.runs_csv, 0o600)
 
