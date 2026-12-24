@@ -2028,7 +2028,7 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertIn("already uses profile team-a", self.assert_unchanged("map", "projects/app", "team-a", rc=0))
 
     def test_another_spelling_of_a_mapped_folder_is_the_same_repository(self) -> None:
-        self.ws.add_repo("projects/APP")  # the same folder on a disk that ignores case
+        # Only projects/app is on disk; a disk that ignores case answers for both spellings.
         with mock.patch.object(onboard.os.path, "samefile", return_value=True):
             text = self.assert_unchanged("add", "projects/APP", "--profile", "team-b", "--yes", rc=2)
             self.assertIn("'projects/app' is already mapped to profile 'team-a'", text)
