@@ -3364,7 +3364,7 @@ class RequestOutputTests(unittest.TestCase):
         with mock.patch.object(dashboard, "spawn", side_effect=handoff):
             rc, cap = self.start()
         self.assertEqual(rc, 1)
-        # The attempt could not be settled, so it is still pending and only Stop can settle it.
+        # The attempt could not be settled, so it is still pending. Stop settles it even if its owner seems alive.
         saved = json.loads(cap.text)
         command = [
             "fluffle",

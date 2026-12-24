@@ -954,7 +954,7 @@ def _detach_request(
                 state, manager.store, request_id, run_ids, message, worker_pid=owner.get("launch_pid")
             )
         except (OSError, ValueError):
-            # Retry refuses an attempt that is still pending, so say how to settle it.
+            # Retry can refuse this attempt while its recorded owner seems alive. Stop always settles a pending one.
             message = f"Could not launch the review worker or save that. Stop the attempts, then retry: {stop}"
         print(f"error: {message} ({_visible(exc)})", file=sys.stderr)
         code = EXIT_FAIL
