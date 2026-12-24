@@ -1215,6 +1215,8 @@ def make_handler(
                 "repository": rel,
                 "root": str(current.root),
                 "canonical_path": canonical_path,
+                # A request saved with another spelling of this folder still means this checkout.
+                "same_checkout": onboard.names_checkout(current.root, selected_text, repo),
                 "mapping_eligible": mapping_eligible,
                 "request_eligible": request_eligible,
                 "request_reason": ""
@@ -4174,7 +4176,7 @@ $("groups").addEventListener("click", async (event) => {
       if (draftAtStart !== groupDraftId || routeAtStart !== location.hash
           || navigationAtStart !== navigationGeneration) return;
       if (!check.valid) throw new Error(check.reason || "The checkout is no longer available.");
-      if (check.repository !== repo || check.root !== rootAtStart || (DATA.setup?.root || "") !== rootAtStart) {
+      if ((check.repository !== repo && !check.same_checkout) || check.root !== rootAtStart || (DATA.setup?.root || "") !== rootAtStart) {
         throw new Error("The repository root changed. Check this checkout again before starting a request.");
       }
       const pathError = newRequestPathError(repo, check.canonical_path);

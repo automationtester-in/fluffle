@@ -2072,6 +2072,16 @@ class SettingsCommandTests(unittest.TestCase):
                 ):
                     self.assertTrue(onboard._resolves(self.ws.root, "projects/APP"))
 
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_unmap_prefers_another_spelling_of_a_link_over_its_target(self) -> None:
+        (self.ws.root / "projects/link").symlink_to(self.ws.root / "projects/app")
+        self.ws.write_settings(self.ws.lines + "repo projects/LINK team-b\n")
+        with mock.patch.object(onboard.os.path, "samefile", return_value=True):
+            rc, cap = run(self.ws.argv("unmap", "projects/link"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertIn("Unmapped projects/LINK (was team-b).", cap.text)
+        self.assertEqual(list(self.ws.config().repos), ["projects/app"])
+
     def test_two_folders_that_differ_only_by_case_stay_two_repositories(self) -> None:
         config = self.ws.config()
         with mock.patch.object(onboard.os.path, "samefile", return_value=False):
@@ -2324,6 +2334,22 @@ class SettingsCommandTests(unittest.TestCase):
             self.assertIn(f"the folder {other} changed", self.assert_unchanged("root", "set", str(other), rc=2))
         with mock.patch.object(onboard, "resolve_path", side_effect=RuntimeError("symlink loop")):
             self.assertFalse(onboard._is_real_folder(self.ws.root))
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_root_set_refuses_a_folder_replaced_by_a_link_before_it_is_read(self) -> None:
+        chosen, other = self.ws.base / "chosen", self.ws.base / "other"
+        shutil.copytree(self.ws.root, chosen)
+        shutil.copytree(self.ws.root, other)
+        real_set_root = onboard.set_root
+
+        def after_the_folder_was_replaced(settings, root):
+            shutil.rmtree(chosen)
+            chosen.symlink_to(other)
+            return real_set_root(settings, root)
+
+        with mock.patch.object(onboard, "set_root", side_effect=after_the_folder_was_replaced):
+            text = self.assert_unchanged("root", "set", str(chosen), rc=2)
+        self.assertIn("chosen changed. Nothing changed.", text)
 
     def test_root_set_saves_the_new_name_after_a_rename_that_changes_only_the_case(self) -> None:
         renamed = self.ws.root.with_name(self.ws.root.name.swapcase())
@@ -2812,6 +2838,10 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             gh.assert_not_called()
             self.assertEqual(run([*argv, "--uncommitted", "--record-github-account"])[0], 0)
             self.assertEqual(store.return_value.create.call_args.kwargs["github_account"], "alice-example")
+            # The request gets the key the repository is mapped under, as in the dashboard.
+            with mock.patch.object(onboard, "mapped_key", return_value="projects/APP"):
+                self.assertEqual(run([*argv, "--base", "main"])[0], 0)
+            self.assertEqual(store.return_value.create.call_args.args[1], "projects/APP")
             gh.side_effect = onboard.GhError("sign in")
             self.assertEqual(run([*argv, "--uncommitted", "--record-github-account"])[0], 2)
             with mock.patch.object(cli, "_resolve_repo", return_value=self.ws.base):

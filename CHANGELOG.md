@@ -14,8 +14,8 @@
 - `fluffle add REPO --profile OTHER` on a mapped repository asks before moving it. Without a
   terminal, with `--yes`, or when declined, it changes nothing and prints the commands that move it,
   including `--limit` for a profile that does not exist yet.
-- On a disk that ignores case, every command treats another spelling of a folder as the same repository, and
-  `root set` saves the folder name as it is on disk.
+- On a disk that ignores case, every command treats another spelling of a folder under root as the same
+  repository, and `root set` saves the folder name as it is on disk.
 - `profile set-limit` and `unmap` report the value they replaced as read when saving, so a change
   another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
   and a repository outside the root or a missing root folder points to `fluffle root set`.
