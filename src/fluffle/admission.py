@@ -110,7 +110,7 @@ def admit(
                 held = candidate
                 marker = root / f"admission-{index}.scanner"
                 if marker.exists():
-                    # Fluffle 0.0.1 recorded only the name, and always used the standard socket.
+                    # A record without a socket means the standard one.
                     name, _, host = marker.read_text(encoding="utf-8").partition("\n")
                     host = host or docker.DEFAULT_SCANNER_HOST
                     if not docker.remove_scanner(name, host):

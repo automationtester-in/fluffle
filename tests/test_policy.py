@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from fluffle import admission, docker, policy, review
 from fluffle.config import ConfigError
+from fluffle.state import file_lock
 from tests.support import Workspace
 
 IMAGE = "sha256:" + "a" * 64
@@ -111,8 +112,9 @@ class PolicyTests(unittest.TestCase):
 
     def test_scan_copy_is_in_the_state_folder_and_leftovers_are_removed(self):
         scans = self.state.root / "scans"
-        for name in ("111-dead", "222-live", "notes"):
-            (scans / name).mkdir(parents=True)
+        for name in ("scan-dead", "scan-live", "notes"):
+            (scans / name / "source").mkdir(parents=True)
+        (scans / "scan-dead/.lock").touch()
         seen = []
 
         def check(image, mount, args, **kwargs):
@@ -120,7 +122,7 @@ class PolicyTests(unittest.TestCase):
             return 0, "[]", {}
 
         with (
-            patch.object(policy, "pid_alive", side_effect=lambda pid: pid == 222),
+            file_lock(scans / "scan-live/.lock"),
             patch.object(policy, "snapshot", return_value=["app.py"]),
             patch.object(docker, "run_check", side_effect=check),
         ):
@@ -128,7 +130,16 @@ class PolicyTests(unittest.TestCase):
         ((mount, host),) = seen
         self.assertTrue(mount.is_relative_to(scans.resolve()))
         self.assertEqual(host, "unix:///example.sock")
-        self.assertEqual(sorted(path.name for path in scans.iterdir()), ["222-live", "notes"])
+        self.assertEqual(sorted(path.name for path in scans.iterdir()), [".lock", "notes", "scan-live"])
+
+    def test_a_scan_folder_in_use_survives_another_run(self):
+        with policy.scan_folder(self.state) as first:
+            with policy.scan_folder(self.state) as second:
+                self.assertNotEqual(first, second)
+                self.assertTrue(first.is_dir())
+            self.assertFalse(second.exists())
+            self.assertTrue(first.is_dir())
+        self.assertFalse(first.exists())
 
     def test_stopped_profile_can_leave_a_busy_group(self):
         suite = policy.CheckSet()

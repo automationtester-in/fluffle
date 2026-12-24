@@ -122,11 +122,12 @@ wait, including a wait for another profile to finish shared checks. Stopping a
 waiting profile leaves the other profile running. Existing work continues during pressure. Per-check Docker limits are 1–32 CPUs,
 128–65536 MiB and 1–3600 seconds. CodeRabbit retains its own container settings.
 
-Fluffle records each scanner name and Docker socket in the private admission directory before
-asking Docker to create it. A timed-out create cannot start the scanner. A late
+Fluffle records each scanner name, and its Docker socket unless it is the standard one, in the private
+admission directory before asking Docker to create it. A timed-out create cannot start the scanner. A late
 create after an absence check can leave a stopped container on the daemon. If Docker cannot confirm removal, that slot stays
 reserved. The next attempt retries cleanup on the recorded socket before reusing
-the slot. Restore Docker access if reviews are waiting for cleanup. Stop still
+the slot. Fluffle knows a Docker daemon only by its socket. If you move a socket to a different daemon
+while cleanup is pending, remove the old `fluffle-check-*` container yourself. Restore Docker access if reviews are waiting for cleanup. Stop still
 cancels the wait.
 
 Review evidence includes elapsed time, check status, image ID for executed checks,

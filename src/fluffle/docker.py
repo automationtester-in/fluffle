@@ -860,7 +860,8 @@ def _created_scanner(command: list[str], name: str, marker: Path | None, timeout
     # container created after a client timeout or a crash. Only start on success.
     if marker is not None:
         pending = marker.with_suffix(".tmp")
-        pending.write_text(f"{name}\n{host}", encoding="utf-8")
+        # Fluffle 0.0.1 reads only a name and checks the standard socket. It keeps the slot if a socket follows.
+        pending.write_text(name if host == DEFAULT_SCANNER_HOST else f"{name}\n{host}", encoding="utf-8")
         pending.replace(marker)
     cleanup = True
     try:

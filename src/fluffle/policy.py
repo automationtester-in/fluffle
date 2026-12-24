@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -22,7 +22,7 @@ from threading import Event, Lock
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
 from fluffle.gitenv import git_checkout_environment, harden
-from fluffle.state import State, ensure_private_dir, pid_alive
+from fluffle.state import State, ensure_private_dir, file_lock
 
 _LIMITS = {
     "max_parallel": (1, 16),
@@ -122,15 +122,21 @@ def scan_folder(state: State):
     """A private folder for one set of checks, in the state folder because Docker already shares it.
 
     A Mac's Docker often cannot read the system temporary folder. The system does not empty this one, so
-    each use first removes what a killed Fluffle process left behind.
+    each use first removes what a killed Fluffle process left behind. The owner holds a lock on its folder,
+    which the system releases when the process ends. A process ID could be reused by another process.
     """
     root = ensure_private_dir(state.root / "scans")
-    for entry in root.iterdir():
-        owner = entry.name.partition("-")[0]
-        if owner.isdigit() and not pid_alive(int(owner)):
-            shutil.rmtree(entry, ignore_errors=True)
-    with tempfile.TemporaryDirectory(prefix=f"{os.getpid()}-", dir=root) as folder:
-        yield Path(folder).resolve()
+    with ExitStack() as stack:
+        # One process at a time, so nobody removes a new folder before its owner has locked it.
+        with file_lock(root / ".lock", timeout=60):
+            for entry in root.glob("scan-*"):
+                with suppress(TimeoutError), file_lock(entry / ".lock", timeout=0):
+                    shutil.rmtree(entry, ignore_errors=True)
+            # Another process can sweep this folder while it is being removed. The next use removes any rest.
+            folder = tempfile.TemporaryDirectory(prefix="scan-", dir=root, ignore_cleanup_errors=True)
+            path = Path(stack.enter_context(folder)).resolve()
+            stack.enter_context(file_lock(path / ".lock", timeout=0))
+        yield path
 
 
 def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str] | None = None) -> list[str]:

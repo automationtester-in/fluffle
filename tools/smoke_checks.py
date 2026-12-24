@@ -6,7 +6,6 @@ because Docker on a Mac may not share the system temporary folder.
 
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from fluffle import docker, policy
@@ -40,12 +39,13 @@ def exercise(root: Path, plan: policy.Policy, defect: bool, host: str) -> bool:
 
 
 if __name__ == "__main__":
-    selected = policy.load(State(Path(sys.argv[1])))
+    state = State(Path(sys.argv[1]))
+    selected = policy.load(state)
     if not selected or not selected.images or policy.PATCH_REVIEWERS.intersection(selected.images):
         sys.exit("Supply a state directory with a static scanner policy only.")
     docker_host = docker.scanner_host(sys.argv[2] if len(sys.argv) > 2 else None)
     passed = True
     for bad in (True, False):
-        with tempfile.TemporaryDirectory(prefix="smoke-", dir=Path(sys.argv[1]).resolve()) as directory:
-            passed &= exercise(Path(directory), selected, bad, docker_host)
+        with policy.scan_folder(state) as directory:
+            passed &= exercise(directory, selected, bad, docker_host)
     sys.exit(0 if passed else 1)

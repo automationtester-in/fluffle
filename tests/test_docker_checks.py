@@ -245,29 +245,40 @@ class DockerCheckTests(unittest.TestCase):
 
         def timeout(command, **kwargs):
             self.assertEqual(command[5], "create")
-            self.assertEqual(marker.read_text(), f"{command[command.index('--name') + 1]}\n{HOST}")
+            name, _, socket = marker.read_text().partition("\n")
+            self.assertEqual(name, command[command.index("--name") + 1])
+            self.assertEqual(socket, "" if command[4] == HOST else COLIMA)
             raise docker.subprocess.TimeoutExpired("docker", kwargs["timeout"])
 
-        for removed in (False, True):
+        # Fluffle 0.0.1 reads the whole record as the name, so the standard socket is left out.
+        for removed, host, record in ((False, HOST, ""), (False, COLIMA, f"\n{COLIMA}"), (True, HOST, None)):
             with (
-                self.subTest(removed=removed),
+                self.subTest(removed=removed, host=host),
                 patch.object(docker.subprocess, "Popen") as start,
                 patch.object(docker.subprocess, "run", side_effect=timeout) as create,
                 patch.object(docker, "remove_scanner", return_value=removed) as cleanup,
                 self.assertRaises(docker.DockerError if removed else docker.CleanupPendingError) as error,
             ):
                 docker.run_check(
-                    "a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=None, marker=marker
+                    "a" * 64,
+                    self.repo,
+                    [],
+                    cpus=1,
+                    memory_mb=256,
+                    timeout=5,
+                    cancellation=None,
+                    marker=marker,
+                    host=host,
                 )
             self.assertEqual(isinstance(error.exception, docker.CleanupPendingError), not removed)
             command = create.call_args.args[0]
             name = command[command.index("--name") + 1]
-            cleanup.assert_called_once_with(name, HOST, Path(command[2]))
+            cleanup.assert_called_once_with(name, host, Path(command[2]))
             start.assert_not_called()
             if removed:
                 self.assertFalse(marker.exists())
             else:
-                self.assertEqual(marker.read_text(), f"{name}\n{HOST}")
+                self.assertEqual(marker.read_text(), name + record)
                 marker.unlink()
 
     def test_cleanup_pending_preserves_slot_until_confirmed_absent(self):
@@ -281,8 +292,7 @@ class DockerCheckTests(unittest.TestCase):
             docker.run_check(
                 "a" * 64, self.repo, [], cpus=1, memory_mb=256, timeout=5, cancellation=None, marker=marker
             )
-        name, _, host = marker.read_text().partition("\n")
-        self.assertEqual(host, HOST)
+        name = marker.read_text()
         failed = docker.subprocess.CompletedProcess([], 1)
         with patch.object(docker.subprocess, "run") as run:
             self.assertFalse(docker.remove_scanner("other", HOST))
