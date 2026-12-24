@@ -109,10 +109,14 @@ class Config:
         try:
             return self.profiles[name]
         except KeyError:
-            raise ConfigError(
-                f"Unknown profile '{name}'. Run `{settings_command(self.config_file, 'list')}` to see configured "
-                f"profiles, or `{settings_command(self.config_file, f'profile add {_shell_quote(name)}')}` to add it."
-            ) from None
+            advice = f"Run `{settings_command(self.config_file, 'list')}` to see configured profiles"
+            twin = next((known for known in self.profiles if known.casefold() == name.casefold()), None)
+            if twin is not None:
+                advice = f"Use '{twin}', which differs only by case"
+            elif PROFILE_NAME.fullmatch(name) and name.casefold() not in RESERVED_PROFILE_NAMES:
+                add = settings_command(self.config_file, f"profile add {_shell_quote(name)}")
+                advice += f", or `{add}` to add it"
+            raise ConfigError(f"Unknown profile '{name}'. {advice}.") from None
 
 
 def check_profile_name(name: str, lineno: int = 0) -> None:

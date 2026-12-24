@@ -2089,6 +2089,12 @@ class SettingsCommandTests(unittest.TestCase):
         with mock.patch.object(onboard.os.path, "samefile", side_effect=FileNotFoundError):
             self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
         self.assertEqual(onboard.mapped_key(config, "projects/other"), "projects/other")
+        # Two entries stay two repositories even when one is a link to the other, so both are the same file.
+        with (
+            mock.patch.object(onboard.os.path, "samefile", return_value=True),
+            mock.patch.object(onboard.os, "listdir", return_value=["projects", "app", "APP"]),
+        ):
+            self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
 
     def test_a_home_folder_that_does_not_exist_is_a_settings_error(self) -> None:
         with mock.patch.object(onboard, "repository_path", side_effect=RuntimeError("no home folder")):
@@ -2100,6 +2106,9 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertIn("Unknown profile 'nobody'", text)
         self.assertIn(f"`{settings_command(self.ws.conf, 'profile add nobody')}`", text)
         self.assertIn("not a folder", self.assert_unchanged("map", "projects/none", "team-b", rc=2))
+        # Only a command that can work is suggested.
+        text = self.assert_unchanged("map", "projects/app", "TEAM-B", rc=2)
+        self.assertIn("Use 'team-b', which differs only by case.", text)
 
     def test_unmap_removes_the_mapping_and_keeps_the_profile(self) -> None:
         self.assertIn("Unmapped projects/app (was team-a).", self.assert_saved("unmap", "projects/app"))
