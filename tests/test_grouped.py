@@ -155,6 +155,15 @@ class GroupedTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "selected checkout changed"):
             self.coordinator.create(str(alias), ["team-a"], base=self.base, expected_checkout=expected)
 
+    def test_create_compares_the_checkout_with_is_checkout(self) -> None:
+        with (
+            patch.object(onboard, "is_checkout", return_value=False),
+            self.assertRaisesRegex(ConfigError, "selected checkout changed"),
+        ):
+            self.coordinator.create(
+                "projects/app", ["team-a"], base=self.base, expected_checkout=str(self.repo.resolve())
+            )
+
     def test_create_accepts_repository_under_an_unchanged_root(self) -> None:
         request, _ = self.coordinator.create(
             "projects/app", ["team-a"], base=self.base, expected_repository="projects/app"

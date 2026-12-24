@@ -50,7 +50,8 @@ fluffle setup           # create ~/.fluffle, offer to install or start a runtime
 `fluffle setup` checks Git, the `docker` command, and the Docker daemon. When something is
 missing it shows the install or start command for your system (Homebrew with Colima on macOS,
 apt or dnf on Linux, winget on Windows) and asks before running it. `--yes` runs them without
-asking. The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
+asking. Without a terminal, for example in CI, setup asks nothing and prints the commands instead.
+The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
 When everything passes, setup ends with `Fluffle is ready. Next step: fluffle add <repo>`, or
 `fluffle review <repo>` once a repository is mapped.
 

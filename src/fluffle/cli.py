@@ -51,6 +51,7 @@ from fluffle.config import (
     Config,
     ConfigError,
     _shell_quote,
+    legacy_document,
     legacy_message,
     legacy_settings,
     parse_config,
@@ -1419,6 +1420,10 @@ def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> b
         if not _has_terminal():
             print("[INFO] No terminal to ask on. Pass --yes to convert without a question.")
     if not convert:
+        try:
+            parse_legacy_config(legacy)
+        except ConfigError as exc:
+            print(f"[FAIL] {legacy} cannot be converted yet: {exc}")
         print(f"[FAIL] {legacy_message(legacy, settings, default=_is_default_settings(settings))}")
         return False
     try:
@@ -1442,11 +1447,11 @@ def _setup_answer(args: argparse.Namespace, question: str) -> bool:
 
 
 def _legacy_context(legacy: Path) -> str | None:
-    """The Docker context in old settings that were not converted. The conversion already reports unusable ones."""
+    """The Docker context in old settings that were not converted, also when another setting there is unusable."""
     try:
-        return parse_legacy_config(legacy).docker_context
-    except ConfigError:
-        return None
+        return legacy_document(legacy.read_text(encoding="utf-8")).get("context")
+    except (OSError, UnicodeDecodeError, ConfigError):
+        return None  # The conversion check already said what is wrong.
 
 
 def cmd_setup(args: argparse.Namespace, context: str | None) -> int:

@@ -2718,10 +2718,20 @@ class LegacySettingsTests(unittest.TestCase):
                 self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
         self.assertFalse(self.settings.exists())
 
-    def test_setup_check_with_unusable_old_settings_uses_the_active_docker_context(self) -> None:
-        self.legacy.write_text(f"root {self.ws.root}\ncontext colima\nprofile team-a many\n", encoding="utf-8")
-        self.assertEqual(run(["setup", "--check"])[0], 1)
-        self.assertIsNone(self.run_setup.call_args.kwargs["context"])
+    def test_setup_check_says_why_old_settings_cannot_be_converted(self) -> None:
+        # The context counts when only the root folder is gone. A line that cannot be read leaves the active context.
+        gone = self.ws.base / "gone"
+        for text, reason, context in (
+            (f"root {gone}\ncontext colima\n", str(gone), "colima"),
+            (f"root {self.ws.root}\ncontext colima\nprofile team-a many\n", "line 3: reviews-per-hour", None),
+        ):
+            with self.subTest(reason=reason):
+                self.legacy.write_text(text, encoding="utf-8")
+                rc, cap = run(["setup", "--check"])
+                self.assertEqual(rc, 1)
+                self.assertIn(f"[FAIL] {self.legacy} cannot be converted yet: ", cap.text)
+                self.assertIn(reason, cap.text)
+                self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
 
     def test_closing_the_input_at_the_question_declines_the_conversion(self) -> None:
         with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):

@@ -559,7 +559,7 @@ def names_checkout(root: Path, rel: str, checkout: Path) -> bool:
 
 
 def is_checkout(checkout: Path, expected: str | Path) -> bool:
-    """True when a resolved checkout is still the absolute path that was shown before."""
+    """True when a resolved checkout or root is still the absolute path that was shown before."""
     # As text, because Windows paths ignore case even in a folder that is case-sensitive.
     return Path(expected).is_absolute() and str(checkout) == str(Path(expected))
 
@@ -727,7 +727,7 @@ def set_mapping(
             # Config keeps only the resolved root, so re-resolve the root setting. Otherwise a root symlink
             # repointed during staging would pass the checkout check against the old root.
             current_settings = parse_config(config_file)
-            if str(current_settings.root) != str(config.root):  # as text, like is_checkout
+            if not is_checkout(current_settings.root, config.root):
                 raise ConfigError("The configured root changed. Check the repository again before saving its mapping.")
             validate_source()
             if validate_config is not None:
@@ -780,7 +780,7 @@ def ensure_config_root(config_file: Path, root: Path, *, create: bool | None = N
             if create:
                 raise ConfigError("The settings file already exists. Reload the dashboard before choosing a root.")
             config = parse_config(config_file)
-            if config.root.resolve() != root.resolve():
+            if not is_checkout(config.root.resolve(), root.resolve()):
                 raise ConfigError(f"The repository root is already configured as {config.root}.")
             return config
         if create is False:

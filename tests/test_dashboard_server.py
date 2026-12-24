@@ -2248,6 +2248,31 @@ assert.equal(elements["start-btn"].disabled, true, "settings recovery does not e
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["profile"], "team-a")
 
+    def test_starts_compare_paths_with_is_checkout(self) -> None:
+        # Path equality ignores case on Windows, so each comparison has to go through is_checkout.
+        checkout = str(self.ws.add_repo("projects/unmapped").resolve())
+        repo = {"repo": "projects/unmapped", "profile": "team-a"}
+        root = {"expected_root": str(self.ws.root.resolve())}
+        fallback = {"repo": "projects/unmapped", "fallback_profile": "team-b", "fallback_checkout": checkout}
+        grouped = {"repo": "projects/unmapped", "profiles": ["team-a"], "base": "main"}
+        srv = Server(self, self.ws, command_prefix=["fluffle-cmd"], grouped=mock.Mock())
+        with (
+            mock.patch.object(onboard, "is_checkout", return_value=False),
+            mock.patch.object(dashboard, "spawn") as spawn,
+        ):
+            for path, body, message in (
+                ("/api/start", {**repo, **root}, "root changed"),
+                ("/api/start", {**repo, "expected_checkout": checkout}, "selected checkout changed"),
+                ("/api/start", fallback, "projects/unmapped"),
+                ("/api/requests", {**grouped, **root}, "root changed"),
+                ("/api/requests", {**grouped, "exact_repo": True, "expected_checkout": checkout}, "checkout changed"),
+            ):
+                with self.subTest(path=path, message=message):
+                    status, answer = srv.post(path, body)
+                    self.assertEqual(status, 400, answer)
+                    self.assertIn(message, json.loads(answer)["error"])
+        spawn.assert_not_called()
+
     def test_start_uses_fallback_for_an_unmapped_repository(self) -> None:
         self.ws.add_repo("projects/unmapped")
         srv = Server(self, self.ws, command_prefix=["fluffle-cmd"])

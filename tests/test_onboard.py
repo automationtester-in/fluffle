@@ -566,6 +566,28 @@ class ConfigWriteTests(unittest.TestCase):
                 with self.subTest(shown=shown):
                     self.assertIs(onboard.is_checkout(PureWindowsPath("C:/code/app"), shown), same)
 
+    def test_saves_compare_the_checkout_and_the_root_with_is_checkout(self) -> None:
+        # Path equality ignores case on Windows, so each comparison has to go through is_checkout.
+        checkout = (self.root / "app").resolve()
+        shown = parse_config(self.conf).root
+        real = onboard.is_checkout
+        for changed, message in ((checkout, "The checkout changed"), (shown, "configured root changed")):
+            with (
+                self.subTest(changed=changed),
+                mock.patch.object(
+                    onboard,
+                    "is_checkout",
+                    side_effect=lambda one, two, changed=changed: one != changed and real(one, two),
+                ),
+                self.assertRaisesRegex(ConfigError, message),
+            ):
+                onboard.set_mapping(self.conf, "app", "team", None, expected_checkout=str(checkout))
+        with (
+            mock.patch.object(onboard, "is_checkout", return_value=False),
+            self.assertRaisesRegex(ConfigError, "already configured"),
+        ):
+            onboard.ensure_config_root(self.conf, shown)
+
     def test_roots_that_differ_only_in_case_are_different(self) -> None:
         config = mock.Mock(root=PureWindowsPath("C:/code"))
         onboard._refuse_changed_root(config, PureWindowsPath("C:/code"))
