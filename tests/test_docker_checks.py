@@ -9,11 +9,13 @@ import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import unquote
 
 from fluffle import docker
 
 HOST = docker.DEFAULT_SCANNER_HOST
 COLIMA = "unix:///Users/you/.colima/default/docker.sock"
+ACCENTED = "unix:///Users/you/é/docker.sock"
 
 
 class FakeProcess:
@@ -247,11 +249,16 @@ class DockerCheckTests(unittest.TestCase):
             self.assertEqual(command[5], "create")
             name, _, socket = marker.read_text().partition("\n")
             self.assertEqual(name, command[command.index("--name") + 1])
-            self.assertEqual(socket, "" if command[4] == HOST else COLIMA)
+            self.assertEqual(unquote(socket), "" if command[4] == HOST else command[4])
             raise docker.subprocess.TimeoutExpired("docker", kwargs["timeout"])
 
         # Fluffle 0.0.1 reads the whole record as the name, so the standard socket is left out.
-        for removed, host, record in ((False, HOST, ""), (False, COLIMA, f"\n{COLIMA}"), (True, HOST, None)):
+        for removed, host, record in (
+            (False, HOST, ""),
+            (False, COLIMA, f"\n{COLIMA}"),
+            (False, ACCENTED, "\nunix:///Users/you/%C3%A9/docker.sock"),
+            (True, HOST, None),
+        ):
             with (
                 self.subTest(removed=removed, host=host),
                 patch.object(docker.subprocess, "Popen") as start,

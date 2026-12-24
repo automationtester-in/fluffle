@@ -77,14 +77,14 @@ class AdmissionTests(unittest.TestCase):
             self.assertFalse((root / "admission-1.lock").exists())
 
     def test_cleanup_uses_the_docker_that_the_scanner_ran_on(self):
-        name, host = "fluffle-check-" + "d" * 32, "unix:///Users/you/.colima/default/docker.sock"
+        name, host = "fluffle-check-" + "d" * 32, "unix:///Users/you/é/a b%20c/docker.sock"
         with (
             tempfile.TemporaryDirectory() as directory,
             mock.patch.object(admission.docker, "remove_scanner", return_value=True) as remove,
             mock.patch.object(admission, "host_resources", return_value={"cpu_percent": 1, "available_mb": 500}),
         ):
             marker = Path(directory) / "admission-0.scanner"
-            marker.write_text(f"{name}\n{host}", encoding="utf-8")
+            marker.write_text(f"{name}\nunix:///Users/you/%C3%A9/a%20b%2520c/docker.sock", encoding="ascii")
             with admission.admit(Path(directory), 1, 80, 100) as slot:
                 self.assertEqual(slot, marker)
         remove.assert_called_once_with(name, host)

@@ -132,6 +132,27 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(host, "unix:///example.sock")
         self.assertEqual(sorted(path.name for path in scans.iterdir()), [".lock", "notes", "scan-live"])
 
+    def test_a_folder_that_vanishes_during_the_sweep_is_not_an_error(self):
+        leftover = self.state.root / "scans/scan-gone"
+        leftover.mkdir(parents=True)
+
+        def lock(path, timeout=10):
+            if path.parent == leftover:
+                raise FileNotFoundError(path)
+            return file_lock(path, timeout)
+
+        with patch.object(policy, "file_lock", side_effect=lock), policy.scan_folder(self.state) as folder:
+            self.assertTrue(folder.is_dir())
+
+    def test_an_unavailable_scan_folder_fails_only_the_checks(self):
+        with (
+            patch.object(policy, "scan_folder", side_effect=TimeoutError("busy")),
+            patch.object(docker, "run_check") as check,
+        ):
+            row = policy.CheckSet().run(self.plan, self.state, self.repo, None, False)["ruff"]
+        self.assertEqual(row, {"status": "failed", "reason": "snapshot unavailable"})
+        check.assert_not_called()
+
     def test_a_scan_folder_in_use_survives_another_run(self):
         with policy.scan_folder(self.state) as first:
             with policy.scan_folder(self.state) as second:

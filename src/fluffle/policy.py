@@ -128,9 +128,10 @@ def scan_folder(state: State):
     root = ensure_private_dir(state.root / "scans")
     with ExitStack() as stack:
         # One process at a time, so nobody removes a new folder before its owner has locked it.
-        with file_lock(root / ".lock", timeout=60):
+        with file_lock(root / ".lock"):
             for entry in root.glob("scan-*"):
-                with suppress(TimeoutError), file_lock(entry / ".lock", timeout=0):
+                # The lock is refused while the owner works, or the folder vanishes as the owner removes it.
+                with suppress(OSError), file_lock(entry / ".lock", timeout=0):
                     shutil.rmtree(entry, ignore_errors=True)
             # Another process can sweep this folder while it is being removed. The next use removes any rest.
             folder = tempfile.TemporaryDirectory(prefix="scan-", dir=root, ignore_cleanup_errors=True)
@@ -402,11 +403,11 @@ class CheckSet:
             results = {name: {**row, "reused": True} for name, row in self.results.items()}
             if len(results) == len(policy.images):
                 return results
-            with scan_folder(state) as tmp:
-                dest = tmp / "source"
-                dest.mkdir()
+            with ExitStack() as stack:
                 omitted = []
                 try:
+                    dest = stack.enter_context(scan_folder(state)) / "source"
+                    dest.mkdir()
                     files = snapshot(repo, dest, include_untracked, omitted)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     return {

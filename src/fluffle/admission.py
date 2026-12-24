@@ -11,6 +11,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
+from urllib.parse import unquote
 
 from . import docker
 from .state import ensure_private_dir, file_lock
@@ -111,8 +112,8 @@ def admit(
                 marker = root / f"admission-{index}.scanner"
                 if marker.exists():
                     # A record without a socket means the standard one.
-                    name, _, host = marker.read_text(encoding="utf-8").partition("\n")
-                    host = host or docker.DEFAULT_SCANNER_HOST
+                    name, _, host = marker.read_text(encoding="ascii").partition("\n")
+                    host = unquote(host) or docker.DEFAULT_SCANNER_HOST
                     if not docker.remove_scanner(name, host):
                         reason = f"scanner cleanup on the Docker daemon at {host}"
                         held.__exit__(None, None, None)
