@@ -9,7 +9,11 @@ admission control and Docker measurements alone. Invalid settings stop dispatch.
 
 ## Build and enable
 
-Use a trusted Fluffle source checkout on Linux with the local Docker socket. Inspect
+Use a trusted Fluffle source checkout on Linux or macOS. Scanners run on the Docker that
+your reviews use (`--docker-context`, `FLUFFLE_DOCKER_CONTEXT`, or `context` in the settings
+file), through its local Unix socket, so Colima works without extra links. Build the images on
+that same Docker: with Colima, add `--context colima` (or `colima-<profile>`) after `docker`.
+A remote Docker is never used for scanners; Fluffle then uses `/var/run/docker.sock`. Inspect
 the recipes and rules before building. Each command uses a dedicated build context.
 Builds use the network. Scans run offline.
 
@@ -55,7 +59,8 @@ opengrep = "sha256:<pattern image ID>"
 Run `fluffle check-config` to validate syntax and show limits and the last run.
 This does not check images or start a review. To verify installed static scanners,
 run `uv run --locked python tools/smoke_checks.py ~/.fluffle/state` from the source
-checkout with a static-only policy. This uses synthetic inputs and temporary state.
+checkout with a static-only policy. Add the Docker context as a second argument if reviews
+use one. This uses synthetic inputs in a temporary folder inside the state folder.
 Inspect any unexpected findings before updating the clean fixture as advisories evolve.
 
 ## Scope and trust
@@ -65,6 +70,9 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   outside a selected diff. It excludes Git history, symlinks and submodule contents.
   A live checkout can change during copying. Use a grouped request to freeze inputs.
   Snapshots require POSIX descriptor-relative access and have a 10,000 file and 128 MiB limit.
+  The copy is in `scans/` in the state folder, which Docker must already share for reviews.
+  Fluffle deletes it after the checks. The next run of offline checks
+  deletes any copy that a killed process left. If you turn the checks off, delete `scans/` yourself.
 - The [basic image](../tools/offline-checks/README.md) checks Python (Ruff and Bandit),
   shell scripts by extension (ShellCheck), workflow YAML (zizmor) and current files
   for secrets (Gitleaks). [OpenGrep and Semgrep](../tools/pattern-checks/README.md)
@@ -75,7 +83,7 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
 - [Dependency images](../tools/dependency-checks/README.md) contain database snapshots.
   Record each verified refresh date as an unquoted UTC date in the policy. Fluffle trusts
   the operator's date. Missing, future or older-than-seven-day dates downgrade successful
-  scans to partial. OSV starts on supported Python manifests. Trivy also looks for secrets
+  scans to partial. OSV starts on supported Python manifests, and also reads npm lock files in the same project. Trivy also looks for secrets
   and misconfigurations. Some checks need additional databases or online access.
 - [Local PR-Agent](../tools/local-pr-agent/README.md) and
   [Aider](../tools/local-aider/README.md) are experimental. Enable each explicitly
@@ -94,8 +102,8 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   applies to the weights you put in the image; check it before commercial use.
 - Each scanner receives one read-only mount under /scan, no credentials or network,
   a read-only root, 64 MiB temporary storage and 128 PIDs. The process runs as UID
-  65532 without capabilities or privilege escalation. The runner uses the local
-  Unix socket with an empty private Docker client configuration and never pulls.
+  65532 without capabilities or privilege escalation. The runner uses the selected Docker's
+  local Unix socket with an empty private Docker client configuration and never pulls.
   Docker container logging is disabled. Fluffle captures attached stdout directly. No reviewed build commands or test suites run.
   Common scanner configuration files are removed before static checks. Review the images,
   dependencies and baked rules independently. Image IDs establish identity only.
@@ -115,11 +123,12 @@ wait, including a wait for another profile to finish shared checks. Stopping a
 waiting profile leaves the other profile running. Existing work continues during pressure. Per-check Docker limits are 1–32 CPUs,
 128–65536 MiB and 1–3600 seconds. CodeRabbit retains its own container settings.
 
-Fluffle records each scanner name in the private admission directory before
-asking Docker to create it. A timed-out create cannot start the scanner. A late
+Fluffle records each scanner name, and its Docker socket unless it is the standard one, in the private
+admission directory before asking Docker to create it. A timed-out create cannot start the scanner. A late
 create after an absence check can leave a stopped container on the daemon. If Docker cannot confirm removal, that slot stays
-reserved. The next attempt retries cleanup on the local socket before reusing
-the slot. Restore Docker access if reviews are waiting for cleanup. Stop still
+reserved. The next attempt retries cleanup on the recorded socket before reusing
+the slot. Fluffle knows a Docker daemon only by its socket. If you move a socket to a different daemon
+while cleanup is pending, remove the old `fluffle-check-*` container yourself. Restore Docker access if reviews are waiting for cleanup. Stop still
 cancels the wait.
 
 Review evidence includes elapsed time, check status, image ID for executed checks,

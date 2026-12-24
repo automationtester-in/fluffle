@@ -3,8 +3,9 @@
 The [policy guide](../../docs/SCANNERS.md) gives the build and activation commands.
 The Dockerfile pins the Trivy 0.69.3 and OSV-Scanner 2.7.1 image indexes by digest.
 Only the build retrieves data. Trivy stores its vulnerability database under
-`/opt/trivy/db`. OSV uses a synthetic Python requirement to populate
-`/opt/osv/osv-scalibr/PyPI/all.zip`. Other ecosystems and the Trivy Java database
+`/opt/trivy/db`. OSV uses a synthetic Python requirement and npm lock file to populate
+`/opt/osv/osv-scalibr/PyPI/all.zip` and `/opt/osv/osv-scalibr/npm/all.zip`, so projects that
+mix Python and JavaScript work. Other ecosystems and the Trivy Java database
 are outside this fixture. Check partial or failed scans before relying on results.
 
 Refresh at least weekly. Rebuild both targets with `--no-cache` in this directory,

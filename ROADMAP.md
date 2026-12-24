@@ -282,6 +282,9 @@ Live model validation and prompt injection testing remain open.
   changed-line filtering. Use pinned tools and trusted rules, read-only inputs, no
   repository scripts, no network or credentials for offline scans, bounded resources,
   and explicit database freshness. Verify each tool with clean and defective fixtures.
+- [x] **Offline checks on macOS with Colima.** Use the Docker selected for reviews and keep the
+  scan copy where that Docker can read it. AC: tests cover the socket choice, cleanup after a
+  crash and leftover copies; eight scanners pass the synthetic controls on a Mac with Colima.
 - [ ] **Additional reviewers.** Integrate PR-Agent and assess RoboRev, Kodus, Vercel
   OpenReview and Aider under the same policy. Gate hosted access, model costs and
   fallback choices on explicit configuration. Keep credentials outside evidence and
