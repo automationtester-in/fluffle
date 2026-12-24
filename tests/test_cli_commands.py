@@ -2002,13 +2002,27 @@ class SettingsCommandTests(unittest.TestCase):
         self.ws.conf.write_text(onboard.render_settings(settings), encoding="utf-8")
         real_set_mapping = onboard.set_mapping
 
-        def after_root_moved_up(*args):
+        def after_root_moved_up(*args, **kwargs):
             self.ws.conf.write_text(self.before, encoding="utf-8")
-            return real_set_mapping(*args)
+            return real_set_mapping(*args, **kwargs)
 
         with mock.patch.object(onboard, "set_mapping", side_effect=after_root_moved_up):
             text = self.assert_saved("map", str(self.ws.root / "projects/fresh"), "team-b")
         self.assertIn("Mapped projects/fresh to team-b.", text)
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_map_refuses_a_folder_that_became_a_link_to_another_checkout(self) -> None:
+        folder = self.ws.add_repo("projects/fresh")
+        other = self.ws.add_repo("projects/other")
+        real_set_mapping = onboard.set_mapping
+
+        def after_the_folder_was_replaced(*args, **kwargs):
+            shutil.rmtree(folder)
+            folder.symlink_to(other)
+            return real_set_mapping(*args, **kwargs)
+
+        with mock.patch.object(onboard, "set_mapping", side_effect=after_the_folder_was_replaced):
+            self.assertIn("The checkout changed.", self.assert_unchanged("map", "projects/fresh", "team-b", rc=2))
 
     def test_map_to_the_same_profile_changes_nothing(self) -> None:
         self.assertIn("already uses profile team-a", self.assert_unchanged("map", "projects/app", "team-a", rc=0))
@@ -2213,6 +2227,16 @@ class SettingsCommandTests(unittest.TestCase):
         self.before = onboard.render_settings(settings)
         self.ws.conf.write_text(self.before, encoding="utf-8")
         self.assertIn("root is already", self.assert_unchanged("root", "set", str(self.ws.root), rc=0))
+
+    def test_root_set_repairs_an_empty_or_missing_root(self) -> None:
+        # An empty relative path would lead to the settings folder itself, so choosing that folder must still save.
+        for broken in ('root = ""\n', ""):
+            with self.subTest(broken=broken):
+                self.ws.conf.write_text(broken, encoding="utf-8")
+                rc, cap = run(self.ws.argv("root", "set", str(self.ws.base)))
+                self.assertEqual(rc, 0, cap.errtext)
+                self.assertIn("Set root to ", cap.text)
+                self.assertTrue(self.ws.config().root.samefile(self.ws.base))
 
     def test_root_set_replaces_a_root_that_cannot_be_resolved(self) -> None:
         with mock.patch.object(onboard, "resolve_path", side_effect=RuntimeError("symlink loop")):

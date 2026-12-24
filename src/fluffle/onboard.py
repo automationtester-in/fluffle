@@ -590,8 +590,10 @@ def _is_real_folder(folder: Path) -> bool:
 
 def _same_root(saved: object, config_file: Path, root: Path) -> bool:
     """True when the saved root setting, which may be relative or use ~, already leads to this resolved folder."""
+    if not isinstance(saved, str) or not saved:
+        return False  # Loading refuses a missing or empty root, so it needs saving even from inside this folder.
     try:
-        located = config_file.parent / Path(str(saved)).expanduser()
+        located = config_file.parent / Path(saved).expanduser()
         # A rename that changes only the case is a change. Compare text, because Windows paths ignore case, and
         # compare the setting as written, because Windows resolves it to the new case.
         written = os.path.abspath(located)
