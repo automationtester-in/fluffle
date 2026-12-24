@@ -2013,6 +2013,28 @@ class SettingsCommandTests(unittest.TestCase):
     def test_map_to_the_same_profile_changes_nothing(self) -> None:
         self.assertIn("already uses profile team-a", self.assert_unchanged("map", "projects/app", "team-a", rc=0))
 
+    def test_another_spelling_of_a_mapped_folder_is_the_same_repository(self) -> None:
+        self.ws.add_repo("projects/APP")  # the same folder on a disk that ignores case
+        with mock.patch.object(onboard.os.path, "samefile", return_value=True):
+            text = self.assert_unchanged("add", "projects/APP", "--profile", "team-b", "--yes", rc=2)
+            self.assertIn("'projects/app' is already mapped to profile 'team-a'", text)
+            text = self.assert_saved("map", "projects/APP", "team-b")
+        self.assertIn("Mapped projects/app to team-b (was team-a).", text)
+        self.assertEqual({rel: row.profile for rel, row in self.ws.config().repos.items()}, {"projects/app": "team-b"})
+
+    def test_two_folders_that_differ_only_by_case_stay_two_repositories(self) -> None:
+        config = self.ws.config()
+        with mock.patch.object(onboard.os.path, "samefile", return_value=False):
+            self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
+        with mock.patch.object(onboard.os.path, "samefile", side_effect=FileNotFoundError):
+            self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
+        self.assertEqual(onboard.mapped_key(config, "projects/other"), "projects/other")
+
+    def test_a_home_folder_that_does_not_exist_is_a_settings_error(self) -> None:
+        with mock.patch.object(onboard, "repository_path", side_effect=RuntimeError("no home folder")):
+            for args in (("map", "~nobody/x", "team-b"), ("unmap", "~nobody/x")):
+                self.assertIn("cannot resolve ~nobody/x: no home folder", self.assert_unchanged(*args, rc=2))
+
     def test_map_refuses_an_unknown_profile_and_a_missing_checkout(self) -> None:
         text = self.assert_unchanged("map", "projects/app", "nobody", rc=2)
         self.assertIn("Unknown profile 'nobody'", text)
@@ -2043,6 +2065,16 @@ class SettingsCommandTests(unittest.TestCase):
         shutil.rmtree(self.ws.root / "projects/app")
         self.assert_saved("unmap", str(self.ws.root / "projects/app"))
         self.assertEqual(self.ws.config().repos, {})
+
+    def test_unmap_of_a_deleted_checkout_here_leaves_the_same_name_under_root(self) -> None:
+        self.ws.add_repo("app")
+        self.assert_saved("map", "app", "team-b")
+        shutil.rmtree(self.ws.root / "projects/app")
+        with contextlib.chdir(self.ws.root / "projects"):
+            rc, cap = run(self.ws.argv("unmap", "app"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertIn("Unmapped projects/app (was team-a).", cap.text)
+        self.assertEqual(list(self.ws.config().repos), ["app"])
 
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_unmap_finds_a_mapping_listed_by_a_symlink_name(self) -> None:
@@ -2238,6 +2270,16 @@ class SettingsCommandTests(unittest.TestCase):
         self.ws.root.rename(renamed)
         self.assertIn(f"Set root to {renamed}.", self.assert_saved("root", "set", str(renamed)))
         self.assertEqual(onboard.load_document(self.ws.conf.read_text(encoding="utf-8"))["root"], str(renamed))
+
+    def test_root_is_saved_as_it_is_spelled_on_disk(self) -> None:
+        root = self.ws.root.resolve()
+        typed = root.with_name(root.name.swapcase())
+        with mock.patch.object(onboard.os.path, "samefile", return_value=True):
+            self.assertEqual(onboard.spelled_on_disk(typed), root)
+        with mock.patch.object(onboard.os.path, "samefile", return_value=False):
+            self.assertEqual(onboard.spelled_on_disk(typed), typed)
+        with mock.patch.object(onboard.os, "listdir", side_effect=PermissionError):
+            self.assertEqual(onboard.spelled_on_disk(typed), typed)
 
     def test_a_root_renamed_only_in_case_is_a_change(self) -> None:
         with mock.patch.object(onboard, "resolve_path", return_value=PureWindowsPath("C:/Code")):
