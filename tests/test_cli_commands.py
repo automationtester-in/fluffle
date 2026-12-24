@@ -2096,6 +2096,16 @@ class SettingsCommandTests(unittest.TestCase):
         ):
             self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
 
+    def test_windows_folders_that_differ_only_by_case_stay_two_repositories(self) -> None:
+        config = self.ws.config()
+        with mock.patch.object(
+            onboard, "spelled_on_disk", side_effect=lambda path, root: PureWindowsPath("C:/code") / path.name
+        ):
+            self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
+            for name, same in (("app", True), ("APP", False)):
+                checkout = PureWindowsPath("C:/code") / name
+                self.assertIs(onboard.names_checkout(config.root, "projects/app", checkout), same)
+
     def test_a_home_folder_that_does_not_exist_is_a_settings_error(self) -> None:
         with mock.patch.object(onboard, "repository_path", side_effect=RuntimeError("no home folder")):
             for args in (("map", "~nobody/x", "team-b"), ("unmap", "~nobody/x")):
