@@ -3196,8 +3196,10 @@ class RequestOutputTests(unittest.TestCase):
         argv = launched.call_args.args[0]
         self.assertEqual(argv[-6:], ["_execute", request_id, *run_ids, "--await-launch", "--wait"])
         self.assertIn("-P", argv)
-        self.assertIn(f"fluffle request show {request_id}", cap.errtext)
-        self.assertIn(f"fluffle request stop {request_id}", cap.errtext)
+        # The printed commands keep the settings, state and Docker context, so they work when pasted.
+        for action in ("show", "stop"):
+            command = ["fluffle", *self.ws.argv("--docker-context", "active-ctx", "request", action, request_id)]
+            self.assertIn(" ".join(_shell_quote(part) for part in command), cap.errtext)
         log_path, worker = next(reversed(dashboard._LAUNCHES.values()))
         # The printed attempts name the worker that owns them, not this command.
         self.assertEqual([row["launch_pid"] for row in saved["runs"]], [worker.pid, worker.pid])
@@ -3235,6 +3237,17 @@ class RequestOutputTests(unittest.TestCase):
         self.assertEqual(row["status"], "failure")
         self.assertIn("Could not launch the review worker", row["reason"])
         self.assertEqual(printed["runs"], [row])
+
+    def test_an_unreadable_record_during_the_handoff_is_a_launch_failure(self) -> None:
+        def handoff(_argv, _log_dir, *, on_start):
+            self.enterContext(mock.patch.object(RequestStore, "runs", side_effect=ValueError("damaged")))
+            raise ValueError("damaged record")
+
+        with mock.patch.object(dashboard, "spawn", side_effect=handoff):
+            rc, cap = self.start()
+        self.assertEqual(rc, 1)
+        self.assertIn("Could not launch the review worker. Retry the attempt. (damaged record)", cap.errtext)
+        self.assertEqual(len(json.loads(cap.text)["runs"]), 1)
 
     def test_a_worker_that_dies_during_the_handoff_settles_its_attempts(self) -> None:
         worker = 2**22 + 1  # above the largest process ID, so it is not running

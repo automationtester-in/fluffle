@@ -939,9 +939,9 @@ def _detach_request(
     try:
         with state.transition():
             dashboard.spawn(argv, state.root / "launches", on_start=hand_over)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         message = "Could not launch the review worker. Retry the attempt."
-        with suppress(OSError):  # the message matters more than recording it, so it is printed anyway
+        with suppress(OSError, ValueError):  # the message matters more than recording it, so it is printed anyway
             # The worker can die after it became the owner and before it got permission to start.
             dashboard.settle_worker_failure(
                 state, manager.store, request_id, run_ids, message, worker_pid=owner.get("launch_pid")
@@ -949,11 +949,11 @@ def _detach_request(
         print(f"error: {message} ({_visible(exc)})", file=sys.stderr)
         code = EXIT_FAIL
     else:
-        print(
-            f"Reviews run in the background. Follow them: fluffle request show {request_id}\n"
-            f"Stop them: fluffle request stop {request_id}",
-            file=sys.stderr,
+        command = [*_same_command(manager.config, state, manager.context), "request"]
+        show, stop = (
+            " ".join(_shell_quote(part) for part in [*command, action, request_id]) for action in ("show", "stop")
         )
+        print(f"Reviews run in the background. Follow them: {show}\nStop them: {stop}", file=sys.stderr)
         code = EXIT_OK
     # stdout holds only the JSON, so a script can read it. The saved attempts name the worker that owns them now.
     try:

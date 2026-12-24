@@ -536,9 +536,9 @@ Optional scanners run without network access. An optional model reviewer sends c
 model endpoint is; that provider's terms then apply.
 
 Locally, Fluffle keeps reports, logs, saved changes, the quota ledger, and sign-ins under the state
-folder (default `~/.fluffle/state`). Logs older than seven days are removed the next time a review finishes (dashboard launch logs,
-the next time the dashboard starts a review); `fluffle prune` removes
-older reports and saved inputs.
+folder (default `~/.fluffle/state`). Logs older than seven days are removed the next time a review finishes
+(launch logs, the next time the dashboard or `request start --detach` starts a review);
+`fluffle prune` removes older reports and saved inputs.
 
 Each profile signs in to its own CodeRabbit account. Use only accounts you are entitled to use, and
 follow [CodeRabbit's terms](https://www.coderabbit.ai/legal/terms-of-service), its

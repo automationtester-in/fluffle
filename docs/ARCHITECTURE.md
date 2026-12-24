@@ -303,12 +303,14 @@ resolve their original reports.
 The CLI and dashboard use the same coordinator. CodeRabbit profiles keep
 separate authentication, quota checks, and results. One run can be refused,
 stopped, or retried while the others continue. A retry adds an attempt with its
-own run ID. Dashboard workers, and the worker that `request start --detach` leaves behind, wait for a start signal until the request store
-records their PID. They then read the settings file once, so an edit saved before that read sets the
-runner limits and hourly target for the whole attempt. A foreground `request start` uses the
-settings it loaded at the start. When Fluffle finds a dead launcher it can settle an
-unclaimed attempt. A grouped worker creates its container before starting it
-by ID. Before the daemon probe, Fluffle snapshots the selected Docker context,
+own run ID. Dashboard workers, and the worker that `request start --detach` leaves
+behind, wait for a start signal until the request store records their PID. They
+then read the settings file once, so an edit saved before that read sets the
+runner limits and hourly target for the whole attempt. A foreground
+`request start` uses the settings it loaded at the start. When Fluffle finds a
+dead launcher it can settle an unclaimed attempt. A grouped worker creates its
+container before starting it by ID.
+Before the daemon probe, Fluffle snapshots the selected Docker context,
 including TLS material, into a private config directory for that attempt. Build,
 start, stop, and recovery commands use that snapshot. Fluffle keeps it until
 Docker confirms cleanup. Fluffle records the create helper's PID before it can
