@@ -64,7 +64,7 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
     dot_git = repo / ".git"
     if not (dot_git.is_dir() or dot_git.is_file()):
         raise ConfigError(f"not a Git repository: {repo}")
-    rel = repo.relative_to(config.root).as_posix()
+    rel = onboard.repository_key(config, repo)
     mapping = config.repos.get(rel)
     if mapping is None and not profile_override:
         raise ConfigError(

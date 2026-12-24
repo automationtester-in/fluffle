@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from fluffle import cli, dashboard, docker, onboard, policy, review
-from fluffle.config import ConfigError, _shell_quote, settings_command
+from fluffle.config import ConfigError, _shell_quote, settings_command, spelled_on_disk
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, State, utc_iso
 from tests.support import Workspace, toml_path, toml_settings
@@ -2036,6 +2036,29 @@ class SettingsCommandTests(unittest.TestCase):
         self.assertIn("Mapped projects/app to team-b (was team-a).", text)
         self.assertEqual({rel: row.profile for rel, row in self.ws.config().repos.items()}, {"projects/app": "team-b"})
 
+    def test_every_command_accepts_another_spelling_and_saves_the_one_on_disk(self) -> None:
+        self.ws.add_repo("projects/fresh")
+        # Only projects/app and projects/fresh are on disk; a disk that ignores case answers for both spellings.
+        with mock.patch.object(onboard.os.path, "samefile", return_value=True):
+            self.assertEqual(review.select_repo(self.ws.config(), "projects/APP").profile, "team-a")
+            self.assertIn("Mapped projects/fresh to team-b.", self.assert_saved("map", "projects/FRESH", "team-b"))
+            self.assertEqual(review.select_repo(self.ws.config(), "projects/Fresh").rel, "projects/fresh")
+            rc, cap = run(self.ws.argv("unmap", "projects/FRESH"))
+        self.assertEqual(rc, 0, cap.errtext)
+        self.assertIn("Unmapped projects/fresh (was team-b).", cap.text)
+
+    def test_a_mapping_saved_with_another_spelling_keeps_working(self) -> None:
+        self.ws.write_settings(self.ws.lines.replace("repo projects/app team-a", "repo projects/APP team-a"))
+        config = self.ws.config()
+        with mock.patch.object(onboard.os.path, "samefile", return_value=True):
+            for spelling in ("projects/app", "projects/APP"):
+                selection = review.select_repo(config, spelling)
+                self.assertEqual((selection.rel, selection.profile), ("projects/APP", "team-a"))
+            updated = onboard.set_mapping(
+                self.ws.conf, "projects/app", "team-b", "team-a", expected_repository="projects/APP"
+            )
+        self.assertEqual({rel: row.profile for rel, row in updated.repos.items()}, {"projects/APP": "team-b"})
+
     def test_two_folders_that_differ_only_by_case_stay_two_repositories(self) -> None:
         config = self.ws.config()
         with mock.patch.object(onboard.os.path, "samefile", return_value=False):
@@ -2299,11 +2322,11 @@ class SettingsCommandTests(unittest.TestCase):
         root = self.ws.root.resolve()
         typed = root.with_name(root.name.swapcase())
         with mock.patch.object(onboard.os.path, "samefile", return_value=True):
-            self.assertEqual(onboard.spelled_on_disk(typed), root)
+            self.assertEqual(spelled_on_disk(typed), root)
         with mock.patch.object(onboard.os.path, "samefile", return_value=False):
-            self.assertEqual(onboard.spelled_on_disk(typed), typed)
+            self.assertEqual(spelled_on_disk(typed), typed)
         with mock.patch.object(onboard.os, "listdir", side_effect=PermissionError):
-            self.assertEqual(onboard.spelled_on_disk(typed), typed)
+            self.assertEqual(spelled_on_disk(typed), typed)
 
     def test_a_root_renamed_only_in_case_is_a_change(self) -> None:
         with mock.patch.object(onboard, "resolve_path", return_value=PureWindowsPath("C:/Code")):
@@ -2645,7 +2668,7 @@ class DispatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             rc, cap = run(["--config", str(Path(tmp) / "none.toml"), "list"])
         self.assertEqual(rc, 2)
-        self.assertIn("none.toml add <repo>", cap.errtext)
+        self.assertIn(settings_command(Path(tmp) / "none.toml", "add <repo>"), cap.errtext)
 
     def test_settings_context_is_used_when_no_flag_is_given(self) -> None:
         ws = Workspace(self)

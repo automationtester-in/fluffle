@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -38,6 +37,8 @@ from fluffle.config import (
     render_settings,
     resolve_path,
     safe_repository_key,
+    same_folder,
+    same_name,
     settings_command,
 )
 from fluffle.gitenv import git_checkout_environment
@@ -227,40 +228,18 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     return root / raw
 
 
-def _same_name(one: str, other: str) -> bool:
-    """True when a disk that ignores case or accent encoding could treat these names as one."""
-    return unicodedata.normalize("NFC", one).casefold() == unicodedata.normalize("NFC", other).casefold()
-
-
-def _same_folder(one: Path, other: Path) -> bool:
-    try:
-        return os.path.samefile(one, other)
-    except OSError:
-        return False
-
-
 def mapped_key(config: Config, rel: str) -> str:
     """The key this repository is already mapped under, else rel. On a disk that ignores case, both spell one folder."""
     if rel not in config.repos:
         for key in config.repos:
-            if _same_name(key, rel) and _same_folder(config.root / key, config.root / rel):
+            if same_name(key, rel) and same_folder(config.root / key, config.root / rel):
                 return key
     return rel
 
 
-def spelled_on_disk(folder: Path) -> Path:
-    """The same folder, with each name as its parent folder lists it."""
-    spelled = Path(folder.anchor)
-    for name in folder.parts[1:]:
-        try:
-            names = os.listdir(spelled)
-        except OSError:
-            names = [name]
-        if name not in names:
-            twins = (item for item in names if _same_name(item, name) and _same_folder(spelled / item, spelled / name))
-            name = next(twins, name)
-        spelled /= name
-    return spelled
+def repository_key(config: Config, checkout: Path) -> str:
+    """The key of a checkout inside root: the one it is mapped under, else its path under root as on disk."""
+    return mapped_key(config, checkout.relative_to(config.root).as_posix())
 
 
 def has_git_marker(folder: Path) -> bool:
@@ -486,7 +465,7 @@ def _check_checkout(config: Config, repo: str, expected_path: Path | None, expec
     checkout = resolve_repo(config.root, repo, config_file=config.config_file)
     if expected_path is not None and (not expected_path.is_absolute() or checkout != expected_path):
         raise ConfigError("The checkout changed. Check the repository again before saving its mapping.")
-    if expected_repository is not None and checkout.relative_to(config.root).as_posix() != expected_repository:
+    if expected_repository is not None and repository_key(config, checkout) != expected_repository:
         raise ConfigError("The repository key changed. Check the repository again before saving its mapping.")
     return checkout
 
@@ -739,10 +718,9 @@ def set_mapping(
                 validate_config(current_settings)
             _check_checkout(config, repo, expected_path, expected_repository)
 
-        rel = checkout.relative_to(config.root).as_posix()
+        rel = repository_key(config, checkout)
         if rel == ".":
             raise ConfigError("This repository is the configured root and cannot be mapped.")
-        rel = mapped_key(config, rel)
         _check_representable(rel)
         current = config.repos.get(rel)
         current_profile = current.profile if current else None

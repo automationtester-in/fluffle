@@ -8,6 +8,7 @@ import re
 import shlex
 import stat
 import tomllib
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -155,8 +156,37 @@ def resolve_path(path: Path) -> Path:
         return path.resolve()
 
 
+def same_name(one: str, other: str) -> bool:
+    """True when a disk that ignores case or accent encoding could treat these names as one."""
+    return unicodedata.normalize("NFC", one).casefold() == unicodedata.normalize("NFC", other).casefold()
+
+
+def same_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def spelled_on_disk(folder: Path, start: Path | None = None) -> Path:
+    """The same folder, with each name below start (default: the drive) as its parent folder lists it."""
+    spelled = start or Path(folder.anchor)
+    for name in folder.relative_to(spelled).parts:
+        try:
+            names = os.listdir(spelled)
+        except OSError:
+            names = [name]
+        if name not in names:
+            twins = (item for item in names if same_name(item, name) and same_folder(spelled / item, spelled / name))
+            name = next(twins, name)
+        spelled /= name
+    return spelled
+
+
 def contained_path(root: Path, path: Path) -> Path | None:
     """The real location of path if that is root or inside it, else None. ``root`` is already resolved.
+
+    Names below root are spelled as on disk, so every command gives one folder one repository key.
 
     Call this before looking at a path from a request, so an answer never says what exists outside root.
     """
@@ -164,7 +194,7 @@ def contained_path(root: Path, path: Path) -> Path | None:
     # CodeQL knows the prefix comparison as a containment check. is_relative_to then refuses root-other for root.
     if not real.startswith(str(root)) or not Path(real).is_relative_to(root):
         return None
-    return Path(real)
+    return spelled_on_disk(Path(real), root)
 
 
 SETTINGS_FILE_NAME = "config.toml"

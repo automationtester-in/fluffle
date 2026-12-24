@@ -3559,6 +3559,26 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertTrue(self.ws.state.cancel_requested(rid))
 
+    def test_another_spelling_is_checked_and_saved_under_the_key_the_page_lists(self) -> None:
+        for listed, typed in (("projects/app", "projects/APP"), ("projects/APP", "projects/app")):
+            with self.subTest(listed=listed), mock.patch.object(onboard.os.path, "samefile", return_value=True):
+                self.ws.write_settings(self.ws.lines.replace("repo projects/app team-a", f"repo {listed} team-a"))
+                checked = json.loads(self.srv.request("GET", f"/api/suggest?{urlencode({'repo': typed})}")[1])
+                self.assertEqual((checked["repository"], checked["mapping"]), (listed, "team-a"))
+                status, body = self.srv.post(
+                    "/api/setup/mapping",
+                    {
+                        "repo": typed,
+                        "profile": "team-b",
+                        "previous": checked["mapping"],
+                        "canonical_path": checked["canonical_path"],
+                        "repository": checked["repository"],
+                    },
+                )
+                self.assertEqual(status, 200, body)
+                saved = {rel: row.profile for rel, row in self.ws.config().repos.items()}
+                self.assertEqual(saved, {listed: "team-b"})
+
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_mapping_detects_a_checkout_alias_changed_after_inspection(self) -> None:
         self.ws.add_repo("projects/other")
