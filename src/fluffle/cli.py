@@ -56,6 +56,7 @@ from fluffle.config import (
     parse_config,
     resolve_path,
     settings_command,
+    spelled_on_disk,
 )
 from fluffle.request_store import RequestStore
 from fluffle.state import (
@@ -1511,7 +1512,7 @@ def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
 
 def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     repo = _resolve_repo(config, args.repo)
-    rel = onboard.mapped_key(config, repo.relative_to(config.root).as_posix())
+    rel = onboard.repository_key(config, repo)
     existing = config.repos.get(rel)
     if existing is not None and args.profile in (None, existing.profile):
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{existing.profile}[/].")
@@ -1610,12 +1611,12 @@ def _print_saved(config: Config, message: str) -> None:
 
 def cmd_map(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     repo = _resolve_repo(config, args.repo)
-    rel = onboard.mapped_key(config, repo.relative_to(config.root).as_posix())
+    rel = onboard.repository_key(config, repo)
     mapping = config.repos.get(rel)
     previous = mapping.profile if mapping is not None else None
     updated = onboard.set_mapping(config.config_file, str(repo), args.profile, previous, expected_checkout=str(repo))
     # Another command may have moved root to a folder above.
-    rel = onboard.mapped_key(updated, repo.relative_to(updated.root).as_posix())
+    rel = onboard.repository_key(updated, repo)
     if previous == args.profile:
         console.print(Text(f"Nothing changed. {rel} already uses profile {previous}."), soft_wrap=True)
         return EXIT_OK
@@ -1630,10 +1631,10 @@ def _mapped_key(config: Config, arg: str) -> str:
     """
     located = onboard.locate_repo(config.root, arg, Path.cwd())
     # A deleted checkout is not found from here, so look for its mapping here before one with this name under root.
-    for place in (Path.cwd() / onboard.repository_path(arg), located):
-        for key in _keys_for(config, place):
-            if key in config.repos:
-                return key
+    keys = [*_keys_for(config, Path.cwd() / onboard.repository_path(arg)), *_keys_for(config, located)]
+    for key in (*keys, *(onboard.mapped_key(config, key) for key in keys)):  # an exact name first
+        if key in config.repos:
+            return key
     raise ConfigError(
         f"{located} is not mapped to a profile. Nothing changed. "
         f"Run `{settings_command(config.config_file, 'list --no-auth-check')}` to see mapped repositories."
@@ -1685,7 +1686,7 @@ def cmd_root(args: argparse.Namespace) -> int:
         raise ConfigError(_no_settings_message(args, settings))
     try:
         settings = resolve_path(settings.absolute())
-        root = onboard.spelled_on_disk(resolve_path(args.path.expanduser().absolute()))
+        root = spelled_on_disk(resolve_path(args.path.expanduser().absolute()))
     except (OSError, RuntimeError) as exc:
         raise ConfigError(f"cannot resolve {args.path}: {exc}") from None
     updated = onboard.set_root(settings, root)

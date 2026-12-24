@@ -800,7 +800,7 @@ def make_handler(
                         )
                         return
                     if expected_repository is None:
-                        expected_repository = resolved_checkout.relative_to(current.root.resolve()).as_posix()
+                        expected_repository = onboard.repository_key(current, resolved_checkout)
                 if repo != repo.strip() and not exact_checkout:
                     trimmed_repo = repo.strip()
                     try:
@@ -1034,7 +1034,7 @@ def make_handler(
                     self._json(400, {"error": "The selected checkout changed. Check the repository path again."})
                     return
                 if profile is None and fallback_profile:
-                    relative = resolved_path.relative_to(current.root.resolve()).as_posix()
+                    relative = onboard.repository_key(current, resolved_path)
                     if (
                         relative not in current.repos
                         and fallback_checkout is not None
@@ -1200,8 +1200,8 @@ def make_handler(
                 except (ValueError, RuntimeError):
                     self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                     return
-            rel = repo.relative_to(current.root).as_posix()
-            mapped = current.repos.get(onboard.mapped_key(current, rel))
+            rel = onboard.repository_key(current, repo)
+            mapped = current.repos.get(rel)
             try:
                 safe_repository_key(rel)
                 valid_key = True
@@ -1249,8 +1249,8 @@ def make_handler(
             except (ValueError, RuntimeError) as exc:
                 self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                 return
-            rel = repo.relative_to(current.root).as_posix()
-            mapped = current.repos.get(onboard.mapped_key(current, rel))
+            rel = onboard.repository_key(current, repo)
+            mapped = current.repos.get(rel)
             if mapped is not None:
                 self._json(
                     200,
