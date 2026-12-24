@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import quote
 
 from .config import DEFAULT_RUNNER_LIMITS, RunnerLimits
 
@@ -797,27 +798,52 @@ _CHECK_OUTPUT_LIMIT = 1_048_576
 _CHECK_STATS_INTERVAL = 1.0
 
 
-def _scanner_docker_base(config_dir: Path) -> list[str]:
+DEFAULT_SCANNER_HOST = "unix:///var/run/docker.sock"
+
+
+def scanner_host(context: DockerContext) -> str:
+    """The local Unix socket of the Docker a review uses, such as the one Colima keeps in its own folder.
+
+    Scanners stay on this machine, so a remote or unknown endpoint gives the standard local socket.
+    """
+    if not context and os.environ.get("DOCKER_HOST"):
+        host = os.environ["DOCKER_HOST"]
+    else:
+        name = context.context if isinstance(context, DockerTarget) else context
+        command = [*_base(context), "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
+        try:
+            found = _run_captured([*command, *([name] if name else [])], timeout=10)
+        except (subprocess.TimeoutExpired, DockerError):
+            return DEFAULT_SCANNER_HOST
+        host = found.stdout.strip() if found.returncode == 0 else ""
+    return host if host.startswith("unix:///") and host.isprintable() else DEFAULT_SCANNER_HOST
+
+
+def _scanner_docker_base(config_dir: Path, host: str) -> list[str]:
     """Run scanner lifecycle commands with an empty, private Docker client config."""
-    return ["docker", "--config", str(config_dir), "--host", "unix:///var/run/docker.sock"]
+    return ["docker", "--config", str(config_dir), "--host", host]
 
 
 def _scanner_env() -> dict[str, str]:
     return {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
 
 
-def remove_scanner(name: str, config_dir: Path | None = None) -> bool:
+def remove_scanner(name: str, host: str, config_dir: Path | None = None) -> bool:
     """Only a successful removal or an exact absence check frees the slot."""
-    if not re.fullmatch(r"fluffle-check-[0-9a-f]{32}", name):
+    if not re.fullmatch(r"fluffle-check-[0-9a-f]{32}", name) or not host.startswith("unix:///"):
         return False
 
     if config_dir is None:
         with tempfile.TemporaryDirectory(prefix="fluffle-docker-config-") as directory:
-            return remove_scanner(name, Path(directory))
+            return remove_scanner(name, host, Path(directory))
 
     def run(*args):
         return subprocess.run(
-            [*_scanner_docker_base(config_dir), *args], capture_output=True, env=_scanner_env(), timeout=5, check=False
+            [*_scanner_docker_base(config_dir, host), *args],
+            capture_output=True,
+            env=_scanner_env(),
+            timeout=5,
+            check=False,
         )
 
     try:
@@ -830,18 +856,20 @@ def remove_scanner(name: str, config_dir: Path | None = None) -> bool:
 
 
 @contextmanager
-def _created_scanner(command: list[str], name: str, marker: Path | None, timeout: int, config_dir: Path):
-    # Publish the name before contacting Docker so recovery can also find a
+def _created_scanner(command: list[str], name: str, marker: Path | None, timeout: int, config_dir: Path, host: str):
+    # Publish the name and socket before contacting Docker so recovery can also find a
     # container created after a client timeout or a crash. Only start on success.
     if marker is not None:
         pending = marker.with_suffix(".tmp")
-        pending.write_text(name, encoding="ascii")
+        # Fluffle 0.0.1 reads only a name and checks the standard socket. It keeps the slot if a socket follows.
+        record = name if host == DEFAULT_SCANNER_HOST else f"{name}\n{quote(host, safe=':/')}"
+        pending.write_text(record, encoding="ascii")
         pending.replace(marker)
     cleanup = True
     try:
         try:
             created = subprocess.run(
-                [*_scanner_docker_base(config_dir), *command],
+                [*_scanner_docker_base(config_dir, host), *command],
                 capture_output=True,
                 env=_scanner_env(),
                 timeout=min(10, timeout),
@@ -856,7 +884,7 @@ def _created_scanner(command: list[str], name: str, marker: Path | None, timeout
             raise DockerError("Cannot create scanner. Check the pinned local image.")
         yield
     finally:
-        if cleanup and not remove_scanner(name, config_dir):
+        if cleanup and not remove_scanner(name, host, config_dir):
             raise CleanupPendingError("Scanner cleanup is pending. Check the local Docker daemon.")
         if marker is not None:
             marker.unlink(missing_ok=True)
@@ -872,6 +900,7 @@ def run_check(
     timeout: int,
     cancellation: threading.Event | None,
     marker: Path | None = None,
+    host: str = DEFAULT_SCANNER_HOST,
 ) -> tuple[int, str, dict]:
     """Run a no-network, resource-limited scanner over a read-only sanitized snapshot."""
     if not (
@@ -921,14 +950,14 @@ def run_check(
         return 130, "", stats
     with (
         tempfile.TemporaryDirectory(prefix="fluffle-docker-config-") as directory,
-        _created_scanner(command, name, marker, timeout, Path(directory)),
-        measure_container(Path(directory), name) as measured,
+        _created_scanner(command, name, marker, timeout, Path(directory), host),
+        measure_container(Path(directory), name, host) as measured,
     ):
         if cancellation is not None and cancellation.is_set():
             return 130, "", stats
         try:
             proc = subprocess.Popen(
-                [*_scanner_docker_base(Path(directory)), "start", "--attach", name],
+                [*_scanner_docker_base(Path(directory), host), "start", "--attach", name],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=env,
@@ -991,7 +1020,7 @@ def run_check(
 
 
 @contextmanager
-def measure_container(context: DockerContext | Path, name: str):
+def measure_container(context: DockerContext | Path, name: str, host: str = DEFAULT_SCANNER_HOST):
     """Sample Docker stats in a bounded helper while a named container is active."""
     result: dict = {"cpu_percent": None, "peak_memory_mb": None}
     stop = threading.Event()
@@ -1000,7 +1029,7 @@ def measure_container(context: DockerContext | Path, name: str):
         while not stop.is_set():
             try:
                 scanner = isinstance(context, Path)
-                base = _scanner_docker_base(context) if scanner else _base(context)
+                base = _scanner_docker_base(context, host) if scanner else _base(context)
                 proc = subprocess.run(
                     [*base, "stats", "--no-stream", "--format", "{{json .}}", name],
                     capture_output=True,

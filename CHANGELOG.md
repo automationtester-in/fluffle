@@ -8,6 +8,14 @@
   you check or start a repository outside the root, the dashboard no longer shows whether it exists.
 - The commands that start a worker or stop a container use the ID from the saved record.
 
+### Optional checks
+
+- Offline checks run on the Docker that your reviews use, through its local socket. They now work
+  with Colima on macOS. Before, they always used `/var/run/docker.sock`.
+- The copy of your files for these checks is in the state folder, not the system temporary folder,
+  which Colima does not share. Fluffle deletes the copy after the checks.
+- The OSV-Scanner image includes npm data, so a project with Python and JavaScript no longer fails.
+
 ## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of

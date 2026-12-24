@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from fluffle import admission, docker, policy, review
 from fluffle.config import ConfigError
+from fluffle.state import file_lock
 from tests.support import Workspace
 
 IMAGE = "sha256:" + "a" * 64
@@ -109,6 +110,58 @@ class PolicyTests(unittest.TestCase):
             self.assertTrue(suite.run(self.plan, self.state, self.repo, None, False)["ruff"]["reused"])
             run.assert_called_once()
 
+    def test_scan_copy_is_in_the_state_folder_and_leftovers_are_removed(self):
+        scans = self.state.root / "scans"
+        for name in ("scan-dead", "scan-live", "notes"):
+            (scans / name / "source").mkdir(parents=True)
+        (scans / "scan-dead/.lock").touch()
+        seen = []
+
+        def check(image, mount, args, **kwargs):
+            seen.append((mount, kwargs["host"]))
+            return 0, "[]", {}
+
+        with (
+            file_lock(scans / "scan-live/.lock"),
+            patch.object(policy, "snapshot", return_value=["app.py"]),
+            patch.object(docker, "run_check", side_effect=check),
+        ):
+            policy.CheckSet().run(self.plan, self.state, self.repo, None, False, docker_host="unix:///example.sock")
+        ((mount, host),) = seen
+        self.assertTrue(mount.is_relative_to(scans.resolve()))
+        self.assertEqual(host, "unix:///example.sock")
+        self.assertEqual(sorted(path.name for path in scans.iterdir()), [".lock", "notes", "scan-live"])
+
+    def test_a_folder_that_vanishes_during_the_sweep_is_not_an_error(self):
+        leftover = self.state.root / "scans/scan-gone"
+        leftover.mkdir(parents=True)
+
+        def lock(path, timeout=10):
+            if path.parent == leftover:
+                raise FileNotFoundError(path)
+            return file_lock(path, timeout)
+
+        with patch.object(policy, "file_lock", side_effect=lock), policy.scan_folder(self.state) as folder:
+            self.assertTrue(folder.is_dir())
+
+    def test_an_unavailable_scan_folder_fails_only_the_checks(self):
+        with (
+            patch.object(policy, "scan_folder", side_effect=TimeoutError("busy")),
+            patch.object(docker, "run_check") as check,
+        ):
+            row = policy.CheckSet().run(self.plan, self.state, self.repo, None, False)["ruff"]
+        self.assertEqual(row, {"status": "failed", "reason": "scan folder unavailable"})
+        check.assert_not_called()
+
+    def test_a_scan_folder_in_use_survives_another_run(self):
+        with policy.scan_folder(self.state) as first:
+            with policy.scan_folder(self.state) as second:
+                self.assertNotEqual(first, second)
+                self.assertTrue(first.is_dir())
+            self.assertFalse(second.exists())
+            self.assertTrue(first.is_dir())
+        self.assertFalse(first.exists())
+
     def test_stopped_profile_can_leave_a_busy_group(self):
         suite = policy.CheckSet()
         event = Event()
@@ -202,9 +255,11 @@ class PolicyTests(unittest.TestCase):
             patch.object(docker, "run_container", return_value=0) as runner,
             patch.object(policy, "snapshot", return_value=["a.py"]),
             patch.object(docker, "measure_container", return_value=nullcontext({"cpu_percent": 7})),
-            patch.object(docker, "run_check", return_value=(0, "[]", {})),
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "run_check", return_value=(0, "[]", {})) as scanner,
         ):
             self.assertEqual(execute(), 0)
+            self.assertEqual(scanner.call_args.kwargs["host"], "unix:///example.sock")
             evidence = self.state.read_evidence(self.state.read_runs()[0]["request_id"])
             self.assertEqual(evidence["usage"]["cpu_percent"], 7)
             self.assertEqual(evidence["checks"]["ruff"]["status"], "clean")

@@ -101,6 +101,7 @@ running/<id>.json          a review in progress, or queued (status: waiting).
 running/<id>.log           the live output of a review in progress; moved to logs/ when it ends.
 running/<id>.cancel        stop intent for a queued or running review.
 logs/<id>.log              the output of a finished review, kept seven days for the dashboard and CLI.
+scans/scan-<random>/       copy of the working files for offline checks, removed when they finish.
 launches/<stamp>.log       output of a review started from the dashboard.
 data/.pruned.json           run ID to the reports, evidence and logs `fluffle prune` removed, with the time.
 ```
@@ -353,6 +354,7 @@ Aider results are checked against added lines before saving evidence. Only `dock
 containers and samples their resource use. `admission` locks one slot per running
 tool across processes and probes host load after acquiring the slot. Checks share
 these slots with CodeRabbit. Before starting a scanner, Fluffle records its
-container name under the slot lock. A later holder must confirm removal on the
-local Docker socket before admitting work to that slot. Neither scanner findings nor failures consume extra
+container name under the slot lock, and its Docker socket unless it is the standard one. A later holder must confirm removal on
+that socket before admitting work to that slot. `docker.scanner_host` finds the local socket of
+the Docker the review uses. Neither scanner findings nor failures consume extra
 CodeRabbit quota or change its exit code. Review evidence stores bounded metadata.
