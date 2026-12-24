@@ -246,8 +246,8 @@ In order.
 11. [x] **Dashboard scale.** Paginate history and evidence instead of rereading everything every
     4 seconds. The server filters, sorts and pages finished standalone runs, 25 per page, and reads
     evidence and reports for that page and the open saved request, plus the newest run's evidence.
-    Every refresh still reads the run index and the saved request records. AC: a refresh with a 5,000-run fixture answers within
-    one second.
+    Every refresh still reads the run index and the saved request records. AC: a refresh with a
+    5,000-run fixture answers within one second.
     Docs: DASHBOARD, FEATURES, ARCHITECTURE.
 12. [x] **Linux setup.** After installing Docker with apt or dnf, start the daemon and explain the
     `docker` group; do not suggest `podman machine start` on Linux.

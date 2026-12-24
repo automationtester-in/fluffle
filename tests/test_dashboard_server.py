@@ -7735,13 +7735,28 @@ class HistoryPagingTests(unittest.TestCase):
                 self.assertEqual(self.ids(), ["last", "next", "cut", "0"])
                 self.assertEqual(self.ws.state.runs_csv.read_bytes().count(b"\n"), 5)
 
-    def test_an_open_quote_that_an_earlier_version_left_does_not_hide_new_runs(self) -> None:
-        self.add_runs(1)
-        with self.ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
-            stream.write('run-cut,2026-02-01T00:00:00Z,,team-a,"projects/a, run-lost,2026-02-01T00:00:00Z,,,,,,,\r\n')
-        for name in ("next", "last"):
-            self.ws.state.append_run({"request_id": f"run-{name}", "started_at_utc": "2026-02-02T00:00:00Z"})
-        self.assertEqual(self.ids(), ["last", "next", "cut", "0"])
+    def test_damage_that_an_earlier_version_left_does_not_hide_new_runs(self) -> None:
+        cut = 'run-cut,2026-02-01T00:00:00Z,,team-a,"projects/a, '
+        for name, damage in (
+            ("open quote", cut + "run-lost,2026-02-01T00:00:00Z,,,,,,,\r\n"),
+            # The quote of a later run ends the open one, so the number of quotes is odd but none is open.
+            (
+                "closed by a later run",
+                cut + 'run-lost,2026-02-01T00:00:00Z,,team-a,"projects/b, c",main,,0,success\r\n',
+            ),
+            ("closed later, then cut", cut + 'run-lost,2026-02-01T00:00:00Z,,team-a,"projects/b, c",main'),
+            ("cut after a quoted value", cut + 'c"'),
+            ("longer than the default CSV limit", cut + "x" * 200_000 + "\r\n"),
+        ):
+            with self.subTest(name=name):
+                self.ws.state.runs_csv.unlink(missing_ok=True)
+                self.add_runs(1)
+                with self.ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
+                    stream.write(damage)
+                for run in ("next", "last"):
+                    self.ws.state.append_run({"request_id": f"run-{run}", "started_at_utc": "2026-02-02T00:00:00Z"})
+                self.assertEqual(self.ids()[:2], ["last", "next"])
+                self.assertIn("cut", self.ids())
 
     def test_a_refresh_with_5000_runs_reads_one_page_and_answers_within_a_second(self) -> None:
         self.add_runs(5000)

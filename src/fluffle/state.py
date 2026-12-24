@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import errno
+import io
 import json
 import os
 import re
@@ -250,6 +251,16 @@ def _remove_quietly(path: Path) -> None:
         print(f"warning: could not remove {path.name}: {exc}", file=sys.stderr)
 
 
+# An open quote in a damaged run index makes everything after it one value, which can be longer than the default limit.
+csv.field_size_limit(2**31 - 1)
+
+
+def _ends_in_open_quote(index: str) -> bool:
+    """True when the CSV reader would take the next line as part of a quoted value."""
+    rows = csv.reader(io.StringIO(f"{index}\r\nnext", newline=""))
+    return deque(rows, maxlen=1).pop() != ["next"]
+
+
 class State:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -423,7 +434,7 @@ class State:
                     # End a line that a full disk cut short, or this run would become part of it. An open quote
                     # can also be further up, where an earlier version added runs after it.
                     saved = self.runs_csv.read_bytes()
-                    if saved.count(b'"') % 2:
+                    if _ends_in_open_quote(saved.decode("utf-8", errors="replace")):
                         fh.write('"\r\n')
                     elif not saved.endswith(b"\n"):
                         fh.write("\r\n")
