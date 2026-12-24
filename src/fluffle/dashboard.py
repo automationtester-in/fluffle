@@ -670,12 +670,12 @@ def make_handler(
                             raise ConfigError("Check the repository again before saving its mapping.")
                         mapping_repo = repo
                         try:
-                            onboard.resolve_repo(config.root, mapping_repo)
+                            onboard.resolve_repo(config.root, mapping_repo, config_file=config.config_file)
                         except (ValueError, RuntimeError):
                             trimmed_repo = repo.strip()
                             if trimmed_repo == repo:
                                 raise
-                            onboard.resolve_repo(config.root, trimmed_repo)
+                            onboard.resolve_repo(config.root, trimmed_repo, config_file=config.config_file)
                             mapping_repo = trimmed_repo
                         updated = onboard.set_mapping(
                             write_path,
@@ -800,7 +800,7 @@ def make_handler(
                         )
                         return
                     if expected_repository is None:
-                        expected_repository = resolved_checkout.relative_to(current.root.resolve()).as_posix()
+                        expected_repository = onboard.repository_key(current, resolved_checkout)
                 if repo != repo.strip() and not exact_checkout:
                     trimmed_repo = repo.strip()
                     try:
@@ -1034,7 +1034,7 @@ def make_handler(
                     self._json(400, {"error": "The selected checkout changed. Check the repository path again."})
                     return
                 if profile is None and fallback_profile:
-                    relative = resolved_path.relative_to(current.root.resolve()).as_posix()
+                    relative = onboard.repository_key(current, resolved_path)
                     if (
                         relative not in current.repos
                         and fallback_checkout is not None
@@ -1183,7 +1183,7 @@ def make_handler(
                 return
             selected_text = repo_text or "."
             try:
-                repo = onboard.resolve_repo(current.root, selected_text)
+                repo = onboard.resolve_repo(current.root, selected_text, config_file=current.config_file)
             except OSError:
                 self._json(200, {"profile": None, "reason": "Could not read this checkout.", "valid": False})
                 return
@@ -1193,14 +1193,14 @@ def make_handler(
                     self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                     return
                 try:
-                    repo = onboard.resolve_repo(current.root, trimmed_text)
+                    repo = onboard.resolve_repo(current.root, trimmed_text, config_file=current.config_file)
                 except OSError:
                     self._json(200, {"profile": None, "reason": "Could not read this checkout.", "valid": False})
                     return
                 except (ValueError, RuntimeError):
                     self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                     return
-            rel = repo.relative_to(current.root).as_posix()
+            rel = onboard.repository_key(current, repo)
             mapped = current.repos.get(rel)
             try:
                 safe_repository_key(rel)
@@ -1215,6 +1215,8 @@ def make_handler(
                 "repository": rel,
                 "root": str(current.root),
                 "canonical_path": canonical_path,
+                # A request saved with another spelling of this folder still means this checkout.
+                "same_checkout": onboard.names_checkout(current.root, selected_text, repo),
                 "mapping_eligible": mapping_eligible,
                 "request_eligible": request_eligible,
                 "request_reason": ""
@@ -1242,14 +1244,14 @@ def make_handler(
                 self._json(500, {"error": f"Could not read current settings: {exc}"})
                 return
             try:
-                repo = onboard.resolve_repo(current.root, repo_text or ".")
+                repo = onboard.resolve_repo(current.root, repo_text or ".", config_file=current.config_file)
             except OSError:
                 self._json(200, {"profile": None, "reason": "Could not read this checkout.", "valid": False})
                 return
             except (ValueError, RuntimeError) as exc:
                 self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                 return
-            rel = repo.relative_to(current.root).as_posix()
+            rel = onboard.repository_key(current, repo)
             mapped = current.repos.get(rel)
             if mapped is not None:
                 self._json(
@@ -4174,7 +4176,7 @@ $("groups").addEventListener("click", async (event) => {
       if (draftAtStart !== groupDraftId || routeAtStart !== location.hash
           || navigationAtStart !== navigationGeneration) return;
       if (!check.valid) throw new Error(check.reason || "The checkout is no longer available.");
-      if (check.repository !== repo || check.root !== rootAtStart || (DATA.setup?.root || "") !== rootAtStart) {
+      if ((check.repository !== repo && !check.same_checkout) || check.root !== rootAtStart || (DATA.setup?.root || "") !== rootAtStart) {
         throw new Error("The repository root changed. Check this checkout again before starting a request.");
       }
       const pathError = newRequestPathError(repo, check.canonical_path);

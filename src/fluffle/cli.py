@@ -45,7 +45,19 @@ from fluffle import (
     worker,
     worker_client,
 )
-from fluffle.config import SETTINGS_FILE_NAME, Config, ConfigError, legacy_message, legacy_settings, parse_config
+from fluffle.config import (
+    BACKUP_DIR_NAME,
+    SETTINGS_FILE_NAME,
+    Config,
+    ConfigError,
+    _shell_quote,
+    legacy_message,
+    legacy_settings,
+    parse_config,
+    resolve_path,
+    settings_command,
+    spelled_on_disk,
+)
 from fluffle.request_store import RequestStore
 from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, ensure_private_dir, restrict, utc_iso
 from fluffle.worker_ssh import SSHWorker
@@ -114,7 +126,8 @@ Put global options before the command. Use fluffle completion --help to enable t
         help="onboard a repository; your GitHub account picks the profile",
         description="Onboard a repository. Without --profile, a repository owned by a GitHub account that gh is "
         "signed in to (or one of its organizations) is mapped to a profile named after that owner. Pass "
-        "--profile NAME to choose an existing or new CodeRabbit profile yourself.",
+        "--profile NAME to choose an existing or new CodeRabbit profile yourself. If the repository is already "
+        "mapped to another profile, Fluffle asks before moving it.",
     )
     p.add_argument("repo", help="repository folder (absolute, or relative to the current folder or the root)")
     p.add_argument(
@@ -123,7 +136,45 @@ Put global options before the command. Use fluffle completion --help to enable t
         "when gh is signed in to that account or one of its organizations)",
     )
     p.add_argument("--limit", type=int, default=3, help="hourly target for a new profile (default: %(default)s)")
-    p.add_argument("-y", "--yes", action="store_true", help="do not ask questions")
+    p.add_argument(
+        "-y", "--yes", action="store_true", help="do not ask questions (never moves a repository to another profile)"
+    )
+
+    p = sub.add_parser(
+        "map",
+        help="map a repository to an existing profile, or move it to another one",
+        description="Set the profile that reviews a repository by default. A repository that is already mapped moves "
+        "to the named profile.",
+    )
+    p.add_argument("repo", metavar="REPO", help="repository folder (absolute, or relative to here or the root)")
+    p.add_argument("profile", metavar="PROFILE", help="existing profile name")
+
+    p = sub.add_parser(
+        "unmap",
+        help="remove a repository's mapping",
+        description="Remove a repository's mapping from the settings. The checkout, its reports, and the profile "
+        "stay. This also works after the checkout was deleted.",
+    )
+    p.add_argument("repo", metavar="REPO", help="mapped repository (absolute, or relative to here or the root)")
+
+    profiles = sub.add_parser("profile", help="add a profile or change its hourly target")
+    profile_sub = profiles.add_subparsers(dest="profile_action", required=True, metavar="add|set-limit")
+    p = profile_sub.add_parser("add", help="add a profile without mapping a repository to it")
+    p.add_argument("profile", metavar="NAME", help="new profile name")
+    p.add_argument("--limit", type=int, default=3, help="hourly target (default: %(default)s)")
+    p = profile_sub.add_parser("set-limit", help="change a profile's hourly target")
+    p.add_argument("profile", metavar="NAME", help="existing profile name")
+    p.add_argument("limit", type=int, metavar="N", help="reviews per hour; use the account's CodeRabbit plan limit")
+
+    root = sub.add_parser("root", help="change the folder that holds your repositories")
+    root_sub = root.add_subparsers(dest="root_action", required=True, metavar="set")
+    p = root_sub.add_parser(
+        "set",
+        help="point the settings at another root folder",
+        description="Change root in the settings. Mappings keep their paths relative to root, so every mapped "
+        "repository must already be at the same place under the new folder; otherwise nothing changes.",
+    )
+    p.add_argument("path", type=Path, metavar="FOLDER", help="existing folder (absolute, or relative to here)")
 
     p = sub.add_parser("stop", help="stop a review in progress")
     p.add_argument("request_id", metavar="ID", help="request ID shown by fluffle runs or the dashboard")
@@ -435,7 +486,7 @@ def _load(args: argparse.Namespace) -> tuple[Config, State]:
     elif args.command == "dashboard" and args.serve and not config_path.exists():
         config = Config(config_path.resolve(), Path.cwd(), {}, {}, source_path=config_path.absolute())
     else:
-        raise ConfigError(f"no settings yet at {config_path}. Onboard a repository first: fluffle add <repo>")
+        raise ConfigError(_no_settings_message(args, config_path))
     state_dir = (
         args.state_dir
         or (Path(os.environ["FLUFFLE_STATE_DIR"]) if os.environ.get("FLUFFLE_STATE_DIR") else None)
@@ -443,6 +494,11 @@ def _load(args: argparse.Namespace) -> tuple[Config, State]:
         or user_state_dir()
     )
     return config, State(Path(state_dir).expanduser().resolve())
+
+
+def _no_settings_message(args: argparse.Namespace, config_path: Path) -> str:
+    add = settings_command(config_path, "add <repo>") if args.config is not None else "fluffle add <repo>"
+    return f"no settings yet at {config_path}. Onboard a repository first: {add}"
 
 
 def user_state_dir(platform: str = os.name, env: Mapping[str, str] = os.environ) -> Path:
@@ -924,7 +980,7 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
             raise ConfigError("Choose a repository inside the configured root.")
         request = RequestStore(state).create(
             repo,
-            repo.relative_to(config.root).as_posix(),
+            onboard.repository_key(config, repo),
             base=args.base or "HEAD",
             local=args.uncommitted,
             include_untracked=args.include_untracked,
@@ -1236,7 +1292,7 @@ def cmd_check_config(args: argparse.Namespace, config: Config, state: State, con
 
 def _resolve_repo(config: Config, arg: str) -> Path:
     """A repository folder inside the root. A relative path is taken from here first, then from the root."""
-    return onboard.resolve_repo(config.root, arg, Path.cwd())
+    return onboard.resolve_repo(config.root, arg, Path.cwd(), config_file=config.config_file)
 
 
 def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
@@ -1264,13 +1320,16 @@ def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
 
 def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     repo = _resolve_repo(config, args.repo)
-    rel = repo.relative_to(config.root).as_posix()
+    rel = onboard.repository_key(config, repo)
     existing = config.repos.get(rel)
     if existing is not None and args.profile in (None, existing.profile):
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{existing.profile}[/].")
         return EXIT_OK
-    if existing is not None:
-        raise ConfigError(onboard.already_mapped_message(rel, existing.profile, config.config_file))
+    move_from = existing.profile if existing is not None else None
+    command = _same_command(config, state, context)
+    # Moving a repository changes an earlier choice, so only a person at a terminal can agree to it here.
+    if move_from is not None and (args.yes or not _has_terminal()):
+        raise ConfigError(onboard.already_mapped_message(config, rel, args.profile, args.limit, command))
     profile, reason = _choose_profile(args, repo)
     limit = config.profiles[profile].limit if profile in config.profiles else args.limit
 
@@ -1280,24 +1339,34 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     table.add_row("Repository", Text(rel, style="bold"))
     table.add_row("Why this profile", reason)
     table.add_row("Review checks", Text(policy.summary(state)))
+    if move_from is not None:
+        table.add_row("Current profile", Text(move_from))
     table.add_row("Profile", Text(profile, style="bold"))
     table.add_row("Reviews per hour", str(limit) + (" (existing profile)" if profile in config.profiles else " (new)"))
     console.print(table)
-    if not args.yes and not Confirm.ask("Add this repository?", default=True, console=console):
+    if move_from is not None:
+        try:
+            move = Confirm.ask(f"Move this repository from {move_from} to {profile}?", default=False, console=console)
+        except EOFError:
+            move = False
+        if not move:
+            console.print(Text(onboard.already_mapped_message(config, rel, profile, limit, command)), soft_wrap=True)
+            return EXIT_OK
+    elif not args.yes and not Confirm.ask("Add this repository?", default=True, console=console):
         console.print("[yellow]Cancelled. Nothing changed.[/]")
         return EXIT_OK
 
-    backup = onboard.add_mapping(config.config_file, profile, limit, rel)
+    backup = onboard.add_mapping(
+        config.config_file, profile, limit, rel, move_from=move_from, expected_root=config.root, command=command
+    )
     config = parse_config(config.config_file)
     if backup is None:  # another command saved the same mapping while this one was asking
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{profile}[/].")
     else:
-        console.print(f"[green]Onboarded.[/] {escape(rel)} → {profile}. Saved in {escape(str(config.config_file))}.")
+        done = "Moved" if move_from is not None else "Onboarded"
+        console.print(f"[green]{done}.[/] {escape(rel)} → {profile}. Saved in {escape(str(config.config_file))}.")
         console.print(f"[dim]The previous settings are in {escape(str(backup))}.[/]")
-    login_args = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
-    if context:
-        login_args += ["--docker-context", context]
-    login_command = Text(review.format_command([*login_args, "login", "--", profile]), style="bold")
+    login_command = _login_command(config, state, context, profile)
 
     try:
         signed_in, _ = _logged_in(context, state, profile)
@@ -1321,6 +1390,119 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     if Confirm.ask("Sign in to CodeRabbit now?", default=True, console=console):
         return cmd_login(argparse.Namespace(profile=profile, login_args=[]), config, state, context)
     console.print("Later, run:", login_command, soft_wrap=True)
+    return EXIT_OK
+
+
+def _has_terminal() -> bool:
+    """True when a person can answer a question. Python sets stdin to None when it was closed at startup."""
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def _same_command(config: Config, state: State, context: str | None) -> list[str]:
+    """fluffle with the settings, state and context this command used, to start a command the person can paste."""
+    command = ["fluffle", "--config", str(config.config_file), "--state-dir", str(state.root)]
+    return [*command, "--docker-context", context] if context else command
+
+
+def _login_command(config: Config, state: State, context: str | None, profile: str) -> Text:
+    """The sign-in command for a profile, with the settings, state and context this command used."""
+    command = [*_same_command(config, state, context), "login", "--", profile]
+    return Text(" ".join(_shell_quote(part) for part in command), style="bold")
+
+
+def _print_saved(config: Config, message: str) -> None:
+    """Report a settings change, where it was saved, and where the previous version is."""
+    console.print(Text.assemble(message, f" Saved in {config.config_file}."), soft_wrap=True)
+    backups = config.config_file.parent / BACKUP_DIR_NAME
+    console.print(Text(f"The previous settings are in {backups}.", style="dim"), soft_wrap=True)
+
+
+def cmd_map(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    repo = _resolve_repo(config, args.repo)
+    rel = onboard.repository_key(config, repo)
+    mapping = config.repos.get(rel)
+    previous = mapping.profile if mapping is not None else None
+    updated = onboard.set_mapping(config.config_file, str(repo), args.profile, previous, expected_checkout=str(repo))
+    # Another command may have moved root to a folder above.
+    rel = onboard.repository_key(updated, repo)
+    if previous == args.profile:
+        console.print(Text(f"Nothing changed. {rel} already uses profile {previous}."), soft_wrap=True)
+        return EXIT_OK
+    _print_saved(updated, f"Mapped {rel} to {args.profile}" + (f" (was {previous})." if previous else "."))
+    return EXIT_OK
+
+
+def _mapped_key(config: Config, arg: str) -> str:
+    """The mapping a repository argument names. The checkout may be gone, or be a symlink listed by its own name.
+
+    The path as typed wins, so removing a symlink's own mapping leaves the mapping of its target alone.
+    """
+    located = onboard.locate_repo(config.root, arg, Path.cwd())
+    # A deleted checkout is not found from here, so look for its mapping here before one with this name under root.
+    keys = [*_keys_for(config, Path.cwd() / onboard.repository_path(arg)), *_keys_for(config, located)]
+    for key in keys:
+        saved = onboard.mapped_key(config, key)  # the name as typed, else another spelling of it
+        if saved in config.repos:
+            return saved
+    raise ConfigError(
+        f"{located} is not mapped to a profile. Nothing changed. "
+        f"Run `{settings_command(config.config_file, 'list --no-auth-check')}` to see mapped repositories."
+    )
+
+
+def _keys_for(config: Config, located: Path) -> list[str]:
+    """The keys a path could be mapped under: as typed, under its real parent folder, and as its target."""
+    # '..' after a symlink means the parent of its target, so resolve everything but the last name.
+    typed = (
+        os.path.abspath(located)
+        if ".." not in located.parts
+        else os.path.join(os.path.realpath(located.parent), located.name)
+    )
+    # The saved root is resolved, so a name typed through a symlinked root is under it only once its folder is.
+    named = os.path.join(os.path.realpath(os.path.dirname(typed)), os.path.basename(typed))
+    return [
+        Path(path).relative_to(config.root).as_posix()
+        for path in (typed, named, os.path.realpath(located))
+        if Path(path).is_relative_to(config.root)
+    ]
+
+
+def cmd_unmap(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    rel = _mapped_key(config, args.repo)
+    updated, previous = onboard.remove_mapping(config.config_file, rel, expected_root=config.root)
+    _print_saved(updated, f"Unmapped {rel} (was {previous}).")
+    return EXIT_OK
+
+
+def cmd_profile(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.profile_action == "add":
+        updated = onboard.add_profile(config.config_file, args.profile, args.limit)
+        _print_saved(updated, f"Added profile {args.profile} with {args.limit} reviews per hour.")
+        console.print("Next step:", _login_command(updated, state, context, args.profile), soft_wrap=True)
+        return EXIT_OK
+    updated, previous = onboard.set_limit(config.config_file, args.profile, args.limit)
+    if previous == args.limit:
+        console.print(f"Nothing changed. {args.profile} already has {previous} reviews per hour.", soft_wrap=True)
+        return EXIT_OK
+    _print_saved(updated, f"Set {args.profile} to {args.limit} reviews per hour (was {previous}).")
+    return EXIT_OK
+
+
+def cmd_root(args: argparse.Namespace) -> int:
+    """Change root. Runs before the settings are loaded, because loading fails once the old root is gone."""
+    settings = _config_path(args)
+    if not settings.is_file():
+        raise ConfigError(_no_settings_message(args, settings))
+    try:
+        settings = resolve_path(settings.absolute())
+        root = spelled_on_disk(resolve_path(args.path.expanduser().absolute()))
+    except (OSError, RuntimeError) as exc:
+        raise ConfigError(f"cannot resolve {args.path}: {exc}") from None
+    updated = onboard.set_root(settings, root)
+    if updated is None:
+        console.print(Text(f"Nothing changed. root is already {root}."), soft_wrap=True)
+        return EXIT_OK
+    _print_saved(updated, f"Set root to {updated.root}. Mapped repositories found there: {len(updated.repos)}.")
     return EXIT_OK
 
 
@@ -1407,6 +1589,8 @@ def cmd_home(context: str | None) -> int:
         "Profiles and usage": [
             ("fluffle list", "Show profiles and repositories"),
             ("fluffle status", "Check profile sign-in"),
+            ("fluffle map REPO PROFILE", "Move a repository to a profile"),
+            ("fluffle profile --help", "Add a profile or set its target"),
             ("fluffle usage PROFILE", "Check the CodeRabbit allowance"),
             ("fluffle upstream PROFILE -- help", "List CodeRabbit commands"),
         ],
@@ -1450,6 +1634,9 @@ COMMAND_ALIASES = {"runs": "history", "dash": "dashboard", "check": "check-confi
 
 COMMANDS = {
     "add": cmd_add,
+    "map": cmd_map,
+    "unmap": cmd_unmap,
+    "profile": cmd_profile,
     "stop": cmd_stop,
     "logs": cmd_logs,
     "request": cmd_request,
@@ -1568,7 +1755,7 @@ def _first_run_repo(repo_arg: str) -> Path:
     """The repository a first 'fluffle add' names. Checked before any settings file is written."""
     repo = Path(repo_arg).expanduser()
     repo = (repo if repo.is_absolute() else Path.cwd() / repo).resolve()
-    if not (repo / ".git").exists():
+    if not onboard.has_git_marker(repo):
         raise ConfigError(f"not a Git repository: {repo}. No settings were written.")
     return repo
 
@@ -1612,6 +1799,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             console.print(escape(f"Created {config_file.resolve()} with root {repo.parent}."))
         if args.command == "setup":
             return cmd_setup(args, context)
+        if args.command == "root":
+            return cmd_root(args)
         if args.command == "archive":
             return cmd_archive(args)
         if args.command == "worker" and args.worker_action in {"submit", "status", "stop", "fetch"}:

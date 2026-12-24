@@ -8,6 +8,7 @@ import re
 import shlex
 import stat
 import tomllib
+import unicodedata
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -108,7 +109,14 @@ class Config:
         try:
             return self.profiles[name]
         except KeyError:
-            raise ConfigError(f"Unknown profile '{name}'. Run 'fluffle list' to see configured profiles.") from None
+            advice = f"Run `{settings_command(self.config_file, 'list')}` to see configured profiles"
+            twin = next((known for known in self.profiles if known.casefold() == name.casefold()), None)
+            if twin is not None:
+                advice = f"Use '{twin}', which differs only by case"
+            elif PROFILE_NAME.fullmatch(name) and name.casefold() not in RESERVED_PROFILE_NAMES:
+                add = settings_command(self.config_file, f"profile add {_shell_quote(name)}")
+                advice += f", or `{add}` to add it"
+            raise ConfigError(f"Unknown profile '{name}'. {advice}.") from None
 
 
 def check_profile_name(name: str, lineno: int = 0) -> None:
@@ -152,8 +160,37 @@ def resolve_path(path: Path) -> Path:
         return path.resolve()
 
 
+def same_name(one: str, other: str) -> bool:
+    """True when a disk that ignores case or accent encoding could treat these names as one."""
+    return unicodedata.normalize("NFC", one).casefold() == unicodedata.normalize("NFC", other).casefold()
+
+
+def same_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def spelled_on_disk(folder: Path, start: Path | None = None) -> Path:
+    """The same folder, with each name below start (default: the drive) as its parent folder lists it."""
+    spelled = start or Path(folder.anchor)
+    for name in folder.relative_to(spelled).parts:
+        try:
+            names = os.listdir(spelled)
+        except OSError:
+            names = [name]
+        if name not in names:
+            twins = (item for item in names if same_name(item, name) and same_folder(spelled / item, spelled / name))
+            name = next(twins, name)
+        spelled /= name
+    return spelled
+
+
 def contained_path(root: Path, path: Path) -> Path | None:
     """The real location of path if that is root or inside it, else None. ``root`` is already resolved.
+
+    Names below root are spelled as on disk, so every command gives one folder one repository key.
 
     Call this before looking at a path from a request, so an answer never says what exists outside root.
     """
@@ -161,7 +198,7 @@ def contained_path(root: Path, path: Path) -> Path | None:
     # CodeQL knows the prefix comparison as a containment check. is_relative_to then refuses root-other for root.
     if not real.startswith(str(root)) or not Path(real).is_relative_to(root):
         return None
-    return Path(real)
+    return spelled_on_disk(Path(real), root)
 
 
 SETTINGS_FILE_NAME = "config.toml"
@@ -186,24 +223,31 @@ def legacy_settings(config_file: Path) -> Path | None:
     return legacy if legacy.is_file() else None
 
 
+_POWERSHELL_SINGLE_QUOTES = "'‘’‚‛"
+
+
+def _escape_powershell_quotes(part: str) -> str:
+    return "".join(ch * 2 if ch in _POWERSHELL_SINGLE_QUOTES else ch for ch in part)
+
+
 def _shell_quote(path: str, *, posix: bool = os.name == "posix") -> str:
     """Quote a path to paste into a shell. Windows names cannot hold a double quote, so wrapping is enough."""
     if posix:
         return shlex.quote(path)
-    if "$" in path or "`" in path:
-        # PowerShell expands these in double quotes. Its single quotes are literal; cmd.exe has no such form.
-        return "'" + path.replace("'", "''") + "'"
+    if any(char in path for char in "$`“”„"):
+        # PowerShell expands or ends double quotes at these. Its single quotes are literal; cmd.exe has no such form.
+        return "'" + _escape_powershell_quotes(path) + "'"
     return path if re.fullmatch(r"[\w:\\/.~-]+", path) else f'"{path}"'
 
 
-def _setup_command(config_file: Path) -> str:
-    """The setup command for these settings, quoted for a shell. --config is a global option, so it comes first."""
-    return f"fluffle --config {_shell_quote(str(config_file))} setup"
+def settings_command(config_file: Path, command: str) -> str:
+    """A command that uses these settings, quoted for a shell. --config is a global option, so it comes first."""
+    return f"fluffle --config {_shell_quote(str(config_file))} {command}"
 
 
 def legacy_message(legacy: Path, config_file: Path, *, default: bool = False) -> str:
     """How to convert old settings. ``default`` means a plain 'fluffle setup' selects this same file."""
-    setup = "fluffle setup" if default else _setup_command(config_file)
+    setup = "fluffle setup" if default else settings_command(config_file, "setup")
     return (
         f"Fluffle now keeps settings in {config_file.name}, and {legacy} uses the old format. "
         f"Run `{setup}` to convert it. The old file stays in place for older Fluffle builds."
@@ -245,7 +289,8 @@ def load_document(text: str, config_file: Path | None = None) -> dict:
             elif target.exists():
                 hint = f"Point --config or FLUFFLE_CONFIG at {target} instead."
             else:
-                hint = f"Convert it with `{_setup_command(target)}`, then point --config or FLUFFLE_CONFIG at {target}."
+                setup = settings_command(target, "setup")
+                hint = f"Convert it with `{setup}`, then point --config or FLUFFLE_CONFIG at {target}."
             raise ConfigError(f"{where} the old profiles.conf format. {hint}") from None
         # Only the line that failed counts: a correct Windows path elsewhere is not the problem.
         # An error without a position is at the end of the document.
@@ -360,7 +405,14 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
         root = root.resolve()
         root_mode = root.stat().st_mode
     except FileNotFoundError:
-        raise ConfigError(f"root directory does not exist: {root}{_escape_hint(root_raw)}") from None
+        legacy = legacy_settings(config_file)
+        if legacy is not None:  # 'fluffle setup' is converting it, so 'root set' has no settings to change yet
+            advice = f"change root in {legacy} and run setup again"
+        else:
+            advice = f"run `{settings_command(config_file, 'root set FOLDER')}` to choose another folder"
+        raise ConfigError(
+            f"root directory does not exist: {root}{_escape_hint(root_raw)}. Create it, or {advice}."
+        ) from None
     except OSError as exc:
         hint = _escape_hint(root_raw)
         if hint:  # Windows refuses such a name as invalid instead of reporting a missing folder.

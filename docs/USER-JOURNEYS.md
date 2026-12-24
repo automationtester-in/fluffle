@@ -73,6 +73,10 @@ Result: one run ID, a live log while it runs, the report, and evidence in
 Map it to an existing profile with `fluffle add REPO --profile NAME`. CodeRabbit may apply its
 free allowance; the result says what CodeRabbit reviewed.
 
+To change the settings later: `fluffle map REPO PROFILE` moves a repository to another profile,
+`fluffle unmap REPO` removes its mapping, `fluffle profile add` and `fluffle profile set-limit`
+manage profiles, and `fluffle root set FOLDER` follows a moved repositories folder.
+
 ### 7. Send one saved change to several profiles
 
 1. `fluffle request start ~/code/app --base main --profile team-a --profile team-b`, or
@@ -161,7 +165,6 @@ These have no command today. Each is a roadmap item.
 
 | Want | Today | Roadmap |
 | --- | --- | --- |
-| Remap, unmap, change a limit, or move `root` from the CLI | Edit `config.toml` or use the dashboard to remap | 0.1 item 6 |
 | Readable `request show` / `list` output, detached `request start` | JSON only, blocking | 0.1 item 7 |
 | Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
 

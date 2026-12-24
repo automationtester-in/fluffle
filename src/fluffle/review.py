@@ -17,7 +17,7 @@ from threading import Event
 from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
-from fluffle.config import Config, ConfigError, contained_path
+from fluffle.config import Config, ConfigError, _escape_powershell_quotes, contained_path, settings_command
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
 
@@ -64,12 +64,13 @@ def select_repo(config: Config, repo_arg: str, profile_override: str | None = No
     dot_git = repo / ".git"
     if not (dot_git.is_dir() or dot_git.is_file()):
         raise ConfigError(f"not a Git repository: {repo}")
-    rel = repo.relative_to(config.root).as_posix()
+    rel = onboard.repository_key(config, repo)
     mapping = config.repos.get(rel)
     if mapping is None and not profile_override:
         raise ConfigError(
             f"repository '{rel}' has no profile mapping in {config.config_file}. "
-            "Add a 'repo' line first, or pass --profile NAME for this run."
+            f"Map it with `{settings_command(config.config_file, 'map REPO PROFILE')}`, "
+            "or pass --profile NAME for this run."
         )
     profile = profile_override or mapping.profile
     config.profile(profile)  # raises for unknown names
@@ -425,13 +426,6 @@ def _stop_command_text(cmd: list[str]) -> str:
         if os.name == "posix"
         else "& " + " ".join("'" + _escape_powershell_quotes(part) + "'" for part in redact_command(cmd))
     )
-
-
-_POWERSHELL_SINGLE_QUOTES = "'‘’‚‛"
-
-
-def _escape_powershell_quotes(part: str) -> str:
-    return "".join(ch * 2 if ch in _POWERSHELL_SINGLE_QUOTES else ch for ch in part)
 
 
 def _runner_metadata(log_path: Path) -> dict[str, str]:

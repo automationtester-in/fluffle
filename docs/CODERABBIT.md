@@ -43,9 +43,10 @@ fluffle add path/to/repository --profile existing-profile
 ```
 
 The mapping reuses that profile's CodeRabbit credentials. Use only accounts you are
-entitled to use; CodeRabbit decides what each account may review. A profile name that is
-not configured yet creates a new profile. Fluffle never changes profiles
-automatically. To choose a different profile for one review without changing the
+entitled to use; CodeRabbit decides what each account may review. With `fluffle add`, a profile
+name that is not configured yet creates a new profile. Fluffle never changes profiles
+automatically. To move a repository that is already mapped, run
+`fluffle map path/to/repository existing-profile`; that profile must exist. To choose a different profile for one review without changing the
 mapping, pass `--profile NAME` to `fluffle review`.
 
 ## Browser login on a headless runner

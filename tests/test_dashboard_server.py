@@ -3559,12 +3559,34 @@ class SetupEndpointTests(unittest.TestCase):
         self.assertEqual(status, 200, body)
         self.assertTrue(self.ws.state.cancel_requested(rid))
 
+    def test_another_spelling_is_checked_and_saved_under_the_key_the_page_lists(self) -> None:
+        for listed, typed in (("projects/app", "projects/APP"), ("projects/APP", "projects/app")):
+            with self.subTest(listed=listed), mock.patch.object(onboard.os.path, "samefile", return_value=True):
+                self.ws.write_settings(self.ws.lines.replace("repo projects/app team-a", f"repo {listed} team-a"))
+                checked = json.loads(self.srv.request("GET", f"/api/suggest?{urlencode({'repo': typed})}")[1])
+                self.assertEqual((checked["repository"], checked["mapping"]), (listed, "team-a"))
+                self.assertIs(checked["same_checkout"], True)
+                status, body = self.srv.post(
+                    "/api/setup/mapping",
+                    {
+                        "repo": typed,
+                        "profile": "team-b",
+                        "previous": checked["mapping"],
+                        "canonical_path": checked["canonical_path"],
+                        "repository": checked["repository"],
+                    },
+                )
+                self.assertEqual(status, 200, body)
+                saved = {rel: row.profile for rel, row in self.ws.config().repos.items()}
+                self.assertEqual(saved, {listed: "team-b"})
+
     @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
     def test_mapping_detects_a_checkout_alias_changed_after_inspection(self) -> None:
         self.ws.add_repo("projects/other")
         alias = self.ws.root / "projects/alias"
         alias.symlink_to(self.ws.root / "projects/app", target_is_directory=True)
         inspected = json.loads(self.srv.request("GET", "/api/suggest?repo=projects%2Falias")[1])
+        self.assertIs(inspected["same_checkout"], False)  # a saved key that is now a link names another checkout
         alias.unlink()
         alias.symlink_to(self.ws.root / "projects/other", target_is_directory=True)
         status, body = self.srv.post(
@@ -3709,6 +3731,7 @@ class SuggestEndpointTests(unittest.TestCase):
                 "repository": "projects/app",
                 "root": str(self.ws.root.resolve()),
                 "canonical_path": str((self.ws.root / "projects/app").resolve()),
+                "same_checkout": True,
                 "mapping_eligible": True,
                 "request_eligible": True,
                 "request_reason": "",
@@ -6106,6 +6129,15 @@ inspect = async () => ({
 await invoke("projects/app");
 assert.deepEqual(initialized, [], "Latest does not prepare a draft for an invalid canonical path");
 assert.match(status.textContent, /line break/);
+const answer = {valid: true, repository: "projects/app", canonical_path: "/repos/projects/app", root: "/repos"};
+inspect = async () => ({...answer, same_checkout: false});
+await invoke("projects/alias");
+assert.deepEqual(initialized, [], "a saved key that now leads to another checkout is refused");
+assert.match(status.textContent, /root changed/);
+inspect = async () => ({...answer, same_checkout: true});
+await invoke("projects/APP");
+assert.deepEqual(initialized, [["/repos/projects/app", "/repos/projects/app", "projects/app"]],
+  "Latest accepts a request saved with another spelling of the same folder");
 completed = true;
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Settings from the command line
+
+- `fluffle map REPO PROFILE` maps a repository to an existing profile or moves it to another one.
+  `fluffle unmap REPO` removes a mapping, also after the checkout was deleted.
+- `fluffle profile add NAME [--limit N]` adds a profile, and `fluffle profile set-limit NAME N`
+  changes its hourly target.
+- `fluffle root set FOLDER` points the settings at another root folder, including after the old one
+  was moved. It refuses, and names the repositories, when a mapped repository is not a Git checkout
+  at the same place under the new folder.
+- `fluffle add REPO --profile OTHER` on a mapped repository asks before moving it. Without a
+  terminal, with `--yes`, or when declined, it changes nothing and prints the commands that move it,
+  including `--limit` for a profile that does not exist yet.
+- On a disk that ignores case, every command treats another spelling of a folder under root as the same
+  repository, and `root set` saves the folder name as it is on disk.
+- `profile set-limit` and `unmap` report the value they replaced as read when saving, so a change
+  another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
+  and a repository outside the root or a missing root folder points to `fluffle root set`.
+
 ### Dashboard
 
 - Fluffle checks that a repository path is inside the root folder before it looks at the path. When

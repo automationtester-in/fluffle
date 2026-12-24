@@ -8,7 +8,7 @@ import io
 import os
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest import mock
 
@@ -353,7 +353,7 @@ class ConfigWriteTests(unittest.TestCase):
     def test_resolve_repo_preserves_redundant_relative_tilde_prefix(self) -> None:
         repo = self.root / "~" / "app"
         (repo / ".git").mkdir(parents=True)
-        self.assertEqual(onboard.resolve_repo(self.root.resolve(), ".//~/app"), repo.resolve())
+        self.assertEqual(onboard.resolve_repo(self.root.resolve(), ".//~/app", config_file=self.conf), repo.resolve())
 
     def test_repository_path_preserves_relative_tilde_component_and_posix_backslash(self) -> None:
         self.assertEqual(onboard.repository_path("./~team/app"), Path("~team/app"))
@@ -538,6 +538,106 @@ class ConfigWriteTests(unittest.TestCase):
         onboard.add_mapping(self.conf, "team", 2, "app")
         with self.assertRaisesRegex(ConfigError, "already mapped to profile 'team'.*To move it"):
             onboard.add_mapping(self.conf, "other", 2, "app")
+
+    def test_a_move_applies_only_to_the_profile_the_person_agreed_to_move_from(self) -> None:
+        onboard.add_mapping(self.conf, "team", 2, "app")
+        with self.assertRaisesRegex(ConfigError, "already mapped to profile 'team'"):
+            onboard.add_mapping(self.conf, "other", 2, "app", move_from="someone")
+        self.assertIsNotNone(onboard.add_mapping(self.conf, "other", 2, "app", move_from="team"))
+        self.assertEqual(parse_config(self.conf).repos["app"].profile, "other")
+
+    def test_a_mapping_is_refused_when_the_root_changed_after_the_checkout_was_shown(self) -> None:
+        shown = parse_config(self.conf).root
+        onboard.add_mapping(self.conf, "team", 2, "app", expected_root=shown)
+        other = self.root.parent / "other-root"
+        (other / "app/.git").mkdir(parents=True)
+        onboard.set_root(self.conf, other.resolve())
+        before = self.conf.read_text(encoding="utf-8")
+        for rel, move_from in (("app", "team"), ("fresh", None)):
+            with self.subTest(rel=rel), self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"):
+                onboard.add_mapping(self.conf, "other", 2, rel, move_from=move_from, expected_root=shown)
+        with self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"):
+            onboard.remove_mapping(self.conf, "app", expected_root=shown)
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
+    def test_roots_that_differ_only_in_case_are_different(self) -> None:
+        config = mock.Mock(root=PureWindowsPath("C:/code"))
+        onboard._refuse_changed_root(config, PureWindowsPath("C:/code"))
+        with self.assertRaisesRegex(ConfigError, "root folder changed to"):
+            onboard._refuse_changed_root(config, PureWindowsPath("C:/Code"))
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_a_move_is_refused_when_the_checkout_was_replaced_after_it_was_shown(self) -> None:
+        onboard.add_mapping(self.conf, "team", 2, "app")
+        before = self.conf.read_text(encoding="utf-8")
+        shown = parse_config(self.conf).root
+        app, other = self.root / "app", self.root / "other"
+        (app / ".git").mkdir(parents=True, exist_ok=True)
+        (other / ".git").mkdir(parents=True, exist_ok=True)
+
+        def replace_checkout() -> None:
+            app.rename(self.root / "moved")
+            app.symlink_to(other)
+
+        real_write_backup = onboard._write_backup
+
+        def replaced_during_the_save(*args, **kwargs):
+            replace_checkout()
+            return real_write_backup(*args, **kwargs)
+
+        def move() -> None:
+            onboard.add_mapping(self.conf, "other", 2, "app", move_from="team", expected_root=shown)
+
+        with (
+            mock.patch.object(onboard, "_write_backup", side_effect=replaced_during_the_save),
+            self.assertRaisesRegex(ConfigError, "checkout 'app' changed. Nothing changed"),
+        ):
+            move()
+        with self.assertRaisesRegex(ConfigError, "checkout 'app' changed. Nothing changed"):
+            move()  # already replaced when the settings are read
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
+    @unittest.skipIf(os.name == "nt", "Windows symlink creation can require Developer Mode")
+    def test_a_mapping_is_not_saved_when_the_root_symlink_moves_during_the_save(self) -> None:
+        onboard.add_mapping(self.conf, "team", 2, "app")
+        link, other = self.root.parent / "current", self.root.parent / "other-root"
+        (other / "app/.git").mkdir(parents=True)
+        settings = onboard.load_document(self.conf.read_text(encoding="utf-8"))
+        settings["root"] = str(link)
+        before = onboard.render_settings(settings)
+        self.conf.write_text(before, encoding="utf-8")
+        real_write_backup = onboard._write_backup
+
+        def link_moves(*args, **kwargs):
+            link.unlink()
+            link.symlink_to(other)
+            return real_write_backup(*args, **kwargs)
+
+        for name, save in (
+            ("move", lambda: onboard.add_mapping(self.conf, "other", 2, "app", move_from="team")),
+            ("remove", lambda: onboard.remove_mapping(self.conf, "app")),
+        ):
+            link.unlink(missing_ok=True)
+            link.symlink_to(self.root)
+            with (
+                self.subTest(name),
+                mock.patch.object(onboard, "_write_backup", side_effect=link_moves),
+                self.assertRaisesRegex(ConfigError, "root folder changed to .*Nothing changed"),
+            ):
+                save()
+            self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
+    def test_a_move_is_refused_when_the_mapping_is_gone(self) -> None:
+        onboard.add_profile(self.conf, "other", 2)
+        before = self.conf.read_text(encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "no longer mapped to profile 'team'. Nothing changed"):
+            onboard.add_mapping(self.conf, "other", 2, "gone", move_from="team")
+        self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
+
+    def test_remove_mapping_refuses_a_mapping_that_is_already_gone(self) -> None:
+        with self.assertRaisesRegex(ConfigError, "'app' is not mapped"):
+            onboard.remove_mapping(self.conf, "app")
+        self.assertEqual(self.backups(), [])
 
     def test_invalid_profile_name_is_refused(self) -> None:
         with self.assertRaises(ConfigError):
@@ -1197,6 +1297,17 @@ class ConfigWriteTests(unittest.TestCase):
         self.assertEqual(backup.read_text(encoding="utf-8"), legacy_text)
         with self.assertRaisesRegex(ConfigError, "already exists; nothing was converted"):
             onboard.convert_legacy(legacy, target)
+
+    def test_a_conversion_with_a_missing_root_points_to_the_old_file(self) -> None:
+        home = self.base.resolve() / "old-home"
+        home.mkdir()
+        legacy = home / "profiles.conf"
+        legacy.write_text("root gone\n", encoding="utf-8")
+        with self.assertRaises(ConfigError) as caught:
+            onboard.convert_legacy(legacy, home / "config.toml")
+        self.assertIn(f"change root in {legacy} and run setup again", str(caught.exception))
+        self.assertNotIn("root set", str(caught.exception))
+        self.assertFalse((home / "config.toml").exists())
 
     @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
     def test_convert_legacy_keeps_relative_folders_of_a_symlinked_file(self) -> None:

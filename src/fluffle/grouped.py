@@ -318,7 +318,7 @@ class GroupedReviews:
             or (expected_repository == "." and repo_path != current.root)
         ):
             raise ConfigError("The saved repository key is invalid. Check the checkout again before starting.")
-        repository = repo_path.relative_to(current.root).as_posix()
+        repository = onboard.repository_key(current, repo_path)
         if expected_repository is not None and repository != expected_repository:
             raise ConfigError(
                 "The saved repository now points to a different checkout. Check it again before starting."

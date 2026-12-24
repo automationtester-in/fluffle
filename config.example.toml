@@ -2,7 +2,7 @@
 # Keep the edited file private. To keep it elsewhere, select it with --config or FLUFFLE_CONFIG.
 # Fluffle does not discover settings in the current directory.
 #
-# Fluffle rewrites this file when it saves a change (fluffle add, the dashboard): entries are
+# Fluffle rewrites this file when it saves a change (fluffle add, map, the dashboard): entries are
 # sorted and comments are not kept. Every earlier version is kept in the backups folder next to it.
 # Settings from an older Fluffle (profiles.conf) are converted by `fluffle setup`.
 

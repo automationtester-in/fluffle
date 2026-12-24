@@ -283,6 +283,9 @@ class ConfigErrorTests(unittest.TestCase):
         self.assertEqual(_shell_quote(r"C:\work&notes\config.toml", posix=False), r'"C:\work&notes\config.toml"')
         self.assertEqual(_shell_quote(r"C:\my work\config.toml", posix=False), r'"C:\my work\config.toml"')
         self.assertEqual(_shell_quote(r"C:\$team\it's\config.toml", posix=False), r"'C:\$team\it''s\config.toml'")
+        # PowerShell ends a quoted string at curly quotes too.
+        self.assertEqual(_shell_quote("C:\\$team\\D’Arcy", posix=False), "'C:\\$team\\D’’Arcy'")
+        self.assertEqual(_shell_quote("C:\\a “b”", posix=False), "'C:\\a “b”'")
         self.assertEqual(_shell_quote(r"C:\work\config.toml", posix=False), r"C:\work\config.toml")
 
     def test_the_suggested_setup_command_quotes_the_path(self) -> None:
@@ -546,6 +549,9 @@ class ConfigErrorTests(unittest.TestCase):
 
     def test_profile_lookup_for_an_unknown_name(self) -> None:
         ws = Workspace(self)
+        for name in ("evidence", "two words"):  # names that 'profile add' refuses
+            with self.assertRaisesRegex(ConfigError, "to see configured profiles[.]$"):
+                ws.config().profile(name)
         with self.assertRaisesRegex(ConfigError, "Unknown profile"):
             parse_config(ws.conf).profile("nobody")
 
@@ -1725,19 +1731,23 @@ class OnboardEdgeTests(unittest.TestCase):
             root = Path(tmp).resolve()
             (root / "app" / ".git").mkdir(parents=True)
             (root / "plain").mkdir()
-            self.assertEqual(onboard.resolve_repo(root, "app"), root / "app")
-            self.assertEqual(onboard.resolve_repo(root, str(root / "app")), root / "app")
+            self.assertEqual(onboard.resolve_repo(root, "app", config_file=root / "config.toml"), root / "app")
+            self.assertEqual(
+                onboard.resolve_repo(root, str(root / "app"), config_file=root / "config.toml"), root / "app"
+            )
             with self.assertRaisesRegex(ConfigError, "not a folder"):
-                onboard.resolve_repo(root, "missing")
+                onboard.resolve_repo(root, "missing", config_file=root / "config.toml")
             with self.assertRaisesRegex(ConfigError, "not a Git repository"):
-                onboard.resolve_repo(root, "plain")
+                onboard.resolve_repo(root, "plain", config_file=root / "config.toml")
             other = Path(tempfile.mkdtemp()).resolve()
             self.addCleanup(lambda: __import__("shutil").rmtree(other, ignore_errors=True))
             (other / ".git").mkdir()
             with self.assertRaisesRegex(ConfigError, "outside the root"):
-                onboard.resolve_repo(root, str(other))
+                onboard.resolve_repo(root, str(other), config_file=root / "config.toml")
             (root / "cwdrepo" / ".git").mkdir(parents=True)
-            self.assertEqual(onboard.resolve_repo(root, "cwdrepo", cwd=root), root / "cwdrepo")
+            self.assertEqual(
+                onboard.resolve_repo(root, "cwdrepo", cwd=root, config_file=root / "config.toml"), root / "cwdrepo"
+            )
 
     def test_contained_path_accepts_only_the_root_and_what_is_inside_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

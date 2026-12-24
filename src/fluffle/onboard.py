@@ -29,6 +29,7 @@ from fluffle.config import (
     RESERVED_PROFILE_NAMES,
     Config,
     ConfigError,
+    _shell_quote,
     contained_path,
     legacy_document,
     load_document,
@@ -36,6 +37,9 @@ from fluffle.config import (
     render_settings,
     resolve_path,
     safe_repository_key,
+    same_name,
+    settings_command,
+    spelled_on_disk,
 )
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
@@ -213,7 +217,10 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
 
     Every command that takes a repository path uses this lookup, so a root-relative path means the same everywhere.
     """
-    raw = repository_path(arg)
+    try:
+        raw = repository_path(arg)
+    except RuntimeError as exc:
+        raise ConfigError(f"cannot resolve {arg}: {exc}") from None
     if raw.is_absolute():
         return raw
     if cwd is not None and (cwd / raw).is_dir():
@@ -221,18 +228,46 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
     return root / raw
 
 
-def resolve_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
-    """A repository folder inside root. A relative path is taken from cwd first (if given), then from root."""
+def mapped_key(config: Config, rel: str) -> str:
+    """The key this repository is already mapped under, else rel. On a disk that ignores case, both spell one folder."""
+    if rel not in config.repos:
+        for key in config.repos:
+            # Compare names, not targets: a link and the folder it leads to are two entries, even if only case differs.
+            # As text, because Windows paths ignore case even in a folder that is case-sensitive.
+            if same_name(key, rel) and (
+                str(spelled_on_disk(config.root / key, config.root))
+                == str(spelled_on_disk(config.root / rel, config.root))
+            ):
+                return key
+    return rel
+
+
+def repository_key(config: Config, checkout: Path) -> str:
+    """The key of a checkout inside root: the one it is mapped under, else its path under root as on disk."""
+    return mapped_key(config, checkout.relative_to(config.root).as_posix())
+
+
+def has_git_marker(folder: Path) -> bool:
+    """True when folder has the .git directory or file that a review needs. A special file does not count."""
+    marker = folder / ".git"
+    return marker.is_dir() or marker.is_file()
+
+
+def resolve_repo(root: Path, arg: str, cwd: Path | None = None, *, config_file: Path) -> Path:
+    """A repository folder inside root. A relative path is taken from cwd first (if given), then from root.
+
+    ``config_file`` is the settings file that names root; the advice for a repository outside root keeps it selected.
+    """
     located = locate_repo(root, arg, cwd)
     candidate = contained_path(root, located)
     if candidate is None:
         raise ConfigError(
             f"{located} leads outside the root folder {root}. "
-            "Change root in the settings file to a folder that contains it."
+            f"Run `{settings_command(config_file, 'root set FOLDER')}` with a folder that contains it."
         )
     if not candidate.is_dir():
         raise ConfigError(f"not a folder: {candidate}")
-    if not (candidate / ".git").exists():
+    if not has_git_marker(candidate):
         raise ConfigError(f"not a Git repository: {candidate}")
     return candidate
 
@@ -430,12 +465,12 @@ def _validate_config_source(expected_target: Path, expected_source: Path) -> Non
         raise ConfigError("The settings file changed while saving. Refresh the dashboard and try again.")
 
 
-def _check_checkout(config_root: Path, repo: str, expected_path: Path | None, expected_repository: str | None) -> Path:
+def _check_checkout(config: Config, repo: str, expected_path: Path | None, expected_repository: str | None) -> Path:
     """Resolve a submitted repository and refuse it if it no longer matches the checked checkout and key."""
-    checkout = resolve_repo(config_root, repo)
+    checkout = resolve_repo(config.root, repo, config_file=config.config_file)
     if expected_path is not None and (not expected_path.is_absolute() or checkout != expected_path):
         raise ConfigError("The checkout changed. Check the repository again before saving its mapping.")
-    if expected_repository is not None and checkout.relative_to(config_root).as_posix() != expected_repository:
+    if expected_repository is not None and repository_key(config, checkout) != expected_repository:
         raise ConfigError("The repository key changed. Check the repository again before saving its mapping.")
     return checkout
 
@@ -464,6 +499,11 @@ def _document(config_file: Path) -> tuple[str, dict, Config]:
     return original, load_document(original, config_file), config
 
 
+def _check_limit(limit: object) -> None:
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ConfigError("reviews-per-hour must be a positive integer")
+
+
 def add_profile(
     config_file: Path,
     profile: str,
@@ -479,8 +519,7 @@ def add_profile(
     a save if the file changed after its own check.
     """
     _validate_profile(profile)
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-        raise ConfigError("reviews-per-hour must be a positive integer")
+    _check_limit(limit)
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
         if profile in config.profiles:
@@ -501,12 +540,117 @@ def add_profile(
         return _write_config(config_file, original, render_settings(doc), before_publish=validate_publish)[0]
 
 
+def set_limit(config_file: Path, profile: str, limit: int) -> tuple[Config, int]:
+    """Change the hourly target of an existing profile. Setting the same target again changes nothing.
+
+    Returns the settings and the target read under the lock, so a caller reports what this change replaced.
+    """
+    _check_limit(limit)
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        original, doc, config = _document(config_file)
+        previous = config.profile(profile).limit
+        if previous == limit:
+            return config, previous
+        doc["profiles"][profile]["reviews-per-hour"] = limit
+        return _write_config(config_file, original, render_settings(doc))[0], previous
+
+
+def names_checkout(root: Path, rel: str, checkout: Path) -> bool:
+    """True when a repository key spells this resolved checkout itself, in any case the disk accepts, and not a link."""
+    # Compare names as on disk, because Windows resolves to those and macOS keeps the ones in the settings.
+    located = root / rel
+    # As text, because Windows paths ignore case even in a folder that is case-sensitive.
+    return located.is_relative_to(root) and str(checkout) == str(spelled_on_disk(located, root))
+
+
+def _resolves(root: Path, rel: str) -> bool:
+    """True when a mapped repository is a Git checkout at exactly this place under root, as a review looks it up."""
+    try:
+        resolve_path(root / rel)  # raises on a symlink loop
+        checkout = contained_path(root, root / rel)
+        return checkout is not None and names_checkout(root, rel, checkout) and has_git_marker(checkout)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _is_real_folder(folder: Path) -> bool:
+    """True when a resolved path is still a folder and not a symlink to another one."""
+    try:
+        return str(resolve_path(folder)) == str(folder) and folder.is_dir()
+    except (OSError, RuntimeError):
+        return False
+
+
+def _same_root(saved: object, config_file: Path, root: Path) -> bool:
+    """True when the saved root setting, which may be relative or use ~, already leads to this resolved folder."""
+    if not isinstance(saved, str) or not saved:
+        return False  # Loading refuses a missing or empty root, so it needs saving even from inside this folder.
+    try:
+        located = config_file.parent / Path(saved).expanduser()
+        # A rename that changes only the case is a change. Compare text, because Windows paths ignore case, and
+        # compare the setting as written, because Windows resolves it to the new case.
+        written = os.path.abspath(located)
+        if written != str(root) and written.casefold() == str(root).casefold():
+            return False
+        return str(resolve_path(located)) == str(root)
+    except (OSError, RuntimeError, ValueError):
+        return False  # An unusable root is a reason to set another one.
+
+
+def set_root(config_file: Path, root: Path) -> Config | None:
+    """Point the settings at another root folder, given as a resolved path. Mappings keep their relative paths.
+
+    Returns None when the settings already name this folder.
+
+    The current root may be gone already, because a moved folder is a common reason to run this, so the
+    current settings are not resolved. Refuses when a mapped repository is not under the new root.
+    """
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        original = _read_config_text(config_file)
+        doc = load_document(original, config_file)
+        unchanged = _same_root(doc.get("root"), config_file, root)
+        doc["root"] = str(root)
+        updated = render_settings(doc)
+        config = parse_config(config_file, text=updated)
+        if unchanged:
+            return None
+
+        def check_repositories() -> None:
+            # The settings resolve the folder again, so a link put in its place would lead to another root.
+            if str(config.root) != str(root) or not _is_real_folder(root):
+                raise ConfigError(f"the folder {root} changed. Nothing changed. Run this again.")
+            missing = sorted(rel for rel in config.repos if not _resolves(config.root, rel))
+            if missing:
+                raise ConfigError(
+                    f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
+                    "Nothing changed. Move them there first, or remove each mapping with "
+                    f"`{settings_command(config_file, 'unmap REPO')}`. If the current root no longer exists, "
+                    f"take them out of repos in {config_file} instead."
+                )
+
+        check_repositories()
+        # Again just before the settings are replaced, because a folder can change while they are staged.
+        return _write_config(config_file, original, updated, before_publish=check_repositories)[0]
+
+
+def _refuse_changed_root(config: Config, expected_root: Path | None) -> None:
+    """Under another root the same relative path is a different checkout than the person was shown."""
+    # As text, because Windows paths ignore case even in a folder that is case-sensitive.
+    if expected_root is not None and str(config.root) != str(expected_root):
+        raise ConfigError(f"the root folder changed to {config.root}. Nothing changed. Run this again.")
+
+
+def _root_check(config: Config) -> Callable[[], None]:
+    """A check for just before a save: root can be a symlink that was pointed elsewhere since it was read."""
+    return lambda: _refuse_changed_root(parse_config(config.config_file), config.root)
+
+
 def _refuse_case_twin(config: Config, profile: str) -> None:
     """Name the new profile first; the rendered file is sorted, so its own check could name them the other way."""
     for existing in config.profiles:
         if existing.casefold() == profile.casefold():
             raise ConfigError(
-                f"profile '{profile}' differs from '{existing}' only by case; rename one of them in the settings file"
+                f"profile '{profile}' differs from '{existing}' only by case. Choose another name for the new profile."
             )
 
 
@@ -520,11 +664,33 @@ def _check_representable(rel: str) -> None:
         raise ConfigError("This repository path cannot be stored in the settings file.")
 
 
-def _map(doc: dict, rel: str, profile: str) -> None:
-    """Move one repository to a profile in a settings document."""
+def _unmap(doc: dict, rel: str) -> None:
+    """Take one repository out of every profile in a settings document."""
     for table in doc.get("profiles", {}).values():
         table["repos"] = [repo for repo in table.get("repos", []) if safe_repository_key(repo) != rel]
+
+
+def _map(doc: dict, rel: str, profile: str) -> None:
+    """Move one repository to a profile in a settings document."""
+    _unmap(doc, rel)
     doc["profiles"][profile].setdefault("repos", []).append(rel)
+
+
+def remove_mapping(config_file: Path, rel: str, *, expected_root: Path | None = None) -> tuple[Config, str]:
+    """Remove one repository mapping. The checkout, its reports and its profile stay.
+
+    Returns the settings and the profile the repository had when read under the lock. ``expected_root`` is the
+    root folder that ``rel`` was worked out from.
+    """
+    with file_lock(config_file.with_name(config_file.name + ".lock")):
+        original, doc, config = _document(config_file)
+        _refuse_changed_root(config, expected_root)
+        if rel not in config.repos:
+            raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
+        previous = config.repos[rel].profile
+        _unmap(doc, rel)
+        updated = render_settings(doc)
+        return _write_config(config_file, original, updated, before_publish=_root_check(config))[0], previous
 
 
 def set_mapping(
@@ -554,7 +720,7 @@ def set_mapping(
         original, doc, config = _document(config_file)
         config.profile(profile)
         expected_path = Path(expected_checkout) if expected_checkout is not None else None
-        checkout = _check_checkout(config.root, repo, expected_path, expected_repository)
+        checkout = _check_checkout(config, repo, expected_path, expected_repository)
 
         def validate_publish() -> None:
             # Config keeps only the resolved root, so re-resolve the root setting. Otherwise a root symlink
@@ -565,9 +731,9 @@ def set_mapping(
             validate_source()
             if validate_config is not None:
                 validate_config(current_settings)
-            _check_checkout(config.root, repo, expected_path, expected_repository)
+            _check_checkout(config, repo, expected_path, expected_repository)
 
-        rel = checkout.relative_to(config.root).as_posix()
+        rel = repository_key(config, checkout)
         if rel == ".":
             raise ConfigError("This repository is the configured root and cannot be mapped.")
         _check_representable(rel)
@@ -628,11 +794,22 @@ def ensure_config_root(config_file: Path, root: Path, *, create: bool | None = N
         return config
 
 
-def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> Path | None:
+def add_mapping(
+    config_file: Path,
+    profile: str,
+    limit: int,
+    rel: str,
+    *,
+    move_from: str | None = None,
+    expected_root: Path | None = None,
+    command: list[str] | None = None,
+) -> Path | None:
     """Add a profile (if new) and map a repository to it.
 
     Returns None if the repository is already mapped to this profile, otherwise the backup of the
-    previous settings. Refuses to move a repository that is mapped to another profile.
+    previous settings. Refuses to move a repository that is mapped to another profile, unless the
+    person agreed to move it from that profile (``move_from``). ``expected_root`` is the root folder the
+    person was shown; the checkout must still be there. ``command`` starts the commands in that refusal.
     """
     _validate_profile(profile)
     _check_representable(rel)
@@ -640,22 +817,47 @@ def add_mapping(config_file: Path, profile: str, limit: int, rel: str) -> Path |
     # read the same file and let the last write drop the other mapping.
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
+        root_unchanged = _root_check(config)
+
+        def check_checkout() -> None:
+            root_unchanged()
+            if expected_root is not None and not _resolves(config.root, rel):
+                raise ConfigError(f"the checkout '{rel}' changed. Nothing changed. Run this again.")
+
+        _refuse_changed_root(config, expected_root)
+        check_checkout()
         if rel in config.repos:
             current = config.repos[rel].profile
             if current == profile:
                 return None
-            raise ConfigError(already_mapped_message(rel, current, config_file))
+            if current != move_from:
+                raise ConfigError(already_mapped_message(config, rel, profile, limit, command))
+        elif move_from is not None:
+            raise ConfigError(f"'{rel}' is no longer mapped to profile '{move_from}'. Nothing changed. Run this again.")
         if profile not in config.profiles:
             _refuse_case_twin(config, profile)
             doc.setdefault("profiles", {})[profile] = {"reviews-per-hour": limit, "repos": []}
         _map(doc, rel, profile)
-        return _write_config(config_file, original, render_settings(doc))[1]
+        return _write_config(config_file, original, render_settings(doc), before_publish=check_checkout)[1]
 
 
-def already_mapped_message(rel: str, current: str, config_file: Path) -> str:
+def already_mapped_message(config: Config, rel: str, profile: str, limit: int, command: list[str] | None = None) -> str:
+    """Say which profile a repository has and which commands move it to another one.
+
+    ``limit`` is the hourly target asked for a profile that does not exist yet; its add command keeps it.
+    ``command`` is fluffle with the global options to keep; by default only the settings file is kept.
+    """
+    commands = [["map", str(config.root / rel), profile]]
+    if profile not in config.profiles:
+        # Refuse what 'profile add' would refuse, rather than print a command that cannot work.
+        _validate_profile(profile)
+        _refuse_case_twin(config, profile)
+        _check_limit(limit)
+        commands.insert(0, ["profile", "add", profile, "--limit", str(limit)])
+    prefix = command or ["fluffle", "--config", str(config.config_file)]
+    steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *step])}`" for step in commands)
     return (
-        f"'{rel}' is already mapped to profile '{current}'. To move it, take it out of that profile's "
-        f"repos in {config_file} or change it on the dashboard, then run this again."
+        f"'{rel}' is already mapped to profile '{config.repos[rel].profile}'. Nothing changed. To move it, run {steps}."
     )
 
 
