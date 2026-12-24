@@ -187,6 +187,36 @@ def spelled_on_disk(folder: Path, start: Path | None = None) -> Path:
     return spelled
 
 
+def same_entry(one: Path, other: Path, root: Path) -> bool:
+    """True when two paths under root are one folder by its own name: a link and its target are two.
+
+    Compares text, because Windows paths ignore case even in a folder that is case-sensitive.
+    """
+    one, other = spelled_on_disk(one, root), spelled_on_disk(other, root)
+    if str(one) == str(other):
+        return True
+    # A folder that can be entered but not listed hides how its entries are spelled, so compare the entries there.
+    for left, right in zip((one, *one.parents), (other, *other.parents), strict=False):
+        if left.name != right.name and (_can_list(left.parent) or not _same_unlisted_entry(left, right)):
+            return False
+    return True
+
+
+def _can_list(folder: Path) -> bool:
+    try:
+        os.listdir(folder)
+    except OSError:
+        return False
+    return True
+
+
+def _same_unlisted_entry(one: Path, other: Path) -> bool:
+    try:
+        return same_name(one.name, other.name) and os.path.samestat(os.lstat(one), os.lstat(other))
+    except OSError:
+        return False
+
+
 def contained_path(root: Path, path: Path) -> Path | None:
     """The real location of path if that is root or inside it, else None. ``root`` is already resolved.
 

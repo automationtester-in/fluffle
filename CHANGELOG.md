@@ -37,6 +37,16 @@
   you check or start a repository outside the root, the dashboard no longer shows whether it exists.
 - The commands that start a worker or stop a container use the ID from the saved record.
 
+### Setup and paths
+
+- `fluffle setup` without a terminal no longer ends in an error when something is missing. It prints
+  the command to run, and `--yes` still runs it.
+- `fluffle setup` uses the Docker context in an old `profiles.conf` that it did not convert, for
+  example with `--check`. Before, it checked the active Docker context.
+- Another spelling of a mapped repository is found when its parent folder cannot be listed.
+- On Windows, two checkouts whose names differ only by case are told apart in a folder with case
+  sensitivity turned on.
+
 ### Optional checks
 
 - Offline checks run on the Docker that your reviews use, through its local socket. They now work

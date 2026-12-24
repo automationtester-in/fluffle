@@ -560,6 +560,12 @@ class ConfigWriteTests(unittest.TestCase):
             onboard.remove_mapping(self.conf, "app", expected_root=shown)
         self.assertEqual(self.conf.read_text(encoding="utf-8"), before)
 
+    def test_checkouts_that_differ_only_in_case_are_different(self) -> None:
+        with mock.patch.object(onboard, "Path", PureWindowsPath):
+            for shown, same in (("C:/code/app", True), ("C:/code/App", False), ("code/app", False)):
+                with self.subTest(shown=shown):
+                    self.assertIs(onboard.is_checkout(PureWindowsPath("C:/code/app"), shown), same)
+
     def test_roots_that_differ_only_in_case_are_different(self) -> None:
         config = mock.Mock(root=PureWindowsPath("C:/code"))
         onboard._refuse_changed_root(config, PureWindowsPath("C:/code"))

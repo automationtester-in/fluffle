@@ -335,7 +335,7 @@ def _resolved_contained_checkout(path: Path, root: Path) -> Path | None:
 
 def _matches_checkout(path: Path, expected: str) -> bool:
     try:
-        return path.resolve() == Path(expected)
+        return onboard.is_checkout(path.resolve(), expected)
     except (OSError, RuntimeError):
         return False
 
@@ -791,7 +791,7 @@ def make_handler(
                     if not isinstance(expected_checkout, str):
                         self._json(400, {"error": "Check the repository path again before starting."})
                         return
-                    if not exact_checkout or resolved_checkout != Path(expected_checkout):
+                    if resolved_checkout is None or not onboard.is_checkout(resolved_checkout, expected_checkout):
                         self._json(
                             400,
                             {
@@ -1028,9 +1028,7 @@ def make_handler(
                     # carry the checkout the person confirmed.
                     self._json(400, {"error": "Check the repository path again before starting."})
                     return
-                if expected_checkout is not None and (
-                    not Path(expected_checkout).is_absolute() or resolved_path != Path(expected_checkout)
-                ):
+                if expected_checkout is not None and not onboard.is_checkout(resolved_path, expected_checkout):
                     self._json(400, {"error": "The selected checkout changed. Check the repository path again."})
                     return
                 if profile is None and fallback_profile:
@@ -1038,8 +1036,7 @@ def make_handler(
                     if (
                         relative not in current.repos
                         and fallback_checkout is not None
-                        and Path(fallback_checkout).is_absolute()
-                        and resolved_path == Path(fallback_checkout)
+                        and onboard.is_checkout(resolved_path, fallback_checkout)
                     ):
                         profile = fallback_profile
                 sel = review.select_repo(current, str(resolved_path), profile)

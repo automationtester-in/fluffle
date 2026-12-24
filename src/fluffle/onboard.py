@@ -37,9 +37,9 @@ from fluffle.config import (
     render_settings,
     resolve_path,
     safe_repository_key,
+    same_entry,
     same_name,
     settings_command,
-    spelled_on_disk,
 )
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
@@ -233,11 +233,7 @@ def mapped_key(config: Config, rel: str) -> str:
     if rel not in config.repos:
         for key in config.repos:
             # Compare names, not targets: a link and the folder it leads to are two entries, even if only case differs.
-            # As text, because Windows paths ignore case even in a folder that is case-sensitive.
-            if same_name(key, rel) and (
-                str(spelled_on_disk(config.root / key, config.root))
-                == str(spelled_on_disk(config.root / rel, config.root))
-            ):
+            if same_name(key, rel) and same_entry(config.root / key, config.root / rel, config.root):
                 return key
     return rel
 
@@ -468,7 +464,7 @@ def _validate_config_source(expected_target: Path, expected_source: Path) -> Non
 def _check_checkout(config: Config, repo: str, expected_path: Path | None, expected_repository: str | None) -> Path:
     """Resolve a submitted repository and refuse it if it no longer matches the checked checkout and key."""
     checkout = resolve_repo(config.root, repo, config_file=config.config_file)
-    if expected_path is not None and (not expected_path.is_absolute() or checkout != expected_path):
+    if expected_path is not None and not is_checkout(checkout, expected_path):
         raise ConfigError("The checkout changed. Check the repository again before saving its mapping.")
     if expected_repository is not None and repository_key(config, checkout) != expected_repository:
         raise ConfigError("The repository key changed. Check the repository again before saving its mapping.")
@@ -559,8 +555,13 @@ def names_checkout(root: Path, rel: str, checkout: Path) -> bool:
     """True when a repository key spells this resolved checkout itself, in any case the disk accepts, and not a link."""
     # Compare names as on disk, because Windows resolves to those and macOS keeps the ones in the settings.
     located = root / rel
+    return located.is_relative_to(root) and same_entry(checkout, located, root)
+
+
+def is_checkout(checkout: Path, expected: str | Path) -> bool:
+    """True when a resolved checkout is still the absolute path that was shown before."""
     # As text, because Windows paths ignore case even in a folder that is case-sensitive.
-    return located.is_relative_to(root) and str(checkout) == str(spelled_on_disk(located, root))
+    return Path(expected).is_absolute() and str(checkout) == str(Path(expected))
 
 
 def _resolves(root: Path, rel: str) -> bool:
@@ -726,7 +727,7 @@ def set_mapping(
             # Config keeps only the resolved root, so re-resolve the root setting. Otherwise a root symlink
             # repointed during staging would pass the checkout check against the old root.
             current_settings = parse_config(config_file)
-            if current_settings.root != config.root:
+            if str(current_settings.root) != str(config.root):  # as text, like is_checkout
                 raise ConfigError("The configured root changed. Check the repository again before saving its mapping.")
             validate_source()
             if validate_config is not None:

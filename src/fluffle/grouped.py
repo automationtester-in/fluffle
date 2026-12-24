@@ -309,7 +309,7 @@ class GroupedReviews:
         except (OSError, RuntimeError) as exc:
             raise ConfigError(f"Could not resolve the repository path: {exc}") from None
         repo_path = inside
-        if expected_checkout is not None and repo_path != Path(expected_checkout):
+        if expected_checkout is not None and not onboard.is_checkout(repo_path, expected_checkout):
             raise ConfigError("The selected checkout changed. Check the repository path again before starting.")
         if expected_repository is not None and (
             Path(expected_repository).is_absolute()
