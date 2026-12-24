@@ -37,7 +37,6 @@ from fluffle.config import (
     render_settings,
     resolve_path,
     safe_repository_key,
-    same_folder,
     same_name,
     settings_command,
     spelled_on_disk,
@@ -233,7 +232,10 @@ def mapped_key(config: Config, rel: str) -> str:
     """The key this repository is already mapped under, else rel. On a disk that ignores case, both spell one folder."""
     if rel not in config.repos:
         for key in config.repos:
-            if same_name(key, rel) and same_folder(config.root / key, config.root / rel):
+            # Compare names, not targets: a link and the folder it leads to are two entries, even if only case differs.
+            if same_name(key, rel) and (
+                spelled_on_disk(config.root / key, config.root) == spelled_on_disk(config.root / rel, config.root)
+            ):
                 return key
     return rel
 

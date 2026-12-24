@@ -549,6 +549,9 @@ class ConfigErrorTests(unittest.TestCase):
 
     def test_profile_lookup_for_an_unknown_name(self) -> None:
         ws = Workspace(self)
+        for name in ("evidence", "two words"):  # names that 'profile add' refuses
+            with self.assertRaisesRegex(ConfigError, "to see configured profiles[.]$"):
+                ws.config().profile(name)
         with self.assertRaisesRegex(ConfigError, "Unknown profile"):
             parse_config(ws.conf).profile("nobody")
 
