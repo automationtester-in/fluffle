@@ -980,7 +980,7 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
             raise ConfigError("Choose a repository inside the configured root.")
         request = RequestStore(state).create(
             repo,
-            repo.relative_to(config.root).as_posix(),
+            onboard.repository_key(config, repo),
             base=args.base or "HEAD",
             local=args.uncommitted,
             include_untracked=args.include_untracked,
@@ -1440,9 +1440,10 @@ def _mapped_key(config: Config, arg: str) -> str:
     located = onboard.locate_repo(config.root, arg, Path.cwd())
     # A deleted checkout is not found from here, so look for its mapping here before one with this name under root.
     keys = [*_keys_for(config, Path.cwd() / onboard.repository_path(arg)), *_keys_for(config, located)]
-    for key in (*keys, *(onboard.mapped_key(config, key) for key in keys)):  # an exact name first
-        if key in config.repos:
-            return key
+    for key in keys:
+        saved = onboard.mapped_key(config, key)  # the name as typed, else another spelling of it
+        if saved in config.repos:
+            return saved
     raise ConfigError(
         f"{located} is not mapped to a profile. Nothing changed. "
         f"Run `{settings_command(config.config_file, 'list --no-auth-check')}` to see mapped repositories."

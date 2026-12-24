@@ -551,13 +551,19 @@ def set_limit(config_file: Path, profile: str, limit: int) -> tuple[Config, int]
         return _write_config(config_file, original, render_settings(doc))[0], previous
 
 
+def names_checkout(root: Path, rel: str, checkout: Path) -> bool:
+    """True when a repository key spells this resolved checkout itself, in any case the disk accepts, and not a link."""
+    # Compare names as on disk, because Windows resolves to those and macOS keeps the ones in the settings.
+    located = root / rel
+    return located.is_relative_to(root) and checkout == spelled_on_disk(located, root)
+
+
 def _resolves(root: Path, rel: str) -> bool:
     """True when a mapped repository is a Git checkout at exactly this place under root, as a review looks it up."""
     try:
         resolve_path(root / rel)  # raises on a symlink loop
-        # Compare names as on disk, because Windows resolves to those and macOS keeps the ones in the settings.
         checkout = contained_path(root, root / rel)
-        return checkout is not None and checkout == spelled_on_disk(root / rel, root) and has_git_marker(checkout)
+        return checkout is not None and names_checkout(root, rel, checkout) and has_git_marker(checkout)
     except (OSError, RuntimeError):
         return False
 
@@ -605,8 +611,9 @@ def set_root(config_file: Path, root: Path) -> Config | None:
             return None
 
         def check_repositories() -> None:
-            if not _is_real_folder(config.root):
-                raise ConfigError(f"the folder {config.root} changed. Nothing changed. Run this again.")
+            # The settings resolve the folder again, so a link put in its place would lead to another root.
+            if str(config.root) != str(root) or not _is_real_folder(root):
+                raise ConfigError(f"the folder {root} changed. Nothing changed. Run this again.")
             missing = sorted(rel for rel in config.repos if not _resolves(config.root, rel))
             if missing:
                 raise ConfigError(
