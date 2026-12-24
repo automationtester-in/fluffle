@@ -40,6 +40,7 @@ from fluffle.config import (
     same_folder,
     same_name,
     settings_command,
+    spelled_on_disk,
 )
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import file_lock, restrict
@@ -553,8 +554,10 @@ def set_limit(config_file: Path, profile: str, limit: int) -> tuple[Config, int]
 def _resolves(root: Path, rel: str) -> bool:
     """True when a mapped repository is a Git checkout at exactly this place under root, as a review looks it up."""
     try:
-        checkout = resolve_path(root / rel)
-        return checkout.as_posix() == (root / rel).as_posix() and has_git_marker(checkout)
+        resolve_path(root / rel)  # raises on a symlink loop
+        # Compare names as on disk, because Windows resolves to those and macOS keeps the ones in the settings.
+        checkout = contained_path(root, root / rel)
+        return checkout is not None and checkout == spelled_on_disk(root / rel, root) and has_git_marker(checkout)
     except (OSError, RuntimeError):
         return False
 

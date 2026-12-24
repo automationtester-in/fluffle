@@ -2058,6 +2058,19 @@ class SettingsCommandTests(unittest.TestCase):
                 self.ws.conf, "projects/app", "team-b", "team-a", expected_repository="projects/APP"
             )
         self.assertEqual({rel: row.profile for rel, row in updated.repos.items()}, {"projects/APP": "team-b"})
+        # A resolved path has the name on disk on Windows and the name in the settings on macOS. Both are this checkout.
+        real = os.path.realpath
+        with mock.patch.object(onboard.os.path, "samefile", return_value=True):
+            for name in ("app", "APP"):
+                resolved = str(self.ws.root / "projects" / name)
+                with mock.patch.object(
+                    onboard.os.path,
+                    "realpath",
+                    side_effect=lambda path, *args, resolved=resolved, **kwargs: (
+                        resolved if str(path).endswith("APP") else real(path, *args, **kwargs)
+                    ),
+                ):
+                    self.assertTrue(onboard._resolves(self.ws.root, "projects/APP"))
 
     def test_two_folders_that_differ_only_by_case_stay_two_repositories(self) -> None:
         config = self.ws.config()
