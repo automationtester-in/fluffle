@@ -6574,8 +6574,8 @@ let resolveFirst;
 let resolveSecond;
 let calls = 0;
 let DATA = {};
-let runPage = 0, runPageChosen = false;
-const historyQuery = () => "page=0", historyView = () => "page=0", historyAnchor = () => "";
+let runPage = 0, runPageChosen = false, runChoices = 0;
+const historyQuery = () => "page=0", historyAnchor = () => "";
 const withKnownDetails = (data) => data;
 const dot = {classList: {add() {}, remove() {}}};
 const mode = {textContent: ""};
@@ -7175,6 +7175,14 @@ const reply = async (data) => {
   assert(!("anchor" in last()), "a chosen page is not overruled");
   await reply(answer([5], 0, 1));
   assert.equal(body.children[0].dataset.run, "run-5");
+
+  // Typing something and clearing it again is a new question, though the filters look the same.
+  refresh();
+  $("f-q").oninput({target: {value: "x"}});
+  $("f-q").oninput({target: {value: "topic"}});
+  await reply(answer([27], 2));
+  assert.deepEqual([runPage, last().page], [0, "0"]);
+  await reply(answer([5], 0, 1));
 
   setSort("exit");
   assert.deepEqual([last().sort, last().dir], ["exit", "asc"]);

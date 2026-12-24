@@ -2450,6 +2450,7 @@ function filteredRuns(runs) {
 const RUN_PAGE_SIZE = 25;
 let runPage = 0;
 let runPageChosen = false; // a page the person asked for wins over the run that is kept in view
+let runChoices = 0; // counts pages, filters and sorts the person asked for
 // The server filters, sorts and pages the history. A snapshot holds all of it and has no server.
 function historyPage(page = runPage) {
   if (DATA.history) return {...DATA.history, rows: DATA.runs};
@@ -2465,11 +2466,8 @@ function historyAnchor() {
   const active = document.activeElement;
   return ($("runs").contains(active) && active.closest("tr")?.dataset.run) || "";
 }
-function historyView() {
-  return new URLSearchParams({page: runPage, sort: SORT.key, dir: SORT.dir === 1 ? "asc" : "desc", ...filters});
-}
 function historyQuery() {
-  const query = historyView();
+  const query = new URLSearchParams({page: runPage, sort: SORT.key, dir: SORT.dir === 1 ? "asc" : "desc", ...filters});
   if (!runPageChosen) query.set("anchor", historyAnchor());
   const saved = savedLocation();
   if (saved) query.set("request", saved[1] || "");
@@ -2479,6 +2477,7 @@ function showRuns(page) {
   if (!DATA.history) { renderRuns(page); return; }
   runPage = page;
   runPageChosen = true;
+  runChoices++;
   void refresh({afterAction: true});
 }
 const expandedEvidence = new Set();
@@ -4362,7 +4361,7 @@ function performRefresh() {
       const waiters = refreshActionWaiters.splice(0);
       const observation = ++settingsObservation;
       const controller = new AbortController();
-      const view = historyView().toString(), anchor = historyAnchor();
+      const choices = runChoices, anchor = historyAnchor();
       let deadline;
       try {
         const response = (async () => {
@@ -4385,7 +4384,7 @@ function performRefresh() {
         }
         DATA = withKnownDetails(answer, DATA.attempts);
         DATA.settings_observation = observation;
-        if (view === historyView().toString()) { // otherwise the person moved on, and the next answer shows it
+        if (choices === runChoices) { // otherwise the person asked for something else, and the next answer shows it
           runPage = DATA.history.page;
           runPageChosen = false;
         }
