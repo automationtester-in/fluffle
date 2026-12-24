@@ -269,7 +269,9 @@ and runner evidence keep the underlying result for each attempt.
 
 With `request start --detach`, the exit code covers only the handoff: 0 when the background worker
 took over, 1 when it could not start. A mistake found before the handoff, such as an unknown profile
-or a missing `--base`, still exits 2. Read each attempt's result with `request show`.
+or a missing `--base`, still exits 2. Read each attempt's result with `request show`. If the command
+fails without printing its JSON, for example because its output was closed, the worker may already
+run: check `request list` before you start the request again.
 
 | Code | Meaning |
 |---|---|
@@ -306,7 +308,9 @@ stopped, or retried while the others continue. A retry adds an attempt with its
 own run ID. Dashboard workers, and the worker that `request start --detach` leaves
 behind, wait for a start signal until the request store records their PID. They
 then read the settings file once, so an edit saved before that read sets the
-runner limits and hourly target for the whole attempt. A foreground
+runner limits and hourly target for the whole attempt. The worker also copies the
+Docker context then, so changing where that context name points before the copy
+moves the review to the new daemon. A foreground
 `request start` uses the settings it loaded at the start. When Fluffle finds a
 dead launcher it can settle an unclaimed attempt. A grouped worker creates its
 container before starting it by ID.

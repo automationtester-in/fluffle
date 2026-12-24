@@ -3174,7 +3174,16 @@ class RequestOutputTests(unittest.TestCase):
         text = self.show("show", request["id"])
         self.assertNotIn("\x1b", text)
         self.assertIn("run-\\x1b[2Jx", text)
-        for damaged in ("[1]", '[{"id": "run-x"}]', "[", '{"id": 1}', "{}", "null"):
+        for damaged in (
+            "[1]",
+            "[null]",
+            '[{"id": "run-x"}]',
+            '[{"status": "complete"}]',
+            "[",
+            '{"id": 1}',
+            "{}",
+            "null",
+        ):
             with self.subTest(damaged=damaged):
                 path.write_text(damaged, encoding="utf-8")
                 rc, cap = run(self.ws.argv("request", "show", request["id"]))
@@ -3336,8 +3345,15 @@ class RequestOutputTests(unittest.TestCase):
         with mock.patch.object(dashboard, "spawn", side_effect=handoff):
             rc, cap = self.start()
         self.assertEqual(rc, 1)
-        self.assertIn("Could not launch the review worker. Retry the attempt. (damaged record)", cap.errtext)
-        self.assertEqual(len(json.loads(cap.text)["runs"]), 1)
+        # The attempt could not be settled, so it is still pending and only Stop can settle it.
+        saved = json.loads(cap.text)
+        command = [
+            "fluffle",
+            *self.ws.argv("--docker-context", "active-ctx", "request", "stop", saved["request"]["id"]),
+        ]
+        self.assertIn("Could not launch the review worker or save that. Stop the attempts, then retry: ", cap.errtext)
+        self.assertIn(" ".join(_shell_quote(part) for part in command) + " (damaged record)", cap.errtext)
+        self.assertEqual(len(saved["runs"]), 1)
 
     def test_a_worker_that_dies_during_the_handoff_settles_its_attempts(self) -> None:
         worker = 2**22 + 1  # above the largest process ID, so it is not running
@@ -3374,7 +3390,7 @@ class RequestOutputTests(unittest.TestCase):
         with mock.patch.object(dashboard, "spawn", side_effect=unreadable_records):
             rc, cap = self.start()
         self.assertEqual(rc, 1)
-        self.assertIn("Could not launch the review worker. Retry the attempt. (no processes left)", cap.errtext)
+        self.assertIn("Could not launch the review worker or save that. Stop the attempts, then retry: ", cap.errtext)
         self.assertEqual(json.loads(cap.text)["runs"][0]["status"], "pending")
 
 

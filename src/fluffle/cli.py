@@ -15,7 +15,7 @@ import tempfile
 import time
 import webbrowser
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from datetime import datetime, tzinfo
 from pathlib import Path
 from threading import Event, Thread
@@ -835,10 +835,12 @@ def _request_scope(request: dict) -> str:
 
 
 def _saved_attempts(store: RequestStore, request_id: str) -> list[dict]:
-    """The attempts to display. Anything but a list is a damaged record, not a request without attempts."""
+    """The attempts to display. Anything but a list of complete rows is a damaged record."""
     runs = store.runs(request_id)
     if not isinstance(runs, list):
         raise TypeError("the attempts are not a list")
+    if not all(isinstance(run, dict) and {"id", "profile", "status"} <= run.keys() for run in runs):
+        raise TypeError("an attempt is incomplete")
     return runs
 
 
@@ -932,6 +934,10 @@ def _detach_request(
         argv.append("--wait")
     run_ids = {run["id"] for run in runs}
     owner: dict[str, object] = {}
+    command = [*_same_command(manager.config, state, manager.context), "request"]
+    show, stop = (
+        " ".join(_shell_quote(part) for part in [*command, action, request_id]) for action in ("show", "stop")
+    )
 
     def hand_over(worker_pid: int) -> None:
         manager.store.transfer_launch(request_id, run_ids, worker_pid)
@@ -942,18 +948,17 @@ def _detach_request(
             dashboard.spawn(argv, state.root / "launches", on_start=hand_over)
     except (OSError, RuntimeError, ValueError) as exc:
         message = "Could not launch the review worker. Retry the attempt."
-        with suppress(OSError, ValueError):  # the message matters more than recording it, so it is printed anyway
+        try:
             # The worker can die after it became the owner and before it got permission to start.
             dashboard.settle_worker_failure(
                 state, manager.store, request_id, run_ids, message, worker_pid=owner.get("launch_pid")
             )
+        except (OSError, ValueError):
+            # Retry refuses an attempt that is still pending, so say how to settle it.
+            message = f"Could not launch the review worker or save that. Stop the attempts, then retry: {stop}"
         print(f"error: {message} ({_visible(exc)})", file=sys.stderr)
         code = EXIT_FAIL
     else:
-        command = [*_same_command(manager.config, state, manager.context), "request"]
-        show, stop = (
-            " ".join(_shell_quote(part) for part in [*command, action, request_id]) for action in ("show", "stop")
-        )
         print(f"Reviews run in the background. Follow them: {show}\nStop them: {stop}", file=sys.stderr)
         code = EXIT_OK
     # stdout holds only the JSON, so a script can read it. The saved attempts name the worker that owns them now.
