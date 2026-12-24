@@ -17,7 +17,7 @@ from threading import Event
 from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
-from fluffle.config import Config, ConfigError, _escape_powershell_quotes, settings_command
+from fluffle.config import Config, ConfigError, _escape_powershell_quotes, contained_path, settings_command
 from fluffle.gitenv import git_checkout_environment
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
 
@@ -56,17 +56,15 @@ class Selection:
 
 def select_repo(config: Config, repo_arg: str, profile_override: str | None = None) -> Selection:
     # The shared lookup: absolute as-is, else from the current directory if it exists there, else from the root.
-    repo = onboard.locate_repo(config.root, repo_arg, Path.cwd())
+    repo = contained_path(config.root, onboard.locate_repo(config.root, repo_arg, Path.cwd()))
+    if repo is None:
+        raise ConfigError(f"repository must be inside the configured root: {config.root}")
     if not repo.is_dir():
         raise ConfigError(f"repository path does not exist: {repo_arg}")
-    repo = repo.resolve()
     dot_git = repo / ".git"
     if not (dot_git.is_dir() or dot_git.is_file()):
         raise ConfigError(f"not a Git repository: {repo}")
-    try:
-        rel = repo.relative_to(config.root).as_posix()
-    except ValueError:
-        raise ConfigError(f"repository must be inside the configured root: {config.root}") from None
+    rel = repo.relative_to(config.root).as_posix()
     mapping = config.repos.get(rel)
     if mapping is None and not profile_override:
         raise ConfigError(

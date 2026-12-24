@@ -18,6 +18,12 @@
   another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
   and a repository outside the root or a missing root folder points to `fluffle root set`.
 
+### Dashboard
+
+- Fluffle checks that a repository path is inside the root folder before it looks at the path. When
+  you check or start a repository outside the root, the dashboard no longer shows whether it exists.
+- The commands that start a worker or stop a container use the ID from the saved record.
+
 ## 0.0.1 - 2026-12-23
 
 First public release. Fluffle runs [CodeRabbit CLI](https://docs.coderabbit.ai/cli) reviews of
