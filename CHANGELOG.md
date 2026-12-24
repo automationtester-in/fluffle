@@ -36,11 +36,15 @@
 - Fluffle checks that a repository path is inside the root folder before it looks at the path. When
   you check or start a repository outside the root, the dashboard no longer shows whether it exists.
 - The commands that start a worker or stop a container use the ID from the saved record.
+- The live dashboard filters, sorts and pages finished runs on the server. Before, every refresh read
+  and sent the whole history with its evidence, about 10 MB every 4 seconds for 5,000 runs.
+- A line that was cut short in the run index, for example by a full disk, no longer stops the dashboard
+  or hides the next run.
 
 ### Setup and paths
 
-- `fluffle setup` without a terminal no longer ends in an error when something is missing. It prints
-  the command to run, and `--yes` still runs it.
+- `fluffle setup` without a terminal no longer ends in a traceback when something is missing. It
+  prints the command to run and exits 1. `--yes` still runs the command.
 - `fluffle setup` uses the Docker context in an old `profiles.conf` that it did not convert, for
   example with `--check`. Before, it checked the active Docker context.
 - Another spelling of a mapped repository is found when its parent folder cannot be listed.

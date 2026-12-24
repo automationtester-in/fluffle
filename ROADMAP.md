@@ -243,10 +243,12 @@ In order.
     AC: a test checkout with a hostile `core.fsmonitor` runs nothing during review or capture.
     The model covers every populated submodule's config and signature programs; host and runner
     tests use hostile nested and embedded submodules and a signed HEAD.
-11. [ ] **Dashboard scale.** Paginate history and evidence instead of rereading everything every
-    4 seconds. The browser renders 25 finished standalone runs per page, but each live
-    refresh still reads and transfers the full history and evidence. Server-side pagination
-    remains open. AC: a 5,000-run fixture stays under a stated response time.
+11. [x] **Dashboard scale.** Paginate history and evidence instead of rereading everything every
+    4 seconds. The server filters, sorts and pages finished standalone runs, 25 per page, and reads
+    evidence and reports for that page and the open saved request, plus the newest run's evidence.
+    Every refresh still reads the run index and the saved request records. AC: a refresh with a 5,000-run fixture answers within
+    one second.
+    Docs: DASHBOARD, FEATURES, ARCHITECTURE.
 12. [x] **Linux setup.** After installing Docker with apt or dnf, start the daemon and explain the
     `docker` group; do not suggest `podman machine start` on Linux.
 13. [x] **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the

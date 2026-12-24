@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -20,14 +21,14 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 
 from fluffle import dashboard, docker, onboard, policy, review
 from fluffle import grouped as grouped_review
 from fluffle.config import Config, ConfigError
 from fluffle.gitenv import git_checkout_environment
 from fluffle.request_store import RequestStore
-from fluffle.state import DASHBOARD_REQUEST_ID_ENV, file_lock, utc_iso
+from fluffle.state import DASHBOARD_REQUEST_ID_ENV, RUNS_HEADER, file_lock, utc_iso
 from tests.support import Workspace, toml_settings
 from tests.test_request_store import git
 
@@ -3545,11 +3546,14 @@ class SetupEndpointTests(unittest.TestCase):
 
     def test_degraded_data_keeps_grouped_attempt_recovery_enabled(self) -> None:
         pool = mock.Mock()
+        view = dashboard.HistoryView(page=1)
         with (
             mock.patch.object(dashboard, "collect", return_value={"requests": [], "profiles": []}) as collect,
         ):
-            result = dashboard._degraded_data(self.config, self.ws.state, UTC, "ctx", pool, "invalid settings")
-        collect.assert_called_once_with(self.config, self.ws.state, UTC, docker_context="ctx", recovery_pool=pool)
+            result = dashboard._degraded_data(self.config, self.ws.state, UTC, "ctx", pool, "invalid settings", view)
+        collect.assert_called_once_with(
+            self.config, self.ws.state, UTC, docker_context="ctx", recovery_pool=pool, view=view
+        )
         self.assertIn("invalid settings", result["settings_error"])
 
     def test_dashboard_withholds_setup_when_settings_file_disappears_after_start(self) -> None:
@@ -6570,6 +6574,9 @@ let resolveFirst;
 let resolveSecond;
 let calls = 0;
 let DATA = {};
+let runPage = 0, runPageChosen = false;
+const historyQuery = () => "page=0", historyView = () => "page=0";
+const withKnownDetails = (data) => data;
 const dot = {classList: {add() {}, remove() {}}};
 const mode = {textContent: ""};
 const $ = (id) => id === "mode-dot" ? dot : mode;
@@ -6586,11 +6593,11 @@ function fetch() {
 const initial = refresh();
 let actionSettled = false;
 const postAction = refresh({afterAction: true}).then((value) => { actionSettled = true; return value; });
-resolveFirst({ok: true, json: async () => ({})});
+resolveFirst({ok: true, json: async () => ({history: {page: 0}})});
 setImmediate(() => (async () => {
   assert.equal(calls, 2, "the second GET starts after the first GET completes");
   assert.equal(actionSettled, false, "the action waiter stays pending during the second GET");
-  resolveSecond({ok: true, json: async () => ({})});
+  resolveSecond({ok: true, json: async () => ({history: {page: 0}})});
   const [initialOk, actionOk] = await Promise.all([initial, postAction]);
   assert.equal(initialOk, true);
   assert.equal(actionOk, true);
@@ -6773,8 +6780,8 @@ assert.equal(groupDraftRoot, "/root-b", "typing a repository under the new root 
         code = dashboard._TEMPLATE.split("function fillFilters()", 1)[1].split("function focusIdentity", 1)[0]
         harness = r"""
 const assert = require("node:assert/strict");
-const filters = {profile: "team-a"};
-let runPage = 2;
+const filters = {profile: "team-a"}, asked = [];
+const showRuns = (page) => asked.push([page, filters.profile]);
 const DATA = {profiles: [{name: "team-b"}]};
 const Option = function (label, value) { return {label, value}; };
 const select = {options: [{value: ""}, {value: "team-a"}], value: "team-a",
@@ -6783,8 +6790,9 @@ const $ = () => select;
 """
         result = subprocess.run(
             ["node", "-"],
-            input=harness + "function fillFilters()" + code + "fillFilters();\n"
-            'assert.equal(select.value, "");\nassert.equal(filters.profile, ""); assert.equal(runPage, 0);\n',
+            input=harness + "function fillFilters()" + code + "fillFilters();\nfillFilters();\n"
+            'assert.equal(select.value, "");\n'
+            'assert.deepEqual(asked, [[0, ""]], "the unfiltered history is asked for once");\n',
             text=True,
             capture_output=True,
             timeout=NODE_TIMEOUT,
@@ -6876,11 +6884,11 @@ const run = (id, profile, status) => ({ id, profile, status, provider: "coderabb
 const queued = { request_id: "queued", profile: "team-a", status: "waiting", queue_position: 2 };
 const [request] = dashboardRequests({
   live: [queued, { request_id: "refused", status: "running" }],
-  runs: [
-    { request_id: "partial", result: "interrupted", has_report: true },
-    { request_id: "reuse", result: "reused" },
-    { request_id: "blocked", result: "blocked" },
-  ],
+  attempts: {
+    partial: { request_id: "partial", result: "interrupted", has_report: true },
+    reuse: { request_id: "reuse", result: "reused" },
+    blocked: { request_id: "blocked", result: "blocked" },
+  },
   requests: [{
     id: "req-1",
     repository: "projects/demo",
@@ -6910,7 +6918,7 @@ assert.equal(matchesRequest(request, "rate_limited"), true, "recorded rate limit
 assert.equal(request.runs[2].result.result.includes("incomplete"), false,
   "the recorded result must not carry the term");
 assert.equal(matchesRequest(request, "incomplete"), true, "status label search");
-assert.deepEqual(dashboardRequests({ live: [], runs: [] }), []);
+assert.deepEqual(dashboardRequests({ live: [] }), []);
 """
         result = subprocess.run(
             ["node", "-"],
@@ -6952,6 +6960,25 @@ function node(tag, cls, text) {
 """
 
 
+HISTORY_DOM = (
+    NODE_DOM
+    + r"""
+const elements = {};
+const $ = id => elements[id] ??= node("div");
+const document = {createElement: node, querySelectorAll: () => [], activeElement: null};
+Element.prototype.focus = function() { document.activeElement = this; };
+const body = $("runs");
+body.contains = el => body.all.includes(el);
+body.querySelectorAll = () => body.all.filter(el => el.tag === "details");
+const filters = {q: "", profile: "", result: ""};
+let SERVED = true, LOG = null;
+const run = i => ({request_id: "run-" + i, started: i, repository: "repo", branch: "topic-" + i,
+  profile: i % 2 ? "team-a" : "team-b", result: i % 2 ? "success" : "failure", has_report: true,
+  report_inline: true, report_path: "report-" + i, evidence: {usage_summary: "<sample>", replay_args: []}});
+"""
+)
+
+
 class OverviewLayoutTests(unittest.TestCase):
     """The redesigned overview: rail navigation, quota meters, list states, and truncation."""
 
@@ -6965,23 +6992,12 @@ class OverviewLayoutTests(unittest.TestCase):
         return start + dashboard._TEMPLATE.split(start, 1)[1].split(end, 1)[0]
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
-    def test_standalone_history_pages_filter_sort_and_refresh(self) -> None:
+    def test_a_snapshot_pages_filters_and_sorts_its_history(self) -> None:
+        self.assertIn(f"const RUN_PAGE_SIZE = {dashboard.RUN_PAGE_SIZE};", dashboard._TEMPLATE)
         harness = (
-            NODE_DOM
+            HISTORY_DOM
             + r"""
-const elements = {};
-const $ = id => elements[id] ??= node("div");
-const document = {createElement: node, querySelectorAll: () => [], activeElement: null};
-Element.prototype.focus = function() { document.activeElement = this; };
-const body = $("runs");
-body.contains = el => body.all.includes(el);
-body.querySelectorAll = () => body.all.filter(el => el.tag === "details");
-const filters = {q: "", profile: "", result: ""};
-let SERVED = true, LOG = null;
-const run = i => ({request_id: "run-" + i, started: i, repository: "repo", branch: "topic-" + i,
-  profile: i % 2 ? "team-a" : "team-b", result: i % 2 ? "success" : "failure", has_report: true,
-  report_inline: true, report_path: "report-" + i, evidence: {usage_summary: "<sample>", replay_args: []}});
-const DATA = {runs: Array.from({length: 54}, (_, i) => run(i)), requests: [{runs: [{id: "run-53"}]}]};
+const DATA = {runs: Array.from({length: 53}, (_, i) => run(i))};
 """
         )
         code = (
@@ -7016,17 +7032,15 @@ const last = body.children.at(-1);
 const summary = last.all.find(el => el.tag === "summary");
 summary.closest = () => last;
 summary.focus();
-DATA.runs.push(run(54));
-renderRuns();
-assert.equal(first(), last.dataset.run, "follow focused evidence across the boundary");
 next.focus();
+next.onclick();
 prev.onclick();
 assert(!details().open);
 setSort("started");
 assert.equal(first(), "run-0");
 next.onclick();
 $("f-profile").onchange({target: {value: "team-a"}});
-assert.equal($("count").textContent, "1–25 of 26 matching · 54 finished");
+assert.equal($("count").textContent, "1–25 of 26 matching · 53 finished");
 next.onclick();
 $("f-result").onchange({target: {value: "success"}});
 assert.equal(first(), "run-1");
@@ -7051,45 +7065,192 @@ DATA.runs = [];
 renderRuns();
 assert.match(body.text(), /No finished reviews/);
 
-// While View is open, focus is in the panel and the original button becomes detached.
-SERVED = true;
+// Keep disclosures across filters.
 filters.profile = filters.result = "";
-DATA.runs = Array.from({length: 26}, (_, i) => run(i));
-setSort("started");
-const opener = body.all.find(el => el.id === "report-legacy-run-1");
-LOG = {id: "run-1", opener};
-$("logs-close").focus();
-DATA.runs.push(run(26));
+DATA.runs = [run(1)];
 renderRuns();
-renderRuns();
-assert.equal(document.activeElement, $("logs-close"));
-assert.equal(first(), "run-1");
-document.getElementById = id => body.all.find(el => el.id === id);
-const replacement = document.getElementById(opener.id);
-replacement.isConnected = true;
-restoreFocus(LOG);
-assert.notEqual(replacement, opener);
-assert.equal(document.activeElement, replacement);
-
-// Keep disclosures across filters, but forget removed runs and handle a vanished opener.
-LOG = null;
 details().open = true;
-$("f-q").focus();
 $("f-q").oninput({target: {value: "no matches"}});
-assert(expandedEvidence.has("legacy:run-1"));
 $("f-q").oninput({target: {value: ""}});
-next.onclick();
 assert(details().open);
-LOG = {id: "run-1", opener: body.all.find(el => el.id === "report-legacy-run-1")};
-$("logs-close").focus();
-DATA.runs = DATA.runs.filter(r => r.request_id !== LOG.id);
-renderRuns();
-assert(!expandedEvidence.has("legacy:run-1"));
-$("count").isConnected = true;
-restoreFocus(LOG);
-assert.equal(document.activeElement, $("count"));
 """
         self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_a_live_page_asks_the_server_for_the_history_it_shows(self) -> None:
+        harness = (
+            HISTORY_DOM
+            + r"""
+const answer = (rows, page, pages = 3) => ({profiles: [], runs: rows.map(run),
+  history: {page, pages, start: page * 25, matching: 53, total: 53}});
+let DATA = answer([52], 0);
+let settingsObservation = 0, settingsRefreshGeneration = 0, saved = null, pending;
+const asked = [];
+const savedLocation = () => saved;
+const renderAll = () => renderRuns();
+const fetch = (url) => {
+  asked.push(new URLSearchParams(url.split("?")[1]));
+  return new Promise(done => { pending = done; });
+};
+const reply = async (data) => {
+  pending({ok: true, json: async () => data});
+  await new Promise(done => setImmediate(done));
+};
+"""
+        )
+        code = (
+            self.section("function pill(result)", "function fmtElapsed")
+            + self.section("function filteredRuns(", "function fillFilters")
+            + self.section("const SORT =", "// A history entry")
+            + self.section("function restoreFocus(panel)", "// While the panel")
+            + self.section("function withKnownDetails(", "if (SERVED)")
+        )
+        assertions = r"""
+(async () => {
+  const next = $("runs-next"), last = () => Object.fromEntries(asked.at(-1));
+  renderRuns();
+  assert.equal($("count").textContent, "1–1 of 53 finished");
+  next.onclick();
+  assert.deepEqual(last(), {page: "1", sort: "started", dir: "desc", profile: "", result: "", q: ""});
+  await reply(answer([27], 1));
+  assert.equal($("run-page").textContent, "Page 2 of 3");
+
+  // A poll keeps a focused row in view, and the page follows it.
+  const row = body.children[0];
+  row.closest = () => row;
+  row.focus();
+  refresh();
+  assert.equal(last().anchor, "run-27");
+  await reply(answer([27], 2));
+  assert.equal(runPage, 2);
+
+  // The page follows the answer even when focus has left the row meanwhile.
+  body.children[0].closest = () => body.children[0];
+  body.children[0].focus();
+  refresh();
+  $("f-q").focus();
+  await reply(answer([27], 1));
+  assert.equal(runPage, 1);
+
+  // An open report keeps its opener in view instead of the focused row.
+  LOG = {id: "run-9", opener: {id: "report-legacy-run-9"}};
+  assert.equal(new URLSearchParams(historyQuery()).get("anchor"), "run-9");
+  $("count").isConnected = true;
+  document.getElementById = () => null;
+  restoreFocus(LOG);
+  assert.equal(document.activeElement, $("count"), "a vanished opener returns focus to the count");
+  LOG = null;
+
+  // An answer to an older question does not move the page that was asked for since.
+  refresh();
+  $("f-q").oninput({target: {value: "topic"}});
+  await reply(answer([27], 2));
+  assert.equal(runPage, 0);
+  assert.equal(last().q, "topic");
+  assert(!("anchor" in last()), "a chosen page is not overruled");
+  await reply(answer([5], 0, 1));
+  assert.equal(body.children[0].dataset.run, "run-5");
+
+  setSort("exit");
+  assert.deepEqual([last().sort, last().dir], ["exit", "asc"]);
+  await reply(answer([5], 0, 1));
+  saved = ["#request", "req-1"];
+  refresh();
+  assert.equal(last().request, "req-1");
+  await reply(answer([5], 0, 1));
+  saved = ["#request"];
+  refresh();
+  assert.equal(last().request, "");
+  await reply(answer([5], 0, 1));
+
+  // An answer that was asked for from another request keeps the details of the one that is open.
+  const attempts = (b) => ({...answer([5], 0, 1), attempts: {b, c: {request_id: "c", result: "success"}}});
+  refresh();
+  await reply(attempts({request_id: "b", result: "failure", has_report: true, report_inline: true}));
+  refresh();
+  await reply(attempts({request_id: "b", result: "success"}));
+  assert.deepEqual(DATA.attempts, {
+    b: {request_id: "b", result: "success", has_report: true, report_inline: true},
+    c: {request_id: "c", result: "success"},
+  });
+  refresh();
+  await reply(attempts({request_id: "b", result: "success", has_report: false}));
+  assert.equal(DATA.attempts.b.has_report, false, "fresh details win");
+  completed = true;
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+let completed = false;
+process.on("exit", () => assert(completed));
+"""
+        self.node(harness + code + assertions)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_opening_a_saved_request_asks_for_its_details(self) -> None:
+        start = dashboard._TEMPLATE.rsplit("renderAll();\nmarkNav();", 1)[1].split("</script>", 1)[0]
+        self.node(
+            NODE_DOM
+            + r"""
+let refreshes = 0, hash = "#request/req-1", shown = null, LOG = null;
+const SERVED = true, elements = {};
+const $ = (id) => elements[id] ??= node("div");
+const location = {get hash() { return hash; }};
+$("groups").querySelector = () => shown && {dataset: {request: shown}};
+$("back-to-requests").scrollIntoView = $("back-to-requests").focus = () => {};
+$("saved-request-title").scrollIntoView = $("saved-request-title").focus = () => {};
+$("group-search").scrollIntoView = $("group-search").focus = () => {};
+const noteNavigation = () => {}, markNav = () => {}, syncSettingsErrors = () => {}, renderGroups = () => {};
+const reportReaders = new Map(), refresh = () => { refreshes++; };
+"""
+            + self.section("function savedLocation(", "function renderGroups(")
+            + self.section("function renderLocation(", "let navigationGeneration")
+            + r"""
+renderLocation();
+assert.equal(refreshes, 1, "opened from another view");
+shown = "req-1";
+renderLocation();
+assert.equal(refreshes, 1, "already open");
+hash = "#group-panel";
+renderLocation();
+assert.equal(refreshes, 1, "no request is open");
+hash = "#request/req-1";
+"""
+            + start
+            + r"""
+assert.equal(refreshes, 2, "the page was loaded on a request that is already drawn");
+"""
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_setup_shows_the_usage_of_the_last_run(self) -> None:
+        self.node(
+            NODE_DOM
+            + r"""
+const policy = node("p"), $ = () => policy;
+const DATA = {review_policy: "Checks on.", last_usage: "Time 60 s"};
+"""
+            + self.section("const lastUsage =", '  $("setup-root-form")')
+            + r"""
+assert.equal(policy.textContent, "Checks on. Last run: Time 60 s");
+"""
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_an_attempt_without_its_details_says_that_they_are_loading(self) -> None:
+        code = self.section("function renderAttempt(", "const reportReaders")
+        self.node(
+            NODE_DOM
+            + r"""
+const SERVED = true, GROUPED_ACTIONS = false;
+const reviewerLabel = () => "team-a", attemptPill = () => node("span"), isOutstanding = () => false;
+const groupButton = () => node("button"), evidenceOpenSelection = new Set();
+const reportCell = () => { const cell = node("td"); cell.querySelector = () => null; return cell; };
+"""
+            + code
+            + r"""
+const text = (result) => renderAttempt({id: "req-1"}, {id: "run-1", status: "failure", result}, new Set()).text();
+assert.match(text({result: "failure"}), /Loading attempt details/);
+assert.match(text({result: "failure", has_report: false}), /No original report saved/);
+"""
+        )
 
     def test_page_shell_has_rail_navigation_and_no_prototype_artifacts(self) -> None:
         html = dashboard.render_html({}, served=True, nonce="test-nonce")
@@ -7425,6 +7586,137 @@ async function refresh() {}
             ["node", "-"], input=script, text=True, capture_output=True, timeout=NODE_TIMEOUT, check=False
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class HistoryPagingTests(unittest.TestCase):
+    """The server filters, sorts and pages finished standalone runs."""
+
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+
+    def add_runs(self, count: int, **columns) -> None:
+        with self.ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
+            writer = csv.DictWriter(stream, RUNS_HEADER, restval="")
+            if stream.tell() == 0:
+                writer.writeheader()
+            for index in range(count):
+                stamp = f"2026-01-{index // 1440 + 1:02}T{index // 60 % 24:02}:{index % 60:02}:00Z"
+                row = {
+                    "request_id": f"run-{index}",
+                    "started_at_utc": stamp,
+                    "profile": "team-a" if index % 2 else "team-b",
+                    "repository": "projects/app",
+                    "branch": f"Topic-{index}",
+                    "exit_code": str(index),
+                    "result": "success" if index % 2 else "failure",
+                }
+                writer.writerow(row | {key: value(index) for key, value in columns.items()})
+
+    def view(self, query: str = "") -> dict:
+        view = dashboard.HistoryView.from_query(parse_qs(query))
+        return dashboard.collect(self.ws.config(), self.ws.state, UTC, view=view)
+
+    def ids(self, query: str = "") -> list[str]:
+        return [run["request_id"].removeprefix("run-") for run in self.view(query)["runs"]]
+
+    def test_pages_are_newest_first_and_clamped(self) -> None:
+        self.add_runs(53)
+        data = self.view()
+        self.assertEqual(data["history"], {"page": 0, "pages": 3, "start": 0, "matching": 53, "total": 53})
+        self.assertEqual(self.ids(), [str(index) for index in range(52, 27, -1)])
+        self.assertEqual(self.ids("page=2"), ["2", "1", "0"])
+        for query, page in (("page=99", 2), ("page=-1", 0), ("page=x", 0), ("page=" + "9" * 5000, 0)):
+            with self.subTest(query=query[:9]):
+                self.assertEqual(self.view(query)["history"]["page"], page)
+
+    def test_an_empty_history_has_one_empty_page(self) -> None:
+        data = self.view("page=3&anchor=run-1")
+        self.assertEqual(data["history"], {"page": 0, "pages": 1, "start": 0, "matching": 0, "total": 0})
+        self.assertEqual((data["runs"], data["last_usage"]), ([], None))
+
+    def test_filters_and_search_cover_the_whole_history(self) -> None:
+        self.add_runs(53)
+        self.assertEqual(self.ids("q=+TOPIC-1+&profile=team-b")[-1], "10")
+        self.assertEqual(self.view("profile=team-a&result=success")["history"]["matching"], 26)
+        self.assertEqual(self.view("profile=team-a&result=failure")["history"]["matching"], 0)
+        self.assertEqual(
+            self.view("q=run-7")["history"], {"page": 0, "pages": 1, "start": 0, "matching": 1, "total": 53}
+        )
+
+    def test_sorting_is_numeric_or_ignores_case_and_keeps_newest_first_on_ties(self) -> None:
+        self.add_runs(4, exit_code=lambda i: ("10", "9", "", "-1")[i], branch=lambda i: ("b", "A", "a", "B")[i])
+        self.assertEqual(self.ids("sort=exit&dir=asc"), ["2", "3", "1", "0"])
+        self.assertEqual(self.ids("sort=exit&dir=desc"), ["0", "1", "3", "2"])
+        self.assertEqual(self.ids("sort=branch&dir=asc"), ["2", "1", "3", "0"])
+        self.assertEqual(self.ids("sort=branch&dir=desc"), ["3", "0", "2", "1"])
+        self.assertEqual(self.ids("sort=unknown"), ["3", "2", "1", "0"])
+
+    def test_the_page_follows_the_run_to_keep_in_view(self) -> None:
+        self.add_runs(53)
+        self.assertEqual(self.view("anchor=run-0")["history"]["page"], 2)
+        self.assertEqual(self.view("page=1&anchor=run-gone")["history"]["page"], 1)
+
+    def test_only_the_open_request_gets_its_attempts_in_full(self) -> None:
+        self.add_runs(3)
+        requests = [
+            {"id": "req-1", "runs": [{"id": "run-0", "status": "failure"}]},
+            {"id": "req-2", "runs": [{"id": "run-1", "status": "complete"}, {"id": "run-new", "status": "pending"}]},
+        ]
+        with mock.patch.object(dashboard, "request_metadata", return_value=requests):
+            data = self.view("request=req-2")
+            snapshot = dashboard.collect(self.ws.config(), self.ws.state, UTC)
+        self.assertEqual([run["request_id"] for run in data["runs"]], ["run-2"])
+        self.assertEqual(data["attempts"]["run-0"], {"request_id": "run-0", "result": "failure"})
+        self.assertIs(data["attempts"]["run-1"]["has_report"], False)
+        self.assertEqual(set(data["attempts"]), {"run-0", "run-1"})
+        self.assertEqual(data["summary"]["total"], 3)
+        self.assertNotIn("history", snapshot)
+        self.assertIs(snapshot["attempts"]["run-0"]["has_report"], False)
+
+    def test_a_line_cut_short_in_the_index_does_not_stop_the_page(self) -> None:
+        self.add_runs(1)
+        with self.ws.state.runs_csv.open("a", encoding="utf-8") as stream:
+            stream.write("run-cut,2026-02-01T00:00:00Z\n")
+        self.assertEqual(self.ids(), ["cut", "0"])
+        self.assertEqual(self.ids("q=run-cut"), ["cut"])
+        run = self.view()["runs"][0]
+        self.assertEqual({run[key] for key in ("repository", "branch", "result", "exit_code", "report_path")}, {""})
+        # The cut can also fall inside a character.
+        with self.ws.state.runs_csv.open("ab") as stream:
+            stream.write("run-half,2026-02-02T00:00:00Z,,team-a,projects/é".encode()[:-1])
+        self.assertEqual(self.ids(), ["half", "cut", "0"])
+        self.assertEqual(self.ws.state.find_run("run-half")["profile"], "team-a")
+
+    def test_a_run_saved_after_a_line_that_was_cut_short_is_kept(self) -> None:
+        for cut in (
+            "run-cut,2026-02-01T00:00:00Z,,team-a,projects/a",
+            'run-cut,2026-02-01T00:00:00Z,,team-a,"projects/a, ',
+        ):
+            with self.subTest(cut=cut):
+                self.ws.state.runs_csv.unlink(missing_ok=True)
+                self.add_runs(1)
+                with self.ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
+                    stream.write(cut)
+                for name in ("next", "last"):
+                    self.ws.state.append_run({"request_id": f"run-{name}", "started_at_utc": "2026-02-02T00:00:00Z"})
+                self.assertEqual(self.ids(), ["last", "next", "cut", "0"])
+                self.assertEqual(self.ws.state.runs_csv.read_bytes().count(b"\n"), 5)
+
+    def test_a_refresh_with_5000_runs_reads_one_page_and_answers_within_a_second(self) -> None:
+        self.add_runs(5000)
+        self.ws.state.write_evidence("run-4999", {"usage_summary": "Time 60 s"})
+        srv = Server(self, self.ws)
+        with mock.patch.object(self.ws.state, "read_evidence", wraps=self.ws.state.read_evidence) as read_evidence:
+            started = time.monotonic()
+            status, body = srv.request("GET", "/api/data?page=3&q=topic")
+            elapsed = time.monotonic() - started
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["history"], {"page": 3, "pages": 200, "start": 75, "matching": 5000, "total": 5000})
+        self.assertEqual(data["last_usage"], "Time 60 s")
+        self.assertEqual(read_evidence.call_count, dashboard.RUN_PAGE_SIZE + 1)
+        self.assertLess(len(body), 50_000)
+        self.assertLess(elapsed, 1)
 
 
 class PrunedArtifactTests(unittest.TestCase):

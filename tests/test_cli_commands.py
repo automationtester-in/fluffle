@@ -2718,11 +2718,20 @@ class LegacySettingsTests(unittest.TestCase):
                 self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
         self.assertFalse(self.settings.exists())
 
+    def test_setup_check_uses_the_docker_context_of_an_old_file_that_was_selected_directly(self) -> None:
+        self.legacy.write_text(self.legacy_text + "context colima\n", encoding="utf-8")
+        for flags, context in (([], "colima"), (["--docker-context", "other"], "other")):
+            with self.subTest(context=context):
+                rc, cap = run([*flags, "--config", str(self.legacy), "setup", "--check"])
+                self.assertEqual(rc, 1)
+                self.assertIn("old", cap.text)
+                self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
+
     def test_setup_check_says_why_old_settings_cannot_be_converted(self) -> None:
         # The context counts when only the root folder is gone. A line that cannot be read leaves the active context.
         gone = self.ws.base / "gone"
         for text, reason, context in (
-            (f"root {gone}\ncontext colima\n", str(gone), "colima"),
+            (f"root {gone}\ncontext colima\n", f"Create it, or change root in {self.legacy} and run setup", "colima"),
             (f"root {self.ws.root}\ncontext colima\nprofile team-a many\n", "line 3: reviews-per-hour", None),
         ):
             with self.subTest(reason=reason):

@@ -47,6 +47,7 @@ from fluffle import (
 )
 from fluffle.config import (
     BACKUP_DIR_NAME,
+    LEGACY_FILE_NAME,
     SETTINGS_FILE_NAME,
     Config,
     ConfigError,
@@ -1470,6 +1471,8 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
         except ConfigError as exc:
             print(f"[FAIL] {exc}")
             settings_valid = False
+            if settings.name == LEGACY_FILE_NAME:
+                context = context or _legacy_context(settings)
     elif legacy is not None:
         context = context or _legacy_context(legacy)
     elif settings_explicit or settings.exists():

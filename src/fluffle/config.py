@@ -435,8 +435,9 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
         root = root.resolve()
         root_mode = root.stat().st_mode
     except FileNotFoundError:
-        legacy = legacy_settings(config_file)
-        if legacy is not None:  # 'fluffle setup' is converting it, so 'root set' has no settings to change yet
+        selected = source_path or config_file
+        legacy = selected if selected.name == LEGACY_FILE_NAME else legacy_settings(config_file)
+        if legacy is not None:  # 'fluffle setup' converts it, so 'root set' has no settings to change yet
             advice = f"change root in {legacy} and run setup again"
         else:
             advice = f"run `{settings_command(config_file, 'root set FOLDER')}` to choose another folder"

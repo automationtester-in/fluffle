@@ -27,6 +27,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from html import escape as escape_html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +49,7 @@ from fluffle.state import (
     DASHBOARD_REQUEST_ID_ENV,
     REQUEST_ID_RE,
     RETAINED_LOG_SECONDS,
+    RUNS_HEADER,
     State,
     ensure_private_dir,
     make_request_id,
@@ -133,6 +135,109 @@ def fmt_dt(moment: datetime | None, tz: tzinfo) -> str:
     return moment.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S %Z").strip()
 
 
+# Rows of finished standalone runs per page. The page script uses the same size for a snapshot.
+RUN_PAGE_SIZE = 25
+_SORT_COLUMNS = {
+    "started": "started_at_utc",
+    "profile": "profile",
+    "repository": "repository",
+    "branch": "branch",
+    "result": "result",
+    "exit": "exit_code",
+}
+_NUMBER = re.compile(r"-?\d{1,18}", re.ASCII)
+
+
+@dataclass(frozen=True)
+class HistoryView:
+    """The part of the history that a live page shows. Only that part is read in full and sent."""
+
+    page: int = 0
+    sort: str = "started"
+    descending: bool = True
+    profile: str = ""
+    result: str = ""
+    query: str = ""
+    anchor: str = ""  # a run to keep in view: its page wins over ``page``
+    request: str = ""  # the open saved request, whose attempts are sent in full
+
+    @classmethod
+    def from_query(cls, query: dict[str, list[str]]) -> HistoryView:
+        def text(name: str) -> str:
+            return query.get(name, [""])[0]
+
+        try:
+            page = max(0, int(text("page")))
+        except ValueError:
+            page = 0
+        return cls(
+            page=page,
+            sort=text("sort") if text("sort") in _SORT_COLUMNS else "started",
+            descending=text("dir") != "asc",
+            profile=text("profile"),
+            result=text("result"),
+            query=text("q").strip().lower(),
+            anchor=text("anchor"),
+            request=text("request"),
+        )
+
+    def _matches(self, row: dict[str, str]) -> bool:
+        if (self.profile and row["profile"] != self.profile) or (self.result and row["result"] != self.result):
+            return False
+        searched = (row["repository"], row["branch"], row["request_id"], row["profile"])
+        return not self.query or self.query in " ".join(searched).lower()
+
+    def _sort_key(self, row: dict[str, str]) -> tuple[int, int, str]:
+        value = row[_SORT_COLUMNS[self.sort]]
+        if not value:
+            return 0, 0, ""
+        return (1, int(value), "") if _NUMBER.fullmatch(value) else (2, 0, value.casefold())
+
+    def select(self, rows: list[dict[str, str]]) -> tuple[list[dict[str, str]], dict[str, int]]:
+        """One page of these rows, given newest first, and where it sits in the matching history."""
+        matching = sorted(filter(self._matches, rows), key=self._sort_key, reverse=self.descending)
+        pages = max(1, -(-len(matching) // RUN_PAGE_SIZE))
+        page = min(self.page, pages - 1)
+        if self.anchor:
+            found = (index for index, row in enumerate(matching) if row["request_id"] == self.anchor)
+            page = next(found, page * RUN_PAGE_SIZE) // RUN_PAGE_SIZE
+        start = page * RUN_PAGE_SIZE
+        position = {"page": page, "pages": pages, "start": start, "matching": len(matching), "total": len(rows)}
+        return matching[start : start + RUN_PAGE_SIZE], position
+
+
+def _run_details(state: State, tz: tzinfo) -> Callable[[dict[str, str]], dict]:
+    """A function that turns an index row into what the page shows, with its evidence and report state."""
+    # Resolve the trusted boundary once per poll. report_file() resolves it for every
+    # row, which makes a large history pay the same directory resolution repeatedly.
+    try:
+        report_root = state.data_dir.resolve()
+    except (OSError, RuntimeError):
+        report_root = None
+    pruned = state.pruned_runs()
+
+    def details(row: dict[str, str]) -> dict:
+        report_state = _report_state(_resolved_report_path(state, row["output_path"], report_root))
+        return {
+            "pruned": sorted(pruned.get(row["request_id"], {})),
+            "request_id": row["request_id"],
+            "started": fmt_dt(parse_utc_iso(row["started_at_utc"]), tz),
+            "finished": fmt_dt(parse_utc_iso(row["finished_at_utc"]), tz),
+            "profile": row["profile"],
+            "repository": row["repository"],
+            "branch": row["branch"],
+            "exit_code": row["exit_code"],
+            "result": row["result"],
+            "evidence": state.read_evidence(row["request_id"]),
+            "has_report": report_state != "unavailable",
+            "report_inline": report_state == "available",
+            "report_oversized": report_state == "oversized",
+            "report_path": row["output_path"] if report_state != "unavailable" else "",
+        }
+
+    return details
+
+
 def collect(
     config: Config,
     state: State,
@@ -142,7 +247,9 @@ def collect(
     docker_context: str | None = None,
     recovery_pool: ThreadPoolExecutor | None = None,
     recover_requests: bool = True,
+    view: HistoryView | None = None,
 ) -> dict:
+    """The dashboard's data. With ``view``, history is limited to one page; a snapshot gets all of it."""
     now = time.time() if now is None else now
     running = state.list_running(now, prune_dead=recover_requests)
     running_by_profile = Counter(item.get("profile") for item in running if item.get("status") != "waiting")
@@ -162,35 +269,8 @@ def collect(
         )
 
     live = []
-    runs = []
-    # Resolve the trusted boundary once per poll. report_file() resolves it for every
-    # row, which makes a large history pay the same directory resolution repeatedly.
-    try:
-        report_root = state.data_dir.resolve()
-    except (OSError, RuntimeError):
-        report_root = None
-    pruned = state.pruned_runs()
-    for row in reversed(state.read_runs()):  # the index is chronological; show newest first
-        report_path = _resolved_report_path(state, row.get("output_path", ""), report_root)
-        report_state = _report_state(report_path)
-        runs.append(
-            {
-                "pruned": sorted(pruned.get(row.get("request_id", ""), {})),
-                "request_id": row.get("request_id", ""),
-                "started": fmt_dt(parse_utc_iso(row.get("started_at_utc")), tz),
-                "finished": fmt_dt(parse_utc_iso(row.get("finished_at_utc")), tz),
-                "profile": row.get("profile", ""),
-                "repository": row.get("repository", ""),
-                "branch": row.get("branch", ""),
-                "exit_code": row.get("exit_code", ""),
-                "result": row.get("result", ""),
-                "evidence": state.read_evidence(row.get("request_id", "")),
-                "has_report": report_state != "unavailable",
-                "report_inline": report_state == "available",
-                "report_oversized": report_state == "oversized",
-                "report_path": row.get("output_path", "") if report_state != "unavailable" else "",
-            }
-        )
+    # The index is chronological; show newest first. A line cut short by a full disk has missing fields.
+    history = [{key: row.get(key) or "" for key in RUNS_HEADER} for row in reversed(state.read_runs())]
 
     # Read run history before request metadata so a just-finished grouped request is visible
     # when its run appears in the history index during the same dashboard poll.
@@ -229,17 +309,34 @@ def collect(
             entry["queue_position"] = waiting_by_profile[profile]
         live.append(entry)
 
-    counts = Counter(run["result"] for run in runs)
+    details = _run_details(state, tz)
+    attempt_request = {run["id"]: request["id"] for request in requests for run in request["runs"]}
+    standalone = [row for row in history if row["request_id"] not in attempt_request]
+    position = None
+    if view is not None:
+        standalone, position = view.select(standalone)
+    # The page derives each attempt's status from its result, but shows the details of one open request only.
+    attempts = {
+        row["request_id"]: details(row)
+        if view is None or attempt_request[row["request_id"]] == view.request
+        else {"request_id": row["request_id"], "result": row["result"]}
+        for row in history
+        if row["request_id"] in attempt_request
+    }
+    last_evidence = state.read_evidence(history[0]["request_id"]) if history else None
+    counts = Counter(row["result"] for row in history)
     data = {
         "generated": fmt_dt(datetime.fromtimestamp(now, UTC), tz),
         "generated_epoch": now,
         "review_policy": policy.overview(state),
         "profiles": profiles,
         "live": live,
-        "runs": runs,
+        "runs": [details(row) for row in standalone],
+        "attempts": attempts,
+        "last_usage": (last_evidence or {}).get("usage_summary"),
         "requests": requests,
         "summary": {
-            "total": len(runs),
+            "total": len(history),
             "success": counts.get("success", 0),
             "failure": counts.get("failure", 0),
             "interrupted": counts.get("interrupted", 0),
@@ -247,6 +344,8 @@ def collect(
             "running": len(live),
         },
     }
+    if position is not None:
+        data["history"] = position
     if request_warnings:
         data["request_warnings"] = request_warnings
     return data
@@ -257,10 +356,16 @@ def _json_for_script(data: dict) -> str:
 
 
 def _degraded_data(
-    config: Config, state: State, tz: tzinfo, docker_context: str | None, recovery_pool, error: str
+    config: Config,
+    state: State,
+    tz: tzinfo,
+    docker_context: str | None,
+    recovery_pool: ThreadPoolExecutor | None,
+    error: str,
+    view: HistoryView,
 ) -> dict:
     """Keep active review controls available when settings cannot be parsed."""
-    data = collect(config, state, tz, docker_context=docker_context, recovery_pool=recovery_pool)
+    data = collect(config, state, tz, docker_context=docker_context, recovery_pool=recovery_pool, view=view)
     data["settings_error"] = f"Dashboard settings could not be read. Fix the settings file: {error}"
     data["profiles"] = []
     data["setup"] = {"ready": False, "root": str(config.root), "profiles": {}}
@@ -479,7 +584,7 @@ def make_handler(
                 self._send(403, b"forbidden", "text/plain; charset=utf-8")
                 return
             if path in ("/", "/index.html"):
-                data = self._data()
+                data = self._data(HistoryView())
                 nonce = secrets.token_urlsafe(16)
                 html = render_html(
                     data,
@@ -490,7 +595,7 @@ def make_handler(
                 )
                 self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", nonce)
             elif path == "/api/data":
-                self._json(200, self._data())
+                self._json(200, self._data(HistoryView.from_query(parse_qs(urlsplit(self.path).query))))
             elif path.startswith("/report/"):
                 self._report(unquote(path[len("/report/") :]))
             elif path.startswith("/api/log/"):
@@ -517,12 +622,12 @@ def make_handler(
             else:
                 self._send(404, b"not found", "text/plain; charset=utf-8")
 
-        def _data(self) -> dict:
+        def _data(self, view: HistoryView) -> dict:
             try:
                 current, ready = self._refresh_config_snapshot()
             except ConfigError as exc:
-                return _degraded_data(config, state, tz, docker_context, recovery_pool, str(exc))
-            data = collect(current, state, tz, docker_context=docker_context, recovery_pool=recovery_pool)
+                return _degraded_data(config, state, tz, docker_context, recovery_pool, str(exc), view)
+            data = collect(current, state, tz, docker_context=docker_context, recovery_pool=recovery_pool, view=view)
             data["setup"] = {
                 "ready": ready,
                 "root": str(current.root),
@@ -2342,12 +2447,40 @@ function filteredRuns(runs) {
     (!filters.result || r.result === filters.result) &&
     (!q || [r.repository, r.branch, r.request_id, r.profile].join(" ").toLowerCase().includes(q)));
 }
-function standaloneRuns() {
-  const grouped = new Set((DATA.requests || []).flatMap((request) => request.runs.map((run) => run.id)));
-  return DATA.runs.filter((run) => !grouped.has(run.request_id));
-}
 const RUN_PAGE_SIZE = 25;
 let runPage = 0;
+let runPageChosen = false; // a page the person asked for wins over the run that is kept in view
+// The server filters, sorts and pages the history. A snapshot holds all of it and has no server.
+function historyPage(page = runPage) {
+  if (DATA.history) return {...DATA.history, rows: DATA.runs};
+  const rows = sortRows(filteredRuns(DATA.runs));
+  const pages = Math.max(1, Math.ceil(rows.length / RUN_PAGE_SIZE));
+  runPage = Math.max(0, Math.min(page, pages - 1));
+  const start = runPage * RUN_PAGE_SIZE;
+  return {rows: rows.slice(start, start + RUN_PAGE_SIZE), page: runPage, pages, start, matching: rows.length, total: DATA.runs.length};
+}
+function historyAnchor() {
+  // The full-screen report hides the pager. Keep its opener on the rendered page for close.
+  if (LOG && LOG.opener?.id === "report-legacy-" + LOG.id) return LOG.id;
+  const active = document.activeElement;
+  return ($("runs").contains(active) && active.closest("tr")?.dataset.run) || "";
+}
+function historyView() {
+  return new URLSearchParams({page: runPage, sort: SORT.key, dir: SORT.dir === 1 ? "asc" : "desc", ...filters});
+}
+function historyQuery() {
+  const query = historyView();
+  if (!runPageChosen) query.set("anchor", historyAnchor());
+  const saved = savedLocation();
+  if (saved) query.set("request", saved[1] || "");
+  return query.toString();
+}
+function showRuns(page) {
+  if (!DATA.history) { renderRuns(page); return; }
+  runPage = page;
+  runPageChosen = true;
+  void refresh({afterAction: true});
+}
 const expandedEvidence = new Set();
 function reportCell(r, view = "legacy") {
   const cell = node("td", "nowrap");
@@ -2409,37 +2542,15 @@ function renderRuns(page) {
   }
   const active = document.activeElement;
   const focusedRow = body.contains(active) && active.closest("tr");
-  const runs = standaloneRuns();
-  // Keep hidden disclosures across pages and filters, but forget runs removed from history.
-  if (expandedEvidence.size) {
-    const missing = new Set(expandedEvidence);
-    for (const run of runs) {
-      missing.delete("legacy:" + run.request_id);
-      if (!missing.size) break;
-    }
-    for (const id of missing) expandedEvidence.delete(id);
-  }
-  const total = runs.length;
-  const rows = sortRows(filteredRuns(runs));
-  const pages = Math.max(1, Math.ceil(rows.length / RUN_PAGE_SIZE));
-  // The full-screen report hides the pager. Keep its opener on the rendered page for close.
-  const openReportId = LOG && LOG.opener?.id === "report-legacy-" + LOG.id ? LOG.id : null;
-  const anchor = openReportId || (focusedRow && focusedRow.dataset.run);
-  if (page === undefined && anchor) {
-    const index = rows.findIndex((r) => r.request_id === anchor);
-    if (index >= 0) page = Math.floor(index / RUN_PAGE_SIZE);
-  }
-  runPage = Math.max(0, Math.min(page ?? runPage, pages - 1));
-  const start = runPage * RUN_PAGE_SIZE;
-  const visible = rows.slice(start, start + RUN_PAGE_SIZE);
-  const range = rows.length ? (start + 1) + "–" + (start + visible.length) + " of " : "";
-  const count = range + rows.length + (rows.length === total ? " finished" : " matching · " + total + " finished");
+  const {rows: visible, page: shown, pages, start, matching, total} = historyPage(page);
+  const range = matching ? (start + 1) + "–" + (start + visible.length) + " of " : "";
+  const count = range + matching + (matching === total ? " finished" : " matching · " + total + " finished");
   if ($("count").textContent !== count) $("count").textContent = count;
   const prev = $("runs-prev"), next = $("runs-next");
-  $("run-page").textContent = "Page " + (runPage + 1) + " of " + pages;
+  $("run-page").textContent = "Page " + (shown + 1) + " of " + pages;
   $("run-pages").hidden = pages === 1;
-  prev.disabled = runPage === 0;
-  next.disabled = runPage === pages - 1;
+  prev.disabled = shown === 0;
+  next.disabled = shown === pages - 1;
   if ((active === prev || active === next) && active.disabled) {
     (pages === 1 ? $("count") : active === prev ? next : prev).focus({preventScroll: true});
   }
@@ -2447,7 +2558,7 @@ function renderRuns(page) {
   if (focusedRow && !visible.some((r) => r.request_id === focusedRow.dataset.run)) {
     $("count").focus({preventScroll: true});
   }
-  if (!rows.length) {
+  if (!matching) {
     const tr = document.createElement("tr");
     const td = node("td", "empty", total ? "No runs match these filters." : "No finished reviews yet.");
     td.colSpan = 8;
@@ -2475,8 +2586,10 @@ function fillFilters() {
   while (sel.options.length > 1) sel.remove(1);
   for (const p of DATA.profiles) sel.add(new Option(p.name, p.name));
   sel.value = current && DATA.profiles.some((profile) => profile.name === current) ? current : "";
-  if (filters.profile !== sel.value) runPage = 0;
-  filters.profile = sel.value;
+  if (filters.profile !== sel.value) { // the filtered profile is gone
+    filters.profile = sel.value;
+    showRuns(0);
+  }
 }
 function focusIdentity(target) {
   if (!target) return null;
@@ -2575,7 +2688,7 @@ function queueLabel(run) {
 }
 function dashboardRequests(data) {
   const active = new Map(data.live.map((run) => [run.request_id, run]));
-  const finished = new Map(data.runs.map((run) => [run.request_id, run]));
+  const finished = new Map(Object.entries(data.attempts || {}));
   return (data.requests || []).map((request) => ({
     ...request,
     runs: request.runs.map((run) => {
@@ -2715,6 +2828,8 @@ function renderAttempt(request, run, busy, forUpdate = false) {
     row.append(node("p", "muted small", "Original report is too large to display inline; open it from Fluffle’s report files."));
   } else if (!run.result?.has_report && run.status === "complete" && !run.result) {
     row.append(node("p", "muted small", "Waiting for the original report to appear."));
+  } else if (run.result && run.result.has_report === undefined) {
+    row.append(node("p", "muted small", "Loading attempt details…")); // sent once this request is open
   } else if (!run.result?.has_report && !isOutstanding(run)) {
     const pruned = run.result?.pruned?.includes("report");
     row.append(node("p", "muted small", pruned ? "Original report was pruned." : "No original report saved."));
@@ -3057,6 +3172,7 @@ function renderLocation() {
   syncSettingsErrors(Boolean(saved));
   const currentId = $("groups").querySelector("article[data-request]")?.dataset.request;
   if (!saved || (currentId && currentId !== saved[1])) reportReaders.clear();
+  if (SERVED && saved && currentId !== saved[1]) void refresh({afterAction: true}); // its attempts' details
   renderGroups();
   const target = saved
     ? (saved[2] && $("attempt-" + saved[2])) || $("saved-request-title") || $("back-to-requests")
@@ -3611,7 +3727,7 @@ function reportStaleMappingSave(check) {
   return false;
 }
 function renderSetup() {
-  const lastUsage = DATA.runs?.[0]?.evidence?.usage_summary;
+  const lastUsage = DATA.last_usage;
   $("review-policy").textContent = (DATA.review_policy || "") + (lastUsage ? " Last run: " + lastUsage : "");
   $("setup-root-form").hidden = DATA.setup.ready || Boolean(DATA.settings_error);
   $("setup-configured").hidden = !DATA.setup.ready || Boolean(DATA.settings_error);
@@ -4004,7 +4120,7 @@ function setSort(key) {
   SORT.dir = SORT.key === key ? -SORT.dir : 1;
   SORT.key = key;
   updateSortArrows();
-  renderRuns(0);
+  showRuns(0);
 }
 for (const th of document.querySelectorAll("th[data-sort]")) {
   th.addEventListener("click", () => setSort(th.dataset.sort));
@@ -4012,11 +4128,11 @@ for (const th of document.querySelectorAll("th[data-sort]")) {
 }
 updateSortArrows();
 
-$("f-profile").addEventListener("change", (e) => { filters.profile = e.target.value; renderRuns(0); });
-$("f-result").addEventListener("change", (e) => { filters.result = e.target.value; renderRuns(0); });
-$("f-q").addEventListener("input", (e) => { filters.q = e.target.value; renderRuns(0); });
-$("runs-prev").addEventListener("click", () => renderRuns(runPage - 1));
-$("runs-next").addEventListener("click", () => renderRuns(runPage + 1));
+$("f-profile").addEventListener("change", (e) => { filters.profile = e.target.value; showRuns(0); });
+$("f-result").addEventListener("change", (e) => { filters.result = e.target.value; showRuns(0); });
+$("f-q").addEventListener("input", (e) => { filters.q = e.target.value; showRuns(0); });
+$("runs-prev").addEventListener("click", () => showRuns(runPage - 1));
+$("runs-next").addEventListener("click", () => showRuns(runPage + 1));
 // A history entry stores only the repository key, not the checkout it ran against. Resolve the key under the
 // current root, show that checkout, and start only the checkout the person confirmed.
 async function rerunReview(repo, profile, reviewArgs = [], hasSavedScope = true) {
@@ -4225,6 +4341,14 @@ $("groups").addEventListener("click", async (event) => {
   }
 });
 
+// An answer holds attempt details only for the request that was open when it was asked for. Keep the ones that
+// arrived before, so that switching between requests does not close an open report.
+function withKnownDetails(data, known = {}) {
+  for (const [id, run] of Object.entries(data.attempts || {})) {
+    if (run.has_report === undefined && known[id]) data.attempts[id] = {...known[id], ...run};
+  }
+  return data;
+}
 let refreshInFlight = null;
 let refreshRequested = false;
 let refreshActionWaiters = [];
@@ -4238,10 +4362,11 @@ function performRefresh() {
       const waiters = refreshActionWaiters.splice(0);
       const observation = ++settingsObservation;
       const controller = new AbortController();
+      const view = historyView().toString();
       let deadline;
       try {
         const response = (async () => {
-          const res = await fetch("/api/data", { headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store", signal: controller.signal });
+          const res = await fetch("/api/data?" + historyQuery(), { headers: {"X-Fluffle-Token": "__TOKEN__"}, cache: "no-store", signal: controller.signal });
           if (!res.ok) throw new Error("status " + res.status);
           return res.json();
         })();
@@ -4251,8 +4376,12 @@ function performRefresh() {
             reject(new Error("dashboard refresh timed out"));
           }, 15000);
         });
-        DATA = await Promise.race([response, timedOut]);
+        DATA = withKnownDetails(await Promise.race([response, timedOut]), DATA.attempts);
         DATA.settings_observation = observation;
+        if (view === historyView().toString()) { // otherwise the person moved on, and the next answer shows it
+          runPage = DATA.history.page;
+          runPageChosen = false;
+        }
         settingsRefreshGeneration++;
         succeeded = true;
         settingsConfirmed = !DATA.settings_error;
@@ -4302,7 +4431,10 @@ $("rail-note").textContent = (SERVED ? "Local only · " + location.host : "Read-
   + ". Reports and logs render as plain text.";
 renderAll();
 markNav();
-if (savedLocation()) renderLocation();
+if (savedLocation()) {
+  renderLocation();
+  if (SERVED) void refresh({afterAction: true}); // the first page holds no attempt details
+}
 </script>
 </body>
 </html>
