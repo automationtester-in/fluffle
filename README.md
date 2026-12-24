@@ -147,6 +147,7 @@ profiles and change mappings too.
 
 ```bash
 fluffle request start ~/code/projects/service-one --base main --profile team-a --profile team-b
+fluffle request start ~/code/projects/service-one --base main --profile team-a --detach
 fluffle request list
 fluffle request show REQUEST_ID
 fluffle request add REQUEST_ID --profile team-c
@@ -155,11 +156,17 @@ fluffle request stop REQUEST_ID            # all active attempts
 fluffle request stop REQUEST_ID RUN_ID     # one attempt
 ```
 
-`request start` requires at least one `--profile` and waits until every attempt finishes.
-All `request` commands print JSON. `request stop` returns an object keyed by run ID.
+`request start` requires at least one `--profile` and waits until every attempt finishes. With
+`--detach` it returns once a background worker has taken over, and prints how to follow and stop the
+reviews. The worker keeps running after you close the terminal; its output is in `launches/` in the
+state folder. If it dies, `request show` lists the attempt as "worker exited" and `request retry`
+starts it again.
+
+`request show` and `request list` print tables; pass `--json` for JSON. The other `request` commands
+print JSON. `request stop` returns an object keyed by run ID.
 Each result reports `stop_requested`, `docker_confirmed`, and the saved `status`.
 `request list` skips damaged saved-request records and prints a warning to stderr; valid
-requests remain in the JSON output.
+requests remain in the output.
 Queued attempts are marked stopped without Docker. For a running attempt, Fluffle
 records stop intent before contacting the Docker daemon saved for that attempt. If
 Docker cannot confirm a stop, Fluffle still returns the recorded intent. An explicit
@@ -189,8 +196,9 @@ also stops a grouped attempt through its saved Docker target. If that run ID is 
 the hint points to `fluffle runs`.
 
 Saved inputs stay until you prune them. After `fluffle prune` removes a request's saved input, the
-request and its attempts remain in `request list` and `request show` with `input_expired_at`, and
-`request add`, `request retry`, and the dashboard refuse to start new attempts for it.
+request and its attempts remain in `request list` and `request show`, marked as expired
+(`input_expired_at` with `--json`), and `request add`, `request retry`, and the dashboard refuse to
+start new attempts for it.
 
 ## Delete old artifacts
 
@@ -200,7 +208,7 @@ fluffle prune --older-than 2w            # default cutoff: 30d; units h, d, w
 fluffle prune --archive /path/to/reviews.tar.age --identity-file /path/to/identity.txt
 ```
 
-`prune` deletes reports, evidence, retained logs, dashboard launch logs, saved request inputs
+`prune` deletes reports, evidence, retained logs, background launch logs, saved request inputs
 (Git packs and patches), cached Git packs, pinned `docker-targets/` folders, and (with `--remove-fences`) create-fence
 containers older than the cutoff. It prints how many it found, removed, and kept, with the reason
 for each kept item. It never touches a queued or running review, a request with an unfinished
@@ -213,7 +221,7 @@ with matching checksums; otherwise the input is kept as "not in archive". Withou
 saved inputs past the cutoff are deleted without a backup check. Create-fence containers are
 listed on the selected Docker context and kept unless you pass `--remove-fences`. Pass it only after
 the Docker daemon has restarted, or when you are sure no old container create can still arrive. If
-Docker cannot be reached, that row is skipped. Dashboard launch logs are kept while any review or
+Docker cannot be reached, that row is skipped. Launch logs are kept while any review or
 grouped attempt is active, because a launch log is not tied to a run ID.
 
 For an [enrolled remote worker](https://github.com/automationtester-in/fluffle/blob/main/docs/REMOTE-EXECUTION.md), give `worker submit` an existing run
@@ -325,6 +333,10 @@ CodeRabbit resolves the branch from `HEAD`, so a repository with no commits may 
 request execution return 130 if any attempt was interrupted. Otherwise they return the highest
 failure code or 0 if all attempts succeeded. Request control commands have their own results. Run history
 and runner evidence keep the underlying result for each attempt.
+
+With `request start --detach`, the exit code covers only the handoff: 0 when the background worker
+took over, 1 when it could not start. A mistake found before the handoff, such as an unknown profile
+or a missing `--base`, still exits 2. Read each attempt's result with `request show`.
 
 | Code | Meaning |
 |---|---|
@@ -524,9 +536,9 @@ Optional scanners run without network access. An optional model reviewer sends c
 model endpoint is; that provider's terms then apply.
 
 Locally, Fluffle keeps reports, logs, saved changes, the quota ledger, and sign-ins under the state
-folder (default `~/.fluffle/state`). Logs older than seven days are removed the next time a review finishes (dashboard launch logs,
-the next time the dashboard starts a review); `fluffle prune` removes
-older reports and saved inputs.
+folder (default `~/.fluffle/state`). Logs older than seven days are removed the next time a review finishes
+(launch logs, the next time the dashboard or `request start --detach` starts a review);
+`fluffle prune` removes older reports and saved inputs.
 
 Each profile signs in to its own CodeRabbit account. Use only accounts you are entitled to use, and
 follow [CodeRabbit's terms](https://www.coderabbit.ai/legal/terms-of-service), its

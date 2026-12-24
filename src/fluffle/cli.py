@@ -59,7 +59,15 @@ from fluffle.config import (
     spelled_on_disk,
 )
 from fluffle.request_store import RequestStore
-from fluffle.state import DASHBOARD_REQUEST_ID_ENV, REQUEST_ID_RE, State, ensure_private_dir, restrict, utc_iso
+from fluffle.state import (
+    DASHBOARD_REQUEST_ID_ENV,
+    REQUEST_ID_RE,
+    State,
+    ensure_private_dir,
+    process_started,
+    restrict,
+    utc_iso,
+)
 from fluffle.worker_ssh import SSHWorker
 
 EXIT_OK = 0
@@ -188,11 +196,27 @@ Put global options before the command. Use fluffle completion --help to enable t
     )
     p = request_sub.add_parser("start", help="freeze a repository and start reviews for profiles")
     p.add_argument("repo", metavar="REPO")
-    p.add_argument("--base", metavar="REF", help="base revision for committed changes (required unless --uncommitted)")
-    p.add_argument("--profile", action="append", required=True, metavar="NAME")
+    p.add_argument(
+        "--base",
+        metavar="REF",
+        help="branch, tag or commit to compare HEAD with, such as main (required unless --uncommitted, which "
+        "compares with HEAD and ignores this)",
+    )
+    p.add_argument(
+        "--profile",
+        action="append",
+        required=True,
+        metavar="NAME",
+        help="configured profile that reviews the change; repeat it for several profiles",
+    )
     p.add_argument("--uncommitted", action="store_true", help="review only uncommitted tracked changes")
     p.add_argument("--include-untracked", action="store_true", help="include untracked files with --uncommitted")
     p.add_argument("--wait", action="store_true", help="wait for each profile's next available slot")
+    p.add_argument(
+        "--detach",
+        action="store_true",
+        help="return once a background worker has the reviews; follow them with 'fluffle request show ID'",
+    )
     p.add_argument("--record-github-account", action="store_true", help="save the active gh login with the request")
     for action, help_text in (
         ("show", "show a grouped request"),
@@ -205,13 +229,17 @@ Put global options before the command. Use fluffle completion --help to enable t
         if action != "list":
             p.add_argument("request_id", metavar="ID")
         if action == "add":
-            p.add_argument("--profile", required=True, metavar="NAME")
+            p.add_argument(
+                "--profile", required=True, metavar="NAME", help="configured profile that reviews the saved change"
+            )
         elif action == "retry":
             p.add_argument("run_id", metavar="RUN_ID")
         elif action == "stop":
             p.add_argument("run_id", nargs="?", metavar="RUN_ID")
         if action in {"add", "retry"}:
             p.add_argument("--wait", action="store_true", help="wait for an available slot")
+        elif action in {"show", "list"}:
+            p.add_argument("--json", action="store_true", help="write JSON instead of a table")
 
     worker = request_sub.add_parser("_execute")
     worker.add_argument("request_id")
@@ -749,17 +777,18 @@ def cmd_history(args: argparse.Namespace, config: Config, state: State, context:
         cells += [Text(result, style=styles.get(result, "")), Text(run.get("request_id", ""))]
         table.add_row(*cells)
     console.print(table)
-    console.print("[dim]Use the ID with fluffle logs <id> or fluffle stop <id>. --wide adds branches.[/]")
+    console.print(
+        "[dim]Use the ID with fluffle logs <id> or fluffle stop <id>. --wide adds branches.[/]", highlight=False
+    )
     return EXIT_OK
 
 
 def _local_time(stamp: str) -> str:
     """'2026-12-01T12:08:15Z' -> '01 Dec 12:08' in this computer's time zone."""
     try:
-        moment = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    except ValueError:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone().strftime("%d %b %H:%M")
+    except (OSError, OverflowError, ValueError):  # not a date, or one this computer's time zone cannot show
         return stamp
-    return moment.astimezone().strftime("%d %b %H:%M")
 
 
 def cmd_review(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
@@ -785,6 +814,162 @@ def cmd_review(args: argparse.Namespace, config: Config, state: State, context: 
     )
 
 
+_ATTEMPT_STYLES = {"complete": "green", "failure": "red", "refused": "red", "stopped": "yellow", "running": "cyan"}
+_WORKER_EXITED = "worker exited"
+
+
+def _attempt_status(run: dict) -> str:
+    """The saved status, unless the worker died and nothing has recovered the attempt yet."""
+    return _WORKER_EXITED if grouped.abandoned_run(run) else run["status"]
+
+
+def _visible(value: object) -> str:
+    """Saved text with each non-printable character as a visible escape, so a record cannot drive the terminal."""
+    return "".join(char if char.isprintable() else char.encode("unicode_escape").decode("ascii") for char in str(value))
+
+
+def _request_scope(request: dict) -> str:
+    if not request["local"]:
+        return f"{request['base'][:12]}..{request['head'][:12]}"
+    return f"{'local edits and new files' if request['include_untracked'] else 'local edits'} on {request['head'][:12]}"
+
+
+def _saved_attempts(store: RequestStore, request_id: str) -> list[dict]:
+    """The attempts to display. Anything but a list of complete rows is a damaged record."""
+    runs = store.runs(request_id)
+    if not isinstance(runs, list):
+        raise TypeError("the attempts are not a list")
+    if not all(isinstance(run, dict) and {"id", "profile", "status"} <= run.keys() for run in runs):
+        raise TypeError("an attempt is incomplete")
+    return runs
+
+
+def _attempts_table(runs: list[dict]) -> Table:
+    ids = [_visible(run["id"]) for run in runs]
+    table = Table(title="Attempts", title_justify="left", header_style="bold")
+    # Run IDs are arguments to other commands, so a narrow terminal must not shorten them.
+    table.add_column("Run ID", no_wrap=True, min_width=max(map(len, ids)))
+    for column in ("Profile", "Status", "Details"):
+        table.add_column(column, overflow="fold")
+    for run_id, run in zip(ids, runs, strict=True):
+        status = _attempt_status(run)
+        details = [_visible(run["reason"])] if run.get("reason") else []
+        if status == _WORKER_EXITED:
+            details.append("Retry this attempt.")
+        if run.get("retry_of"):
+            details.append(f"Retry of {_visible(run['retry_of'])}")
+        style = _ATTEMPT_STYLES.get(status, "yellow")
+        table.add_row(
+            Text(run_id), Text(_visible(run["profile"])), Text(_visible(status), style=style), Text("\n".join(details))
+        )
+    return table
+
+
+def _print_request(store: RequestStore, request: dict) -> None:
+    try:
+        runs = _saved_attempts(store, request["id"])
+        table = _attempts_table(runs) if runs else None
+    except (AttributeError, LookupError, OverflowError, RecursionError, TypeError, ValueError) as exc:
+        raise ConfigError(f"the saved attempts of request '{request['id']}' are damaged: {_visible(exc)}") from None
+    summary = Table(title="Review request", title_justify="left", show_header=False, box=None)
+    summary.add_column(style="dim", no_wrap=True)
+    summary.add_column(overflow="fold")
+    summary.add_row("ID", Text(request["id"], style="bold"))
+    summary.add_row("Repository", Text(_visible(request["repository"])))
+    summary.add_row("Change", Text(_visible(_request_scope(request))))
+    summary.add_row("Created", Text(_visible(_local_time(request["created_at_utc"]))))
+    if request.get("input_expired_at"):
+        expired = f"expired {_visible(_local_time(request['input_expired_at']))}; it cannot be reviewed again"
+        summary.add_row("Saved input", Text(expired, style="yellow"))
+    console.print(summary)
+    if table is None:
+        console.print("[dim]No attempts yet.[/]")
+        return
+    console.print(table)
+    console.print("[dim]Read an attempt with fluffle logs <run id>.[/]", highlight=False)
+
+
+def _attempt_summary(store: RequestStore, request_id: str) -> str:
+    """Count a request's attempts by status, such as '2 complete, 1 running'."""
+    try:
+        statuses = [_attempt_status(run) for run in _saved_attempts(store, request_id)]
+    except (LookupError, OSError, OverflowError, RecursionError, TypeError, ValueError):
+        # One damaged record must not hide the other requests, the same as in the JSON listing.
+        return "unreadable"
+    return ", ".join(f"{statuses.count(status)} {_visible(status)}" for status in dict.fromkeys(statuses)) or "none"
+
+
+def _print_requests(store: RequestStore, requests: list[dict]) -> None:
+    if not requests:
+        console.print("[dim]No review requests yet. See:[/] fluffle request start --help")
+        return
+    table = Table(title="Review requests", title_justify="left", header_style="bold")
+    table.add_column("Request ID", no_wrap=True, min_width=max(len(request["id"]) for request in requests))
+    for column in ("Created", "Repository", "Attempts"):
+        table.add_column(column, overflow="fold")
+    for request in requests:
+        created = _local_time(request["created_at_utc"])
+        attempts = _attempt_summary(store, request["id"])
+        if request.get("input_expired_at"):  # no new attempt can start, so the person should see it here
+            attempts += "; input expired"
+        table.add_row(
+            Text(request["id"]), Text(_visible(created)), Text(_visible(request["repository"])), Text(attempts)
+        )
+    console.print(table)
+    console.print("[dim]Use the ID with fluffle request show <id>.[/]")
+
+
+def _detach_request(
+    args: argparse.Namespace, manager: grouped.GroupedReviews, state: State, request: dict, runs: list[dict]
+) -> int:
+    """Hand the attempts to a background worker, with the same handoff the dashboard uses.
+
+    The worker waits until the saved records name it as the owner. If it dies, those records show an owner
+    that is gone, so Stop, Retry and the dashboard recover the attempts like any other.
+    """
+    request_id = request["id"]
+    argv = [*_command_prefix(manager.config, state, manager.context), "request", "_execute", request_id]
+    argv += [*(run["id"] for run in runs), "--await-launch"]
+    if args.wait:
+        argv.append("--wait")
+    run_ids = {run["id"] for run in runs}
+    owner: dict[str, object] = {}
+    command = [*_same_command(manager.config, state, manager.context), "request"]
+    show, stop = (
+        " ".join(_shell_quote(part) for part in [*command, action, request_id]) for action in ("show", "stop")
+    )
+
+    def hand_over(worker_pid: int) -> None:
+        manager.store.transfer_launch(request_id, run_ids, worker_pid)
+        owner.update(launch_pid=worker_pid, launch_started=process_started(worker_pid))
+
+    try:
+        with state.transition():
+            dashboard.spawn(argv, state.root / "launches", on_start=hand_over)
+    except (OSError, RuntimeError, ValueError) as exc:
+        message = "Could not launch the review worker. Retry the attempt."
+        try:
+            # The worker can die after it became the owner and before it got permission to start.
+            dashboard.settle_worker_failure(
+                state, manager.store, request_id, run_ids, message, worker_pid=owner.get("launch_pid")
+            )
+        except (OSError, ValueError):
+            # Retry can refuse this attempt while its recorded owner seems alive. Stop always settles a pending one.
+            message = f"Could not launch the review worker or save that. Stop the attempts, then retry: {stop}"
+        print(f"error: {message} ({_visible(exc)})", file=sys.stderr)
+        code = EXIT_FAIL
+    else:
+        print(f"Reviews run in the background. Follow them: {show}\nStop them: {stop}", file=sys.stderr)
+        code = EXIT_OK
+    # stdout holds only the JSON, so a script can read it. The saved attempts name the worker that owns them now.
+    try:
+        runs = [run for run in manager.store.runs(request_id) if run["id"] in run_ids]
+    except (OSError, ValueError):
+        runs = [{**run, **owner} for run in runs]  # as created, with the worker that took over
+    print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
+    return code
+
+
 def cmd_request(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     if args.request_action == "start" and not args.uncommitted and args.base is None:
         raise ConfigError("Pass --base REF for a committed review.")
@@ -804,6 +989,8 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
             include_untracked=args.include_untracked,
             **({"github_account": _github_login()} if args.record_github_account else {}),
         )
+        if args.detach:
+            return _detach_request(args, manager, state, request, runs)
         print(json.dumps({"request": request, "runs": runs}, sort_keys=True))
         return manager.execute(request["id"], runs, wait=args.wait)
     if args.request_action == "_execute":
@@ -815,11 +1002,17 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         return manager.execute(args.request_id, runs, wait=args.wait)
     if args.request_action == "list":
         requests = manager.store.list(on_invalid=lambda warning: print(f"warning: {warning}", file=sys.stderr))
-        print(json.dumps(requests, sort_keys=True))
+        if args.json:
+            print(json.dumps(requests, sort_keys=True))
+        else:
+            _print_requests(manager.store, requests)
         return EXIT_OK
     if args.request_action == "show":
         request = manager.store.read(args.request_id)
-        print(json.dumps({"request": request, "runs": manager.store.runs(args.request_id)}, sort_keys=True))
+        if args.json:
+            print(json.dumps({"request": request, "runs": manager.store.runs(args.request_id)}, sort_keys=True))
+        else:
+            _print_request(manager.store, request)
     elif args.request_action == "add":
         runs = manager.add(args.request_id, args.profile)
         print(json.dumps(runs, sort_keys=True))
@@ -1030,6 +1223,24 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
     return EXIT_OK
 
 
+def _command_prefix(config: Config, state: State, context: str | None) -> list[str]:
+    """This command line for a background worker, with the same config, state and context."""
+    prefix = [
+        sys.executable,
+        "-P",  # `-m` alone imports from the current directory first, which can be the checkout under review
+        "-m",
+        "fluffle",
+        "--config",
+        str(config.source_path or config.config_file),
+        "--state-dir",
+        str(state.root),
+    ]
+    if context:
+        return [*prefix, "--docker-context", context]
+    # Without a flag the worker would read the settings record, which may have changed since startup.
+    return [*prefix, "--started-without-context"]
+
+
 def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     tz = _resolve_tz(args.tz)
     if not args.serve:
@@ -1039,21 +1250,7 @@ def cmd_dashboard(args: argparse.Namespace, config: Config, state: State, contex
             webbrowser.open(path.as_uri())
         return EXIT_OK
     # The dashboard's start button runs the same command line, so it uses the same config, state and context.
-    prefix = [
-        sys.executable,
-        "-P",  # without it, -m imports from the current directory first, which can be the checkout under review
-        "-m",
-        "fluffle",
-        "--config",
-        str(config.source_path or config.config_file),
-        "--state-dir",
-        str(state.root),
-    ]
-    if context:
-        prefix += ["--docker-context", context]
-    else:
-        # Without a flag the worker would read the settings record, which may have changed since startup.
-        prefix.append("--started-without-context")
+    prefix = _command_prefix(config, state, context)
     server = dashboard.serve(
         config,
         state,
@@ -1773,7 +1970,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return EXIT_OK
         if args.command == "request" and args.request_action == "_execute":
             if args.await_launch and sys.stdin.read(1) != "1":
-                raise ConfigError("The dashboard closed before handing off the review. Retry the attempt.")
+                raise ConfigError("The launcher closed before handing off the review. Retry the attempt.")
         context = _docker_context(args)
         if args.command is None:
             return cmd_home(context)

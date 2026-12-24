@@ -102,7 +102,7 @@ running/<id>.log           the live output of a review in progress; moved to log
 running/<id>.cancel        stop intent for a queued or running review.
 logs/<id>.log              the output of a finished review, kept seven days for the dashboard and CLI.
 scans/scan-<random>/       copy of the working files for offline checks, removed when they finish.
-launches/<stamp>.log       output of a review started from the dashboard.
+launches/<stamp>.log       output of a review started from the dashboard or with `request start --detach`.
 data/.pruned.json           run ID to the reports, evidence and logs `fluffle prune` removed, with the time.
 ```
 
@@ -120,8 +120,8 @@ Settings folder (default `~/.fluffle`): `config.toml`, its lock file, and `backu
 Everything under `secrets/` is credential material. Review containers mount it read-only. `login`
 and `upstream` use a temporary writable copy, and `status --show-account` prints the account
 identity in your terminal. `docker-targets/` can also hold Docker TLS material. Retained logs in `logs/` are
-deleted after seven days, when a later review finishes, and dashboard launch logs after seven days,
-when the dashboard launches another review.
+deleted after seven days, when a later review finishes, and launch logs after seven days, when the
+dashboard or `request start --detach` launches another review.
 
 `fluffle prune` (`retention.py`) removes the rest on request. It holds `running/.transition.lock`
 and the request store lock while it decides and deletes, so a review cannot start or claim an attempt
@@ -267,6 +267,12 @@ request execution return 130 if any attempt was interrupted. Otherwise they retu
 failure code or 0 if all attempts succeeded. Request control commands have their own results. Run history
 and runner evidence keep the underlying result for each attempt.
 
+With `request start --detach`, the exit code covers only the handoff: 0 when the background worker
+took over, 1 when it could not start. A mistake found before the handoff, such as an unknown profile
+or a missing `--base`, still exits 2. Read each attempt's result with `request show`. If the command
+fails without printing its JSON, for example because its output was closed, the worker may already
+run: check `request list` before you start the request again.
+
 | Code | Meaning |
 |---|---|
 | 0 | Completed, skipped, or dry run where supported. |
@@ -299,10 +305,16 @@ resolve their original reports.
 The CLI and dashboard use the same coordinator. CodeRabbit profiles keep
 separate authentication, quota checks, and results. One run can be refused,
 stopped, or retried while the others continue. A retry adds an attempt with its
-own run ID. Dashboard workers wait for a start signal until the request store
-records their PID. When Fluffle finds a dead launcher it can settle an
-unclaimed attempt. A grouped worker creates its container before starting it
-by ID. Before the daemon probe, Fluffle snapshots the selected Docker context,
+own run ID. Dashboard workers, and the worker that `request start --detach` leaves
+behind, wait for a start signal until the request store records their PID. They
+then read the settings file once, so an edit saved before that read sets the
+runner limits and hourly target for the whole attempt. The worker also copies the
+Docker context then, so changing where that context name points before the copy
+moves the review to the new daemon. A foreground
+`request start` uses the settings it loaded at the start. When Fluffle finds a
+dead launcher it can settle an unclaimed attempt. A grouped worker creates its
+container before starting it by ID.
+Before the daemon probe, Fluffle snapshots the selected Docker context,
 including TLS material, into a private config directory for that attempt. Build,
 start, stop, and recovery commands use that snapshot. Fluffle keeps it until
 Docker confirms cleanup. Fluffle records the create helper's PID before it can

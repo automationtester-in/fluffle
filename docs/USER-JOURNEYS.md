@@ -83,7 +83,8 @@ manage profiles, and `fluffle root set FOLDER` follows a moved repositories fold
    **New review request** in the dashboard.
 2. Fluffle saves the Git objects (and a checksummed patch with `--uncommitted`), assigns one
    request ID and one run ID per profile, and runs the attempts. The command waits until
-   all attempts finish and prints JSON.
+   all attempts finish and prints JSON. Add `--detach` to get the terminal back, then check with
+   `fluffle request show REQ`.
 3. Read any finished report while others run: the request page in the dashboard, or
    `fluffle logs RUN_ID`.
 
@@ -165,7 +166,6 @@ These have no command today. Each is a roadmap item.
 
 | Want | Today | Roadmap |
 | --- | --- | --- |
-| Readable `request show` / `list` output, detached `request start` | JSON only, blocking | 0.1 item 7 |
 | Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
 
 ## Planned: more than one provider

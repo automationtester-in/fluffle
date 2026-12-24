@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fluffle import docker, grouped, review
+from fluffle import cli, docker, grouped, review
 from tests.support import Workspace
 from tests.test_cli_commands import run
 from tests.test_request_store import git
@@ -91,6 +91,19 @@ class ExitContractTests(unittest.TestCase):
                 with self.subTest(command=command[0]):
                     self.assertEqual(run(self.workspace.argv(*command))[0], USAGE_ERROR)
         runner.assert_not_called()
+
+    def test_a_detached_request_reports_the_handoff_and_not_the_review(self) -> None:
+        command = ("request", "start", self.repo, "--base", "HEAD", "--detach", "--profile")
+        for profile, launch, expected in (("team-a", None, 0), ("team-a", OSError("no"), 1), ("unknown", None, 2)):
+            with (
+                self.subTest(expected=expected),
+                patch.object(cli.dashboard, "spawn", side_effect=launch) as spawn,
+                patch.object(docker, "run_container") as runner,
+            ):
+                code, output = run(self.workspace.argv(*command, profile))
+                self.assertEqual(code, expected, output.errtext)
+                self.assertEqual(spawn.called, expected != USAGE_ERROR)
+                runner.assert_not_called()
 
     def test_batch_and_request_exit_code_precedence(self) -> None:
         self.jobs.write_text(f"{self.job}\n{self.job}\n", encoding="utf-8")
