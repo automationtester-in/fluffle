@@ -1319,7 +1319,7 @@ def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
 
 def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     repo = _resolve_repo(config, args.repo)
-    rel = repo.relative_to(config.root).as_posix()
+    rel = onboard.mapped_key(config, repo.relative_to(config.root).as_posix())
     existing = config.repos.get(rel)
     if existing is not None and args.profile in (None, existing.profile):
         console.print(f"[green]Already onboarded.[/] {rel} uses profile [bold]{existing.profile}[/].")
@@ -1418,11 +1418,12 @@ def _print_saved(config: Config, message: str) -> None:
 
 def cmd_map(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
     repo = _resolve_repo(config, args.repo)
-    rel = repo.relative_to(config.root).as_posix()
+    rel = onboard.mapped_key(config, repo.relative_to(config.root).as_posix())
     mapping = config.repos.get(rel)
     previous = mapping.profile if mapping is not None else None
     updated = onboard.set_mapping(config.config_file, str(repo), args.profile, previous)
-    rel = repo.relative_to(updated.root).as_posix()  # another command may have moved root to a folder above
+    # Another command may have moved root to a folder above.
+    rel = onboard.mapped_key(updated, repo.relative_to(updated.root).as_posix())
     if previous == args.profile:
         console.print(Text(f"Nothing changed. {rel} already uses profile {previous}."), soft_wrap=True)
         return EXIT_OK
@@ -1436,6 +1437,19 @@ def _mapped_key(config: Config, arg: str) -> str:
     The path as typed wins, so removing a symlink's own mapping leaves the mapping of its target alone.
     """
     located = onboard.locate_repo(config.root, arg, Path.cwd())
+    # A deleted checkout is not found from here, so look for its mapping here before one with this name under root.
+    for place in (Path.cwd() / onboard.repository_path(arg), located):
+        for key in _keys_for(config, place):
+            if key in config.repos:
+                return key
+    raise ConfigError(
+        f"{located} is not mapped to a profile. Nothing changed. "
+        f"Run `{settings_command(config.config_file, 'list --no-auth-check')}` to see mapped repositories."
+    )
+
+
+def _keys_for(config: Config, located: Path) -> list[str]:
+    """The keys a path could be mapped under: as typed, under its real parent folder, and as its target."""
     # '..' after a symlink means the parent of its target, so resolve everything but the last name.
     typed = (
         os.path.abspath(located)
@@ -1444,18 +1458,11 @@ def _mapped_key(config: Config, arg: str) -> str:
     )
     # The saved root is resolved, so a name typed through a symlinked root is under it only once its folder is.
     named = os.path.join(os.path.realpath(os.path.dirname(typed)), os.path.basename(typed))
-    keys = [
+    return [
         Path(path).relative_to(config.root).as_posix()
         for path in (typed, named, os.path.realpath(located))
         if Path(path).is_relative_to(config.root)
     ]
-    for key in keys:
-        if key in config.repos:
-            return key
-    raise ConfigError(
-        f"{located} is not mapped to a profile. Nothing changed. "
-        f"Run `{settings_command(config.config_file, 'list --no-auth-check')}` to see mapped repositories."
-    )
 
 
 def cmd_unmap(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
@@ -1485,7 +1492,8 @@ def cmd_root(args: argparse.Namespace) -> int:
     if not settings.is_file():
         raise ConfigError(_no_settings_message(args, settings))
     try:
-        settings, root = resolve_path(settings.absolute()), resolve_path(args.path.expanduser().absolute())
+        settings = resolve_path(settings.absolute())
+        root = onboard.spelled_on_disk(resolve_path(args.path.expanduser().absolute()))
     except (OSError, RuntimeError) as exc:
         raise ConfigError(f"cannot resolve {args.path}: {exc}") from None
     updated = onboard.set_root(settings, root)

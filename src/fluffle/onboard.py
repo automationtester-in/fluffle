@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -215,12 +216,51 @@ def locate_repo(root: Path, arg: str, cwd: Path | None = None) -> Path:
 
     Every command that takes a repository path uses this lookup, so a root-relative path means the same everywhere.
     """
-    raw = repository_path(arg)
+    try:
+        raw = repository_path(arg)
+    except RuntimeError as exc:
+        raise ConfigError(f"cannot resolve {arg}: {exc}") from None
     if raw.is_absolute():
         return raw
     if cwd is not None and (cwd / raw).is_dir():
         return cwd / raw
     return root / raw
+
+
+def _same_name(one: str, other: str) -> bool:
+    """True when a disk that ignores case or accent encoding could treat these names as one."""
+    return unicodedata.normalize("NFC", one).casefold() == unicodedata.normalize("NFC", other).casefold()
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def mapped_key(config: Config, rel: str) -> str:
+    """The key this repository is already mapped under, else rel. On a disk that ignores case, both spell one folder."""
+    if rel not in config.repos:
+        for key in config.repos:
+            if _same_name(key, rel) and _same_folder(config.root / key, config.root / rel):
+                return key
+    return rel
+
+
+def spelled_on_disk(folder: Path) -> Path:
+    """The same folder, with each name as its parent folder lists it."""
+    spelled = Path(folder.anchor)
+    for name in folder.parts[1:]:
+        try:
+            names = os.listdir(spelled)
+        except OSError:
+            names = [name]
+        if name not in names:
+            twins = (item for item in names if _same_name(item, name) and _same_folder(spelled / item, spelled / name))
+            name = next(twins, name)
+        spelled /= name
+    return spelled
 
 
 def has_git_marker(folder: Path) -> bool:
@@ -700,6 +740,7 @@ def set_mapping(
         rel = checkout.relative_to(config.root).as_posix()
         if rel == ".":
             raise ConfigError("This repository is the configured root and cannot be mapped.")
+        rel = mapped_key(config, rel)
         _check_representable(rel)
         current = config.repos.get(rel)
         current_profile = current.profile if current else None

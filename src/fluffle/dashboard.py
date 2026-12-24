@@ -1201,7 +1201,7 @@ def make_handler(
                     self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                     return
             rel = repo.relative_to(current.root).as_posix()
-            mapped = current.repos.get(rel)
+            mapped = current.repos.get(onboard.mapped_key(current, rel))
             try:
                 safe_repository_key(rel)
                 valid_key = True
@@ -1250,7 +1250,7 @@ def make_handler(
                 self._json(200, {"profile": None, "reason": str(exc), "valid": False})
                 return
             rel = repo.relative_to(current.root).as_posix()
-            mapped = current.repos.get(rel)
+            mapped = current.repos.get(onboard.mapped_key(current, rel))
             if mapped is not None:
                 self._json(
                     200,
