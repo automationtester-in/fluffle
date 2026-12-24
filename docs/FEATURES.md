@@ -16,7 +16,7 @@ first-run screen name the same next step, `fluffle add <repo>`.
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git (2.31 or newer), `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. On Linux it offers `sudo systemctl enable --now docker` (Docker, when a `docker.service` unit exists) or `systemctl --user enable --now podman.socket` (Podman), never `podman machine start`, and explains the `docker` group when the daemon refuses the user. Ends with the next step: `fluffle add <repo>`, or `fluffle review <repo>` once a repository is mapped. `--check` changes nothing. Converts a pre-release `profiles.conf` to `config.toml` after confirmation. |
+| Prepare the machine | `fluffle setup [--check] [--yes]` | Creates `~/.fluffle`, checks Git (2.31 or newer), `docker`, and the daemon, offers install or start commands (Homebrew and Colima on macOS, apt or dnf on Linux, winget on Windows), and builds the runner image. On Linux it offers `sudo systemctl enable --now docker` (Docker, when a `docker.service` unit exists) or `systemctl --user enable --now podman.socket` (Podman), never `podman machine start`, and explains the `docker` group when the daemon refuses the user. Ends with the next step: `fluffle add <repo>`, or `fluffle review <repo>` once a repository is mapped. `--check` changes nothing. Without a terminal it asks nothing and prints the commands to run; `--yes` runs them. Converts a pre-release `profiles.conf` to `config.toml` after confirmation. |
 | Check the environment | `fluffle doctor` | Python, Docker, settings, and permissions. |
 | Validate settings | `fluffle check-config` (`check`) | Parses `config.toml` and prints mappings. Warns when a profile's target exceeds the plan CodeRabbit reports. |
 | Runner version | `fluffle coderabbit-version` | The CodeRabbit CLI version in the runner image (pinned in `image/Dockerfile`, with the SHA-256 of that release's installer and the Debian base image's digest). |
@@ -176,9 +176,9 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - With an API key, the pinned CodeRabbit CLI receives it as `--api-key` inside the container. On
   a Linux host, other local users can read it from the process list while the review runs;
   `review` and `batch` print a warning there. Prefer browser sign-in on shared machines.
-- On Windows, Fluffle compares paths without case. If you turned on case sensitivity for a folder,
-  do not keep two folders there whose names differ only by case: a checkout in one can be taken for
-  the same path in the other.
+- On Windows, if you turned on case sensitivity for a folder, do not keep two root folders there
+  whose names differ only by case: `fluffle unmap` can take a path in one for the same path in the
+  other. Checkouts inside one root are told apart.
 
 ## Optional review checks
 

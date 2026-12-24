@@ -2098,13 +2098,52 @@ class SettingsCommandTests(unittest.TestCase):
 
     def test_windows_folders_that_differ_only_by_case_stay_two_repositories(self) -> None:
         config = self.ws.config()
-        with mock.patch.object(
-            onboard, "spelled_on_disk", side_effect=lambda path, root: PureWindowsPath("C:/code") / path.name
+        with mock.patch(
+            "fluffle.config.spelled_on_disk", side_effect=lambda path, root: PureWindowsPath("C:/code") / path.name
         ):
             self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
             for name, same in (("app", True), ("APP", False)):
                 checkout = PureWindowsPath("C:/code") / name
                 self.assertIs(onboard.names_checkout(config.root, "projects/app", checkout), same)
+
+    def test_another_spelling_is_found_when_the_parent_folder_cannot_be_listed(self) -> None:
+        config = self.ws.config()
+        app = os.lstat(self.ws.root / "projects/app")
+        other = os.lstat(self.ws.add_repo("projects/other"))
+        real_lstat = os.lstat
+
+        def lookup(found: object):
+            """A disk where projects/APP answers with this entry, or is missing."""
+
+            def lstat(path, *args, **kwargs):
+                if Path(path).name != "APP":
+                    return real_lstat(path, *args, **kwargs)
+                if isinstance(found, OSError):
+                    raise found
+                return found
+
+            return mock.patch.object(onboard.os, "lstat", side_effect=lstat)
+
+        hidden = mock.patch.object(onboard.os, "listdir", side_effect=PermissionError)
+        with hidden, lookup(app):
+            self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/app")
+            self.assertTrue(onboard.names_checkout(config.root, "projects/APP", config.root / "projects/app"))
+        # A link and its target, or a folder that is gone, stay apart.
+        for found in (other, FileNotFoundError()):
+            with self.subTest(found=found), hidden, lookup(found):
+                self.assertEqual(onboard.mapped_key(config, "projects/APP"), "projects/APP")
+        with hidden, lookup(app):
+            self.assertFalse(onboard.names_checkout(config.root, "projects/APP", config.root / "projects/other"))
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "needs a folder this user can enter but not list")
+    def test_a_checkout_in_a_folder_that_cannot_be_listed_keeps_its_mapping(self) -> None:
+        parent = self.ws.root / "projects"
+        parent.chmod(0o300)
+        self.addCleanup(parent.chmod, 0o700)
+        self.assertEqual(review.select_repo(self.ws.config(), "projects/app").profile, "team-a")
+        twin = parent / "APP"
+        expected = "projects/app" if twin.exists() else "projects/APP"  # does this disk ignore case?
+        self.assertEqual(onboard.mapped_key(self.ws.config(), "projects/APP"), expected)
 
     def test_a_home_folder_that_does_not_exist_is_a_settings_error(self) -> None:
         with mock.patch.object(onboard, "repository_path", side_effect=RuntimeError("no home folder")):
@@ -2521,7 +2560,8 @@ class SetupCommandTests(unittest.TestCase):
         self.assertTrue(answered)
 
     def test_without_yes_the_prompt_is_asked(self) -> None:
-        with mock.patch.object(cli.Confirm, "ask", return_value=False) as confirm:
+        terminal = mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: True))
+        with terminal, mock.patch.object(cli.Confirm, "ask", return_value=False) as confirm:
             run(self.ws.argv("setup"))
             answered = self.run_setup.call_args.kwargs["ask"]("Run `brew install git` now?")
         confirm.assert_called_once()
@@ -2645,6 +2685,53 @@ class LegacySettingsTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("Pass --yes to convert without a question", cap.text)
         self.assertFalse(self.settings.exists())
+
+    def test_setup_asks_only_at_a_terminal_before_running_a_command(self) -> None:
+        run(["setup", "--check"])
+        ask = self.run_setup.call_args.kwargs["ask"]
+        with mock.patch.object(cli.Confirm, "ask", return_value=True) as confirm:
+            self.assertTrue(ask("Install Git?"))
+            for stdin in (None, io.StringIO("\n")):  # a blank line in piped input is not an answer
+                with self.subTest(stdin=stdin), mock.patch.object(cli.sys, "stdin", stdin):
+                    self.assertFalse(ask("Install Git?"))
+        confirm.assert_called_once()
+        with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):
+            self.assertFalse(ask("Install Git?"))
+
+    def test_setup_with_a_closed_input_declines_the_conversion(self) -> None:
+        with mock.patch.object(cli.sys, "stdin", None):
+            rc, cap = run(["setup"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Pass --yes to convert without a question", cap.text)
+        self.assertFalse(self.settings.exists())
+
+    def test_setup_uses_the_docker_context_of_old_settings_it_did_not_convert(self) -> None:
+        self.legacy.write_text(self.legacy_text + "context colima\n", encoding="utf-8")
+        no_terminal = mock.patch.object(cli.sys, "stdin", io.StringIO(""))
+        for argv, context in (
+            (["setup", "--check"], "colima"),
+            (["setup"], "colima"),
+            (["--docker-context", "other", "setup", "--check"], "other"),
+        ):
+            with self.subTest(argv=argv), no_terminal:
+                self.assertEqual(run(argv)[0], 1)
+                self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
+        self.assertFalse(self.settings.exists())
+
+    def test_setup_check_says_why_old_settings_cannot_be_converted(self) -> None:
+        # The context counts when only the root folder is gone. A line that cannot be read leaves the active context.
+        gone = self.ws.base / "gone"
+        for text, reason, context in (
+            (f"root {gone}\ncontext colima\n", str(gone), "colima"),
+            (f"root {self.ws.root}\ncontext colima\nprofile team-a many\n", "line 3: reviews-per-hour", None),
+        ):
+            with self.subTest(reason=reason):
+                self.legacy.write_text(text, encoding="utf-8")
+                rc, cap = run(["setup", "--check"])
+                self.assertEqual(rc, 1)
+                self.assertIn(f"[FAIL] {self.legacy} cannot be converted yet: ", cap.text)
+                self.assertIn(reason, cap.text)
+                self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
 
     def test_closing_the_input_at_the_question_declines_the_conversion(self) -> None:
         with mock.patch.object(cli.Confirm, "ask", side_effect=EOFError):

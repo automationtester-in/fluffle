@@ -51,9 +51,11 @@ from fluffle.config import (
     Config,
     ConfigError,
     _shell_quote,
+    legacy_document,
     legacy_message,
     legacy_settings,
     parse_config,
+    parse_legacy_config,
     resolve_path,
     settings_command,
     spelled_on_disk,
@@ -1412,12 +1414,16 @@ def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> b
     if not args.check and not args.yes:
         try:
             # Piped input could hold a blank line, which would accept the default without anyone answering.
-            convert = sys.stdin.isatty() and Confirm.ask(question, default=True, console=console)
+            convert = _has_terminal() and Confirm.ask(question, default=True, console=console)
         except EOFError:
             convert = False
-        if not sys.stdin.isatty():
+        if not _has_terminal():
             print("[INFO] No terminal to ask on. Pass --yes to convert without a question.")
     if not convert:
+        try:
+            parse_legacy_config(legacy)
+        except ConfigError as exc:
+            print(f"[FAIL] {legacy} cannot be converted yet: {exc}")
         print(f"[FAIL] {legacy_message(legacy, settings, default=_is_default_settings(settings))}")
         return False
     try:
@@ -1428,6 +1434,24 @@ def _convert_legacy(args: argparse.Namespace, legacy: Path, settings: Path) -> b
     print(f"[PASS] converted {legacy} to {settings}")
     print(f"[INFO] a copy of the old file is in {backup}; the original stays in place for older Fluffle builds")
     return True
+
+
+def _setup_answer(args: argparse.Namespace, question: str) -> bool:
+    """Agreement to run one setup command. Without a terminal nobody can agree, so setup prints the command instead."""
+    if args.yes:
+        return True
+    try:
+        return _has_terminal() and Confirm.ask(question, default=True, console=console)
+    except EOFError:
+        return False
+
+
+def _legacy_context(legacy: Path) -> str | None:
+    """The Docker context in old settings that were not converted, also when another setting there is unusable."""
+    try:
+        return legacy_document(legacy.read_text(encoding="utf-8")).get("context")
+    except (OSError, UnicodeDecodeError, ConfigError):
+        return None  # The conversion check already said what is wrong.
 
 
 def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
@@ -1446,7 +1470,9 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
         except ConfigError as exc:
             print(f"[FAIL] {exc}")
             settings_valid = False
-    elif legacy is None and (settings_explicit or settings.exists()):
+    elif legacy is not None:
+        context = context or _legacy_context(legacy)
+    elif settings_explicit or settings.exists():
         problem = "does not exist" if not settings.exists() else "is not a regular file"
         print(f"[FAIL] selected settings file {problem}: {settings}")
         settings_valid = False
@@ -1457,7 +1483,7 @@ def cmd_setup(args: argparse.Namespace, context: str | None) -> int:
         source_dir=_source_dir(),
         image=docker.IMAGE_TAG,
         check_only=args.check,
-        ask=lambda question: args.yes or Confirm.ask(question, default=True, console=console),
+        ask=lambda question: _setup_answer(args, question),
     )
     if not (ready and settings_valid):
         print("Fix the items above, then run `fluffle setup` again.")
