@@ -184,7 +184,7 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
 [Private review policy](SCANNERS.md) applies to CLI, batch and dashboard reviews.
 Choose Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep, Semgrep CE, Trivy or
-OSV-Scanner, with experimental local PR-Agent and Aider adapters. Scanners require a local
-Linux Docker socket and compatible file access. Review evidence distinguishes skipped,
+OSV-Scanner, with experimental local PR-Agent and Aider adapters. Scanners use the
+local socket of the Docker selected for reviews, including Colima, and compatible file access. Review evidence distinguishes skipped,
 partial and failed checks and reports measured time, CPU, RAM, tokens and cost where
 available. Static checks are advisory. Hosted reviewer integrations remain planned.

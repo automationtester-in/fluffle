@@ -11,7 +11,8 @@ FROM ghcr.io/google/osv-scanner:v2.7.1@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb3
 ENV OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/opt/osv XDG_CACHE_HOME=/opt/cache
 RUN mkdir -p /opt/osv /opt/cache /fixture && cp /osv-scanner /usr/local/bin/osv-scanner \
     && echo "requests==2.34.2" > /fixture/requirements.txt \
-    && ( /osv-scanner scan source --download-offline-databases --offline-vulnerabilities --format json /fixture >/dev/null || test "$?" -eq 1 ) && test -s /opt/osv/osv-scalibr/PyPI/all.zip \
+    && echo '{"name":"x","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"x","version":"1.0.0"},"node_modules/lodash":{"version":"4.17.21"}}}' > /fixture/package-lock.json \
+    && ( /osv-scanner scan source --download-offline-databases --offline-vulnerabilities --format json /fixture >/dev/null || test "$?" -eq 1 ) && test -s /opt/osv/osv-scalibr/PyPI/all.zip && test -s /opt/osv/osv-scalibr/npm/all.zip \
     && rm -rf /fixture && chmod -R a+rX /opt/osv /opt/cache
 USER 65532:65532
 WORKDIR /scan

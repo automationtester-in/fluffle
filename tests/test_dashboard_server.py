@@ -2729,7 +2729,7 @@ class StopEndpointTests(unittest.TestCase):
         rid = "20261201T120000Z-12-12"
         (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
 
-        def check(plan, state, repo, cancel, include_untracked, base):
+        def check(plan, state, repo, cancel, include_untracked, base, **kwargs):
             status, body = self.srv.post(f"/api/stop/{rid}")
             self.assertEqual(status, 200)
             self.assertIn(b"queued review", body)

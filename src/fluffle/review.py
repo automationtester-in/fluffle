@@ -969,6 +969,7 @@ def _run_review(
                     stop,
                     selection is not None or "--include-untracked" in review_args,
                     base_commit,
+                    docker_host=docker.scanner_host(docker_context) if plan.images else docker.DEFAULT_SCANNER_HOST,
                     **scope,
                 )
             with plan.slot(state, stop) if plan else nullcontext(True) as ready:

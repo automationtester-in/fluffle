@@ -7,12 +7,13 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
 import time
 import tomllib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -21,7 +22,7 @@ from threading import Event, Lock
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
 from fluffle.gitenv import git_checkout_environment, harden
-from fluffle.state import State
+from fluffle.state import State, ensure_private_dir, file_lock
 
 _LIMITS = {
     "max_parallel": (1, 16),
@@ -114,6 +115,32 @@ def onboarding(state: State) -> str:
         "usage_summary"
     ) or "No measurements yet. Time, CPU, RAM, tokens and cost appear after review."
     return f"{info} Last run: {last}"
+
+
+@contextmanager
+def scan_folder(state: State):
+    """A private folder for one set of checks, in the state folder because Docker already shares it.
+
+    A Mac's Docker often cannot read the system temporary folder. The system does not empty this one, so
+    each use first removes what a killed Fluffle process left behind. The owner holds a lock on its folder,
+    which the system releases when the process ends. A process ID could be reused by another process.
+    """
+    root = ensure_private_dir(state.root / "scans")
+    with ExitStack() as stack:
+        # One process at a time, so nobody removes a new folder before its owner has locked it.
+        with file_lock(root / ".lock"):
+            for entry in root.glob("scan-*"):
+                # The lock is refused while the owner works, or the folder vanishes as the owner removes it.
+                with suppress(OSError):
+                    with file_lock(entry / ".lock", timeout=0):
+                        pass
+                    # Release the lock first, because Windows cannot delete an open file.
+                    shutil.rmtree(entry, ignore_errors=True)
+            # Another process can sweep this folder while it is being removed. The next use removes any rest.
+            folder = tempfile.TemporaryDirectory(prefix="scan-", dir=root, ignore_cleanup_errors=True)
+            path = Path(stack.enter_context(folder)).resolve()
+            stack.enter_context(file_lock(path / ".lock", timeout=0))
+        yield path
 
 
 def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str] | None = None) -> list[str]:
@@ -366,6 +393,7 @@ class CheckSet:
         base: str | None = None,
         *,
         committed_head: str | None = None,
+        docker_host: str = docker.DEFAULT_SCANNER_HOST,
     ) -> dict:
         if not policy.images:
             return {}
@@ -378,17 +406,16 @@ class CheckSet:
             results = {name: {**row, "reused": True} for name, row in self.results.items()}
             if len(results) == len(policy.images):
                 return results
-            with tempfile.TemporaryDirectory() as tmp:
-                dest = Path(tmp) / "source"
-                dest.mkdir()
+            with ExitStack() as stack:
                 omitted = []
+                reason = "scan folder unavailable"
                 try:
+                    dest = stack.enter_context(scan_folder(state)) / "source"
+                    dest.mkdir()
+                    reason = "snapshot unavailable"
                     files = snapshot(repo, dest, include_untracked, omitted)
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    return {
-                        name: results.get(name, {"status": "failed", "reason": "snapshot unavailable"})
-                        for name in policy.images
-                    }
+                    return {name: results.get(name, {"status": "failed", "reason": reason}) for name in policy.images}
                 # Capture the model input before excluding local scanner configuration.
                 patch = None
                 if PATCH_REVIEWERS.intersection(policy.images).difference(results):
@@ -442,6 +469,7 @@ class CheckSet:
                                 timeout=policy.timeout,
                                 cancellation=cancel,
                                 marker=ready,
+                                host=docker_host,
                             )
                             if rc == 130 and cancel is not None and cancel.is_set():
                                 row = {"status": "cancelled"}

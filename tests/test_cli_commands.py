@@ -1071,7 +1071,7 @@ class ReviewCommandTests(unittest.TestCase):
         ):
             rc, _ = run(self.ws.argv("review", str(repo), "--", "--committed", "--base-commit", head))
         self.assertEqual(rc, 0)
-        self.assertEqual(checks.call_args.kwargs, {"committed_head": head})
+        self.assertEqual(checks.call_args.kwargs["committed_head"], head)
 
     def test_policy_review_classifies_marker_only_docker_abort_as_interrupted(self) -> None:
         (self.ws.state.root / "reviewers.toml").write_text("", encoding="utf-8")
@@ -1095,6 +1095,21 @@ class ReviewCommandTests(unittest.TestCase):
             rc, _ = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
         self.assertEqual(rc, cli.EXIT_INTERRUPTED)
         self.assertEqual(self.ws.state.read_runs()[-1]["result"], "interrupted")
+
+    def test_code_review_runs_when_the_scan_folder_is_unavailable(self) -> None:
+        image = "sha256:" + "a" * 64
+        (self.ws.state.root / "reviewers.toml").write_text(f'[images]\nruff = "{image}"\n', encoding="utf-8")
+        with (
+            mock.patch.object(policy, "scan_folder", side_effect=TimeoutError("busy")),
+            mock.patch.object(policy.Policy, "slot", return_value=contextlib.nullcontext(True)),
+            mock.patch.object(docker, "scanner_host", return_value=docker.DEFAULT_SCANNER_HOST),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "measure_container", return_value=contextlib.nullcontext({})),
+            mock.patch.object(docker, "run_container", return_value=0) as container,
+        ):
+            rc, _ = run(self.ws.argv("review", str(self.ws.root / "projects/app")))
+        self.assertEqual(rc, 0)
+        container.assert_called_once()
 
     def test_review_of_an_unknown_path_is_a_usage_error(self) -> None:
         rc, cap = run(self.ws.argv("review", str(self.ws.root / "nope")))
