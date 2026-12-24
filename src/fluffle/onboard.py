@@ -233,8 +233,10 @@ def mapped_key(config: Config, rel: str) -> str:
     if rel not in config.repos:
         for key in config.repos:
             # Compare names, not targets: a link and the folder it leads to are two entries, even if only case differs.
+            # As text, because Windows paths ignore case even in a folder that is case-sensitive.
             if same_name(key, rel) and (
-                spelled_on_disk(config.root / key, config.root) == spelled_on_disk(config.root / rel, config.root)
+                str(spelled_on_disk(config.root / key, config.root))
+                == str(spelled_on_disk(config.root / rel, config.root))
             ):
                 return key
     return rel
@@ -557,7 +559,8 @@ def names_checkout(root: Path, rel: str, checkout: Path) -> bool:
     """True when a repository key spells this resolved checkout itself, in any case the disk accepts, and not a link."""
     # Compare names as on disk, because Windows resolves to those and macOS keeps the ones in the settings.
     located = root / rel
-    return located.is_relative_to(root) and checkout == spelled_on_disk(located, root)
+    # As text, because Windows paths ignore case even in a folder that is case-sensitive.
+    return located.is_relative_to(root) and str(checkout) == str(spelled_on_disk(located, root))
 
 
 def _resolves(root: Path, rel: str) -> bool:
