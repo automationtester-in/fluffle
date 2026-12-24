@@ -2607,6 +2607,21 @@ class SetupCommandTests(unittest.TestCase):
         self.assertIsNone(self.run_setup.call_args.kwargs["context"])
 
 
+class DamagedIndexTests(unittest.TestCase):
+    def test_history_shows_a_run_whose_line_was_cut_short(self) -> None:
+        ws = Workspace(self)
+        ws.state.append_run({"request_id": "run-0"})
+        with ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
+            stream.write("run-cut,2026-02-01T00:00:00Z")
+        ws.state.append_run({"request_id": "run-next"})
+        for flags in ([], ["--wide"], ["--json"]):
+            with self.subTest(flags=flags):
+                rc, cap = run(ws.argv("history", *flags))
+                self.assertEqual(rc, 0, cap.errtext)
+                for name in ("run-0", "run-cut", "run-next"):
+                    self.assertIn(name, cap.text)
+
+
 class LegacySettingsTests(unittest.TestCase):
     """An old-format profiles.conf next to a missing config.toml: commands refuse, and setup converts it."""
 

@@ -7145,6 +7145,16 @@ const reply = async (data) => {
   assert.deepEqual([body.children[0].dataset.run, last().anchor, settled], ["run-30", "run-30", false]);
   await reply(answer([31, 30], 0));
   assert.deepEqual([body.children[1].dataset.run, runPage, settled], ["run-30", 0, true]);
+  for (const item of body.children) item.closest = () => item;
+  body.children[1].focus();
+  let answered = false;
+  refresh({afterAction: true}).then(() => { answered = true; });
+  body.children[0].focus();
+  await reply(answer([29], 1));
+  const requests = asked.length;
+  await reply(answer([28], 1));
+  assert.deepEqual([asked.length, answered, body.children[0].dataset.run], [requests, true, "run-28"],
+    "a run that left the history is asked for once");
   $("f-q").focus();
 
   // An open report keeps its opener in view instead of the focused row.
@@ -7716,6 +7726,14 @@ class HistoryPagingTests(unittest.TestCase):
                     self.ws.state.append_run({"request_id": f"run-{name}", "started_at_utc": "2026-02-02T00:00:00Z"})
                 self.assertEqual(self.ids(), ["last", "next", "cut", "0"])
                 self.assertEqual(self.ws.state.runs_csv.read_bytes().count(b"\n"), 5)
+
+    def test_an_open_quote_that_an_earlier_version_left_does_not_hide_new_runs(self) -> None:
+        self.add_runs(1)
+        with self.ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
+            stream.write('run-cut,2026-02-01T00:00:00Z,,team-a,"projects/a, run-lost,2026-02-01T00:00:00Z,,,,,,,\r\n')
+        for name in ("next", "last"):
+            self.ws.state.append_run({"request_id": f"run-{name}", "started_at_utc": "2026-02-02T00:00:00Z"})
+        self.assertEqual(self.ids(), ["last", "next", "cut", "0"])
 
     def test_a_refresh_with_5000_runs_reads_one_page_and_answers_within_a_second(self) -> None:
         self.add_runs(5000)

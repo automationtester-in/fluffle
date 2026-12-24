@@ -269,8 +269,8 @@ def collect(
         )
 
     live = []
-    # The index is chronological; show newest first. A line cut short by a full disk has missing fields.
-    history = [{key: row.get(key) or "" for key in RUNS_HEADER} for row in reversed(state.read_runs())]
+    # The index is chronological; show newest first.
+    history = [{key: row.get(key, "") for key in RUNS_HEADER} for row in reversed(state.read_runs())]
 
     # Read run history before request metadata so a just-finished grouped request is visible
     # when its run appears in the history index during the same dashboard poll.

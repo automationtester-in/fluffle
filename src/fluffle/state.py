@@ -394,9 +394,9 @@ class State:
         """Read the run index, optionally retaining only its newest ``last`` rows."""
         if not self.runs_csv.exists():
             return []
-        # A line cut short by a full disk can end inside a character. It must not hide the other runs.
+        # A line cut short by a full disk has missing fields and can end inside a character. Show what it holds.
         with self.runs_csv.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-            rows = csv.DictReader(fh)
+            rows = csv.DictReader(fh, restval="")
             if last is None:
                 return list(rows)
             return list(deque(rows, maxlen=min(last, sys.maxsize)))
@@ -405,7 +405,7 @@ class State:
         """Return the first matching row in chronological order without loading the index."""
         try:
             with self.runs_csv.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-                for row in csv.DictReader(fh):
+                for row in csv.DictReader(fh, restval=""):
                     if row.get("request_id") == request_id:
                         return row
         except FileNotFoundError:
@@ -420,10 +420,13 @@ class State:
                 if fh.tell() == 0:
                     writer.writeheader()
                 else:
-                    # End a line that a full disk cut short, or this run would become part of it.
+                    # End a line that a full disk cut short, or this run would become part of it. An open quote
+                    # can also be further up, where an earlier version added runs after it.
                     saved = self.runs_csv.read_bytes()
-                    if not saved.endswith(b"\n"):
-                        fh.write('"\r\n' if saved.count(b'"') % 2 else "\r\n")
+                    if saved.count(b'"') % 2:
+                        fh.write('"\r\n')
+                    elif not saved.endswith(b"\n"):
+                        fh.write("\r\n")
                 writer.writerow({key: row.get(key, "") for key in RUNS_HEADER})
             restrict(self.runs_csv, 0o600)
 
