@@ -1613,7 +1613,7 @@ def cmd_map(args: argparse.Namespace, config: Config, state: State, context: str
     rel = onboard.mapped_key(config, repo.relative_to(config.root).as_posix())
     mapping = config.repos.get(rel)
     previous = mapping.profile if mapping is not None else None
-    updated = onboard.set_mapping(config.config_file, str(repo), args.profile, previous)
+    updated = onboard.set_mapping(config.config_file, str(repo), args.profile, previous, expected_checkout=str(repo))
     # Another command may have moved root to a folder above.
     rel = onboard.mapped_key(updated, repo.relative_to(updated.root).as_posix())
     if previous == args.profile:
