@@ -6575,7 +6575,7 @@ let resolveSecond;
 let calls = 0;
 let DATA = {};
 let runPage = 0, runPageChosen = false;
-const historyQuery = () => "page=0", historyView = () => "page=0";
+const historyQuery = () => "page=0", historyView = () => "page=0", historyAnchor = () => "";
 const withKnownDetails = (data) => data;
 const dot = {classList: {add() {}, remove() {}}};
 const mode = {textContent: ""};
@@ -7131,6 +7131,21 @@ const reply = async (data) => {
   $("f-q").focus();
   await reply(answer([27], 1));
   assert.equal(runPage, 1);
+
+  // An answer that would remove the row focused meanwhile is asked for again, and the action still gets its answer.
+  await (refresh(), reply(answer([30, 29], 0)));
+  for (const item of body.children) item.closest = () => item;
+  const [newest, older] = body.children;
+  older.focus();
+  let settled = false;
+  refresh({afterAction: true}).then(() => { settled = true; });
+  assert.equal(last().anchor, "run-29");
+  newest.focus();
+  await reply(answer([29], 1));
+  assert.deepEqual([body.children[0].dataset.run, last().anchor, settled], ["run-30", "run-30", false]);
+  await reply(answer([31, 30], 0));
+  assert.deepEqual([body.children[1].dataset.run, runPage, settled], ["run-30", 0, true]);
+  $("f-q").focus();
 
   // An open report keeps its opener in view instead of the focused row.
   LOG = {id: "run-9", opener: {id: "report-legacy-run-9"}};

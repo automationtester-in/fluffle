@@ -4362,7 +4362,7 @@ function performRefresh() {
       const waiters = refreshActionWaiters.splice(0);
       const observation = ++settingsObservation;
       const controller = new AbortController();
-      const view = historyView().toString();
+      const view = historyView().toString(), anchor = historyAnchor();
       let deadline;
       try {
         const response = (async () => {
@@ -4376,7 +4376,14 @@ function performRefresh() {
             reject(new Error("dashboard refresh timed out"));
           }, 15000);
         });
-        DATA = withKnownDetails(await Promise.race([response, timedOut]), DATA.attempts);
+        const answer = await Promise.race([response, timedOut]);
+        const kept = historyAnchor();
+        if (kept && kept !== anchor && !answer.runs.some((run) => run.request_id === kept)) {
+          refreshActionWaiters.unshift(...waiters); // focus moved to a run this answer would remove, so ask again
+          refreshRequested = true;
+          continue;
+        }
+        DATA = withKnownDetails(answer, DATA.attempts);
         DATA.settings_observation = observation;
         if (view === historyView().toString()) { // otherwise the person moved on, and the next answer shows it
           runPage = DATA.history.page;
