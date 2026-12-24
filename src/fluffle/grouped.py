@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from fluffle import docker, onboard, policy
-from fluffle.config import Config, ConfigError, resolve_path
+from fluffle.config import Config, ConfigError, contained_path, resolve_path
 from fluffle.request_store import RequestStore
 from fluffle.review import (
     EXIT_INTERRUPTED,
@@ -301,10 +301,14 @@ class GroupedReviews:
             raise ConfigError(f"Could not expand the repository path: {exc}") from None
         if not repo_path.is_absolute():
             repo_path = current.root / repo_path
+        inside = contained_path(current.root, repo_path)
+        if inside is None:
+            raise ConfigError(f"repository must be inside the configured root: {current.root}")
         try:
-            repo_path = resolve_path(repo_path)
+            resolve_path(inside)  # raises on a symlink loop
         except (OSError, RuntimeError) as exc:
             raise ConfigError(f"Could not resolve the repository path: {exc}") from None
+        repo_path = inside
         if expected_checkout is not None and repo_path != Path(expected_checkout):
             raise ConfigError("The selected checkout changed. Check the repository path again before starting.")
         if expected_repository is not None and (
@@ -314,10 +318,7 @@ class GroupedReviews:
             or (expected_repository == "." and repo_path != current.root)
         ):
             raise ConfigError("The saved repository key is invalid. Check the checkout again before starting.")
-        try:
-            repository = repo_path.relative_to(current.root).as_posix()
-        except ValueError:
-            raise ConfigError(f"repository must be inside the configured root: {current.root}") from None
+        repository = repo_path.relative_to(current.root).as_posix()
         if expected_repository is not None and repository != expected_repository:
             raise ConfigError(
                 "The saved repository now points to a different checkout. Check it again before starting."
