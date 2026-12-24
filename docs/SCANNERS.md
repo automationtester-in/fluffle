@@ -71,7 +71,8 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   A live checkout can change during copying. Use a grouped request to freeze inputs.
   Snapshots require POSIX descriptor-relative access and have a 10,000 file and 128 MiB limit.
   The copy is in `scans/` in the state folder, which Docker must already share for reviews.
-  Fluffle deletes it after the checks. The next run deletes any copy that a killed process left.
+  Fluffle deletes it after the checks. The next run of offline checks
+  deletes any copy that a killed process left. If you turn the checks off, delete `scans/` yourself.
 - The [basic image](../tools/offline-checks/README.md) checks Python (Ruff and Bandit),
   shell scripts by extension (ShellCheck), workflow YAML (zizmor) and current files
   for secrets (Gitleaks). [OpenGrep and Semgrep](../tools/pattern-checks/README.md)

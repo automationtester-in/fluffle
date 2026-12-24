@@ -131,7 +131,10 @@ def scan_folder(state: State):
         with file_lock(root / ".lock"):
             for entry in root.glob("scan-*"):
                 # The lock is refused while the owner works, or the folder vanishes as the owner removes it.
-                with suppress(OSError), file_lock(entry / ".lock", timeout=0):
+                with suppress(OSError):
+                    with file_lock(entry / ".lock", timeout=0):
+                        pass
+                    # Release the lock first, because Windows cannot delete an open file.
                     shutil.rmtree(entry, ignore_errors=True)
             # Another process can sweep this folder while it is being removed. The next use removes any rest.
             folder = tempfile.TemporaryDirectory(prefix="scan-", dir=root, ignore_cleanup_errors=True)
@@ -405,15 +408,14 @@ class CheckSet:
                 return results
             with ExitStack() as stack:
                 omitted = []
+                reason = "scan folder unavailable"
                 try:
                     dest = stack.enter_context(scan_folder(state)) / "source"
                     dest.mkdir()
+                    reason = "snapshot unavailable"
                     files = snapshot(repo, dest, include_untracked, omitted)
                 except (OSError, ValueError, subprocess.SubprocessError):
-                    return {
-                        name: results.get(name, {"status": "failed", "reason": "snapshot unavailable"})
-                        for name in policy.images
-                    }
+                    return {name: results.get(name, {"status": "failed", "reason": reason}) for name in policy.images}
                 # Capture the model input before excluding local scanner configuration.
                 patch = None
                 if PATCH_REVIEWERS.intersection(policy.images).difference(results):

@@ -150,7 +150,7 @@ class PolicyTests(unittest.TestCase):
             patch.object(docker, "run_check") as check,
         ):
             row = policy.CheckSet().run(self.plan, self.state, self.repo, None, False)["ruff"]
-        self.assertEqual(row, {"status": "failed", "reason": "snapshot unavailable"})
+        self.assertEqual(row, {"status": "failed", "reason": "scan folder unavailable"})
         check.assert_not_called()
 
     def test_a_scan_folder_in_use_survives_another_run(self):
