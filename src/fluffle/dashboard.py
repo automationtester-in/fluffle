@@ -1369,11 +1369,14 @@ def make_handler(
                 return
             slug = onboard.origin_slug(repo)
             if slug is None:
+                other = onboard.other_origin(repo)
                 self._json(
                     200,
                     {
                         "profile": None,
-                        "reason": "No GitHub origin. Choose a profile.",
+                        "reason": f"The origin is {other.place}. Only GitHub owners are matched. Choose a profile."
+                        if other
+                        else "No GitHub origin. Choose a profile.",
                         "valid": True,
                         "repository": rel,
                         "canonical_path": str(repo),

@@ -1679,6 +1679,7 @@ class OnboardEdgeTests(unittest.TestCase):
             self.assertIsNone(onboard.origin_slug(repo))
         with mock.patch.object(onboard.subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", "")):
             self.assertIsNone(onboard.origin_slug(repo))
+            self.assertIsNone(onboard.other_origin(repo))
 
     def test_ssh_host_resolution_paths(self) -> None:
         self.assertEqual(onboard.resolve_ssh_host("github.com"), "github.com")

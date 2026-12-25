@@ -1866,6 +1866,34 @@ class AddCommandTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("no GitHub 'origin'", cap.errtext)
 
+    def test_an_origin_on_another_host_needs_a_profile(self) -> None:
+        def refused(origin: onboard.OtherOrigin, *options: str) -> str:
+            with (
+                mock.patch.object(onboard, "origin_slug", return_value=None),
+                mock.patch.object(onboard, "other_origin", return_value=origin),
+                mock.patch.object(onboard, "gh_identity", side_effect=AssertionError("GitHub is not involved")),
+            ):
+                rc, cap = run(self.ws.argv("add", str(self.new_repo), "--yes", *options))
+            self.assertEqual(rc, 2)
+            self.assertEqual(self.ws.conf.read_text(encoding="utf-8"), before)
+            return cap.errtext
+
+        before = self.ws.conf.read_text(encoding="utf-8")
+        text = refused(onboard.OtherOrigin("on GitLab, owned by 'team-a'", "team-a"))
+        self.assertIn("'origin' is on GitLab, owned by 'team-a'", text)
+        self.assertIn("--profile team-a`", text)  # a profile of that name exists, so it is suggested
+        self.assertIn("Profiles you have: team-a", text)
+        self.assertIn("--profile NAME`", refused(onboard.OtherOrigin("on GitLab, owned by 'other'", "other")))
+        elsewhere = onboard.OtherOrigin("on git.example.com", None)
+        self.assertIn("--profile NAME`", refused(elsewhere))
+        # A target asked for a new profile is kept; an existing profile keeps its own.
+        self.assertIn("--profile NAME --limit 8`", refused(elsewhere, "--limit", "8"))
+        self.assertIn("--profile team-a`", refused(onboard.OtherOrigin("on GitLab", "team-a"), "--limit", "8"))
+        self.assertNotIn("--profile", refused(elsewhere, "--limit", "0"))
+        self.ws.conf.write_text(before.split("[profiles")[0], encoding="utf-8")
+        before = self.ws.conf.read_text(encoding="utf-8")
+        self.assertIn("A new name creates a profile", refused(onboard.OtherOrigin("on git.example.com", None)))
+
     def test_gh_not_signed_in_needs_a_profile(self) -> None:
         with (
             mock.patch.object(onboard, "origin_slug", return_value=("team-a", "fresh")),
