@@ -253,8 +253,9 @@ In order.
     `docker` group; do not suggest `podman machine start` on Linux.
 13. [x] **One onboarding path.** README quick start, `fluffle setup`'s final hint, and the
     dashboard's first-run screen point to the same next step.
-14. [ ] **Non-GitHub remotes.** Owner detection is GitHub-only (documented in Features). Support
-    GitLab and Bitbucket owner inference or a clear manual path.
+14. [x] **Non-GitHub remotes.** Only GitHub owners are matched to an account (documented in Features).
+    For GitLab, Bitbucket and other hosts, `add` and the dashboard say where `origin` points and how
+    to choose the profile.
 15. [ ] **Host load and stale-lock handling.** On macOS, CodeRabbit can die repeatedly after a
     stale lock, and concurrent reviews can exceed the machine's available resources. Diagnose
     the lock owner and admit reviews against configurable host resource thresholds. AC: when a

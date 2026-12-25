@@ -22,6 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 
 from fluffle.config import (
     BACKUP_DIR_NAME,
@@ -52,6 +53,24 @@ _REMOTE = re.compile(
     r"|https?://(?:[^@/\s]+@)?(?P<host2>[A-Za-z0-9_.-]+)/)"
     r"(?P<owner>[A-Za-z0-9_.-]+)/(?P<name>[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
 )
+
+# Any remote on another host. The path may have more parts than owner/name, because GitLab groups can be nested.
+# One letter before the colon is a host only after a user name; alone it is a Windows drive.
+_HOSTED_REMOTE = re.compile(
+    r"^(?:(?P<scheme>ssh|git|https?)://(?:[^@/\s]*@)?(?P<host1>[A-Za-z0-9_.-]+)(?::\d+)?/"
+    r"|(?:[^@/:\s]+@)?(?P<host2>(?<=@)[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]{2,}):(?!//|:))"
+    r"/?(?P<path>[^\s?#]+)$"
+)
+# Onboarding only ever matches github.com remotes, so every identity query is scoped to that host.
+GITHUB_HOST = "github.com"
+# Hosts whose first path part is the owner: a GitLab user or group, or a Bitbucket workspace.
+_OWNER_HOSTS = {"gitlab.com": "GitLab", "bitbucket.org": "Bitbucket"}
+# The same services over port 443, for networks that block SSH's own port.
+_SSH_443_HOSTS = {
+    "ssh.github.com": GITHUB_HOST,
+    "altssh.gitlab.com": "gitlab.com",
+    "altssh.bitbucket.org": "bitbucket.org",
+}
 
 
 class GhError(RuntimeError):
@@ -96,8 +115,6 @@ class GhIdentity:
 
 
 _ACCOUNT_LINE = re.compile(r"Logged in to \S+ (?:account|as) (\S+)")
-# Onboarding only ever matches github.com remotes, so every identity query is scoped to that host.
-GITHUB_HOST = "github.com"
 
 
 def _gh(args: list[str], *, merge_stderr: bool = False) -> str:
@@ -174,8 +191,46 @@ def parse_github_remote(url: str, resolve_host=resolve_ssh_host) -> tuple[str, s
     return match.group("owner"), match.group("name")
 
 
+class OtherOrigin(NamedTuple):
+    """An 'origin' remote that is not on GitHub: a sentence part saying where it is, and its owner when known."""
+
+    place: str
+    owner: str | None
+
+
+def parse_other_remote(url: str, resolve_host=resolve_ssh_host) -> OtherOrigin | None:
+    """Where a remote that is not on GitHub points, without any sign-in the URL holds. None for GitHub or a path."""
+    match = _HOSTED_REMOTE.match(url.strip())
+    if match is None or "@" in match.group("path"):
+        return None  # an @ this late means a mistyped URL, where a part of a sign-in can stand in the host's place
+    # As in parse_github_remote, only the SSH forms can name an alias.
+    literal = match.group("scheme") not in (None, "ssh")
+    named = match.group("host1") or match.group("host2")
+    host = (named if literal else resolve_host(named)).lower()
+    host = _SSH_443_HOSTS.get(host, host)
+    if host == GITHUB_HOST:
+        return None
+    service = _OWNER_HOSTS.get(host)
+    owner, _, name = match.group("path").partition("/")
+    # A mistyped URL can hold anything here, so only a plain name is repeated.
+    if service is None or not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", owner):
+        return OtherOrigin(f"on {service or host}", None)
+    return OtherOrigin(f"on {service}, owned by '{owner}'", owner)
+
+
 def origin_slug(repo: Path) -> tuple[str, str] | None:
     """(owner, name) of the repository's 'origin' remote on GitHub, if it has one."""
+    url = _origin_url(repo)
+    return None if url is None else parse_github_remote(url)
+
+
+def other_origin(repo: Path) -> OtherOrigin | None:
+    """Where the repository's 'origin' remote is when it is on another host than GitHub."""
+    url = _origin_url(repo)
+    return None if url is None else parse_other_remote(url)
+
+
+def _origin_url(repo: Path) -> str | None:
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), "remote", "get-url", "origin"],
@@ -187,9 +242,7 @@ def origin_slug(repo: Path) -> tuple[str, str] | None:
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
-    if proc.returncode != 0:
-        return None
-    return parse_github_remote(proc.stdout)
+    return proc.stdout if proc.returncode == 0 else None
 
 
 _IDENTITY_CACHE: dict[str, object] = {"at": 0.0, "value": None}
@@ -495,7 +548,7 @@ def _document(config_file: Path) -> tuple[str, dict, Config]:
     return original, load_document(original, config_file), config
 
 
-def _check_limit(limit: object) -> None:
+def check_limit(limit: object) -> None:
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ConfigError("reviews-per-hour must be a positive integer")
 
@@ -515,7 +568,7 @@ def add_profile(
     a save if the file changed after its own check.
     """
     _validate_profile(profile)
-    _check_limit(limit)
+    check_limit(limit)
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
         if profile in config.profiles:
@@ -541,7 +594,7 @@ def set_limit(config_file: Path, profile: str, limit: int) -> tuple[Config, int]
 
     Returns the settings and the target read under the lock, so a caller reports what this change replaced.
     """
-    _check_limit(limit)
+    check_limit(limit)
     with file_lock(config_file.with_name(config_file.name + ".lock")):
         original, doc, config = _document(config_file)
         previous = config.profile(profile).limit
@@ -853,7 +906,7 @@ def already_mapped_message(config: Config, rel: str, profile: str, limit: int, c
         # Refuse what 'profile add' would refuse, rather than print a command that cannot work.
         _validate_profile(profile)
         _refuse_case_twin(config, profile)
-        _check_limit(limit)
+        check_limit(limit)
         commands.insert(0, ["profile", "add", profile, "--limit", str(limit)])
     prefix = command or ["fluffle", "--config", str(config.config_file)]
     steps = ", then ".join(f"`{' '.join(_shell_quote(part) for part in [*prefix, *step])}`" for step in commands)

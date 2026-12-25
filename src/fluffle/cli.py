@@ -73,6 +73,7 @@ from fluffle.state import (
 )
 from fluffle.worker_ssh import SSHWorker
 
+NEW_PROFILE_LIMIT = 3  # hourly target of a new profile when --limit is not given
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
@@ -146,7 +147,9 @@ Put global options before the command. Use fluffle completion --help to enable t
         help="existing or new profile for this repository (default: the repository's GitHub owner, "
         "when gh is signed in to that account or one of its organizations)",
     )
-    p.add_argument("--limit", type=int, default=3, help="hourly target for a new profile (default: %(default)s)")
+    p.add_argument(
+        "--limit", type=int, default=NEW_PROFILE_LIMIT, help="hourly target for a new profile (default: %(default)s)"
+    )
     p.add_argument(
         "-y", "--yes", action="store_true", help="do not ask questions (never moves a repository to another profile)"
     )
@@ -172,7 +175,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     profile_sub = profiles.add_subparsers(dest="profile_action", required=True, metavar="add|set-limit")
     p = profile_sub.add_parser("add", help="add a profile without mapping a repository to it")
     p.add_argument("profile", metavar="NAME", help="new profile name")
-    p.add_argument("--limit", type=int, default=3, help="hourly target (default: %(default)s)")
+    p.add_argument("--limit", type=int, default=NEW_PROFILE_LIMIT, help="hourly target (default: %(default)s)")
     p = profile_sub.add_parser("set-limit", help="change a profile's hourly target")
     p.add_argument("profile", metavar="NAME", help="existing profile name")
     p.add_argument("limit", type=int, metavar="N", help="reviews per hour; use the account's CodeRabbit plan limit")
@@ -1521,14 +1524,32 @@ def _resolve_repo(config: Config, arg: str) -> Path:
     return onboard.resolve_repo(config.root, arg, Path.cwd(), config_file=config.config_file)
 
 
-def _choose_profile(args: argparse.Namespace, repo: Path) -> tuple[str, str]:
-    """The profile to use, and a sentence saying why. Uses GitHub when no --profile is given."""
+def _choose_profile(args: argparse.Namespace, config: Config, repo: Path, command: list[str]) -> tuple[str, str]:
+    """The profile to use, and a sentence saying why. Uses GitHub when no --profile is given.
+
+    ``command`` is fluffle with the global options to keep in a command the person can paste.
+    """
     if args.profile:
         return args.profile, "chosen with --profile"
     slug = onboard.origin_slug(repo)
     if slug is None:
+        other = onboard.other_origin(repo)
+        if other is not None:
+            onboard.check_limit(args.limit)  # rather than print a command that cannot work
+            # The same name on another service can be another person, so a profile is suggested, never chosen.
+            name = other.owner if other.owner in config.profiles else "NAME"
+            step = [*command, "add", str(repo), "--profile", name]
+            if name == "NAME" and args.limit != NEW_PROFILE_LIMIT:
+                step += ["--limit", str(args.limit)]  # only a new profile takes it; an existing one keeps its own
+            step = " ".join(_shell_quote(part) for part in step)
+            known = ", ".join(config.profiles)
+            raise ConfigError(
+                f"this repository's 'origin' is {other.place}. Fluffle matches only GitHub owners to an account, so "
+                f"choose the CodeRabbit profile yourself: `{step}`."
+                + (f" Profiles you have: {known}." if known else " A new name creates a profile.")
+            )
         raise ConfigError(
-            "this repository has no GitHub 'origin' remote, so it cannot be matched to an account. Pass --profile NAME."
+            "this repository has no GitHub 'origin' remote that Fluffle can match to an account. Pass --profile NAME."
         )
     owner = slug[0]
     try:
@@ -1556,7 +1577,7 @@ def cmd_add(args: argparse.Namespace, config: Config, state: State, context: str
     # Moving a repository changes an earlier choice, so only a person at a terminal can agree to it here.
     if move_from is not None and (args.yes or not _has_terminal()):
         raise ConfigError(onboard.already_mapped_message(config, rel, args.profile, args.limit, command))
-    profile, reason = _choose_profile(args, repo)
+    profile, reason = _choose_profile(args, config, repo, command)
     limit = config.profiles[profile].limit if profile in config.profiles else args.limit
 
     table = Table(title="Onboard repository", title_justify="left", show_header=False, box=None)

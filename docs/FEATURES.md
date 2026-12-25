@@ -36,7 +36,11 @@ first-run screen name the same next step, `fluffle add <repo>`.
 | Provider allowance | `fluffle usage PROFILE [--agent]` | CodeRabbit's own allowance and billing-period usage. |
 | Provider commands | `fluffle upstream [--repo REPO] [--write-repo] [--persist-home] PROFILE -- CMD` | Runs an allowlisted CodeRabbit command (for example `auth org`, `usage`, `config`, `pullrequest`) in the runner. `review` and `update` are refused. |
 
-Owner detection works for GitHub remotes only. For any other remote, pass `--profile`.
+Only GitHub owners are matched to an account. For a repository on GitLab, Bitbucket or another host, pass
+`--profile`. Without it, `add` changes nothing, says where `origin` points (with the owner on gitlab.com and
+bitbucket.org) and prints the command to run. The dashboard shows the same reason and lets you choose. A saved
+request keeps only a GitHub origin, so CodeRabbit reviews a saved request from another host without knowing its
+repository.
 
 Every settings command validates the new settings, takes the settings lock, and keeps the previous
 version in `backups/`.

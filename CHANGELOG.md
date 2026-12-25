@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Repositories outside GitHub
+
+- `fluffle add` on a repository whose `origin` is on GitLab, Bitbucket or another host says where it is
+  and prints the command that maps it to a profile you choose. The dashboard gives the same reason.
+
 ### Settings from the command line
 
 - `fluffle map REPO PROFILE` maps a repository to an existing profile or moves it to another one.

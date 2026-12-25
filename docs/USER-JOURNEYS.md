@@ -47,7 +47,8 @@ Result: the dashboard shows the profile, its sign-in state, and the checkout's d
 2. Fluffle reads the GitHub owner of `origin` through `gh` and proposes a profile named after
    it. Confirm, then sign in when asked. With `--yes`, it skips the sign-in and prints the
    command to run.
-3. No GitHub remote, or no matching account: `fluffle add ~/code/app --profile NAME`.
+3. No GitHub remote, or no matching account: `fluffle add ~/code/app --profile NAME`. For a remote on
+   GitLab, Bitbucket or another host, `fluffle add ~/code/app` says so and prints this command.
 
 ### 4. Review the current checkout
 
@@ -159,14 +160,6 @@ state directory and run `fluffle check-config`. Check the policy and latest meas
 when adding a repository. Start reviews normally. If capacity is low, Fluffle explains
 the wait. Stop cancels it. Read the short summary and expand dashboard evidence to
 see findings or missing coverage. Remove an image entry to disable that check.
-
-## Not yet possible
-
-These have no command today. Each is a roadmap item.
-
-| Want | Today | Roadmap |
-| --- | --- | --- |
-| Owner detection for GitLab or Bitbucket | `--profile NAME` | 0.1 item 14 |
 
 ## Planned: more than one provider
 

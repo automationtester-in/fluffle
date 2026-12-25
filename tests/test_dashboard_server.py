@@ -3855,6 +3855,17 @@ class SuggestEndpointTests(unittest.TestCase):
         self.assertIsNone(data["profile"])
         self.assertIn("No GitHub origin", data["reason"])
 
+    def test_repository_with_an_origin_on_another_host(self) -> None:
+        repo = self.ws.add_repo("projects/elsewhere")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+        url = "https://gitlab.com/team/app.git"
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", url], check=True, env=env)
+        data = self.owner_suggestion("projects/elsewhere")
+        self.assertIsNone(data["profile"])
+        self.assertIn("The origin is on GitLab, owned by 'team'", data["reason"])
+        self.assertIn("Choose a profile", data["reason"])
+
     def test_gh_not_signed_in(self) -> None:
         self.ws.add_repo("projects/new")
         with (

@@ -74,6 +74,54 @@ class RemoteParsingTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertIsNone(onboard.parse_github_remote(url, resolve_host=resolve_placeholder))
 
+    def test_remotes_on_other_hosts_say_where_they_are(self) -> None:
+        # Built from parts, so that the personal-data scan does not take a remote for an email address.
+        gitlab, shouted, bitbucket, github = "gitlab.com", "GitLab.com", "bitbucket.org", "github.com"
+        aliases = {"work-lab": "gitlab.com", "g": "gitlab.com", "gh-alias.example": "github.com"}
+        cases = {
+            f"git@{gitlab}:team/app.git": ("on GitLab, owned by 'team'", "team"),
+            "https://gitlab.com/team/sub/app.git": ("on GitLab, owned by 'team'", "team"),
+            "git@work-lab:team/app.git": ("on GitLab, owned by 'team'", "team"),
+            f"ssh://git@{shouted}:22/team/app": ("on GitLab, owned by 'team'", "team"),
+            f"https://alice-example@{bitbucket}/space/app.git": ("on Bitbucket, owned by 'space'", "space"),
+            "git@g:team/app.git": ("on GitLab, owned by 'team'", "team"),
+            f"git@altssh.{gitlab}:team/app.git": ("on GitLab, owned by 'team'", "team"),
+            f"ssh://git@altssh.{bitbucket}:443/space/app.git": ("on Bitbucket, owned by 'space'", "space"),
+            "https://gitlab.com/odd": ("on GitLab", None),
+            "https://gitlab.com///team/app.git": ("on GitLab", None),
+            # Another host may put anything first in the path, such as Bitbucket Server's /scm/.
+            "https://git.example.com:8443/scm/team/app.git": ("on git.example.com", None),
+            "https://work-lab/team/app.git": ("on work-lab", None),  # HTTPS does not use SSH aliases
+        }
+        for url, expected in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(onboard.parse_other_remote(url, lambda host: aliases.get(host, host)), expected)
+        for url in [
+            f"git@{github}:owner/app.git",
+            f"ssh://git@ssh.{github}:443/owner/app.git",
+            "codecommit::us-east-1://profile/app",
+            "git@gh-alias.example:owner/app.git",
+            "/local/path",
+            "../app",
+            "C:/code/app",
+            "file:///srv/app.git",
+            "",
+        ]:
+            with self.subTest(url=url):
+                self.assertIsNone(onboard.parse_other_remote(url, lambda host: aliases.get(host, host)))
+
+    def test_a_sign_in_inside_a_remote_is_not_repeated(self) -> None:
+        gitlab = "gitlab.com"
+        for url in [
+            f"https://alice:pass-word@{gitlab}/team/app",
+            f"https://pass-word@{'git.example.com'}/team/app",
+            f"https://{gitlab}/alice:pass-word@{gitlab}/team/app",  # pasted twice
+            f"pass-word:x-oauth-basic@{gitlab}/team/app",  # without https://
+            f"https://alice:p@pass-word/more@{gitlab}/team/app",  # a password with @ and / in it
+        ]:
+            with self.subTest(url=url):
+                self.assertNotIn("pass-word", str(onboard.parse_other_remote(url, lambda host: host)))
+
     def test_an_ssh_alias_for_github_is_matched(self) -> None:
         # Many people keep a second GitHub account behind an alias such as github-work in ~/.ssh/config.
         self.assertEqual(
