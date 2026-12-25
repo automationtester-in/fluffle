@@ -21,7 +21,7 @@ from threading import Event, Lock
 
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
-from fluffle.gitenv import git_checkout_environment, harden
+from fluffle.gitenv import git_checkout_environment, git_path, harden, quoted_git_path
 from fluffle.state import State, ensure_private_dir, file_lock
 
 _LIMITS = {
@@ -222,7 +222,7 @@ def frozen_diff(
             ["git", *args], cwd=cwd, env=env, input=stdin, capture_output=True, check=True, timeout=30
         ).stdout
 
-    objects = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    objects = quoted_git_path(git_path(repo, "objects", env))
     with tempfile.TemporaryDirectory() as directory:
         git(directory, "init", "--bare", "--template=", "--object-format=" + ("sha1" if len(base) == 40 else "sha256"))
         env.update(GIT_DIR=directory, GIT_WORK_TREE=str(dest), GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)

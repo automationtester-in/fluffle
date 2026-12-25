@@ -76,6 +76,32 @@ class GroupedTests(unittest.TestCase):
             ["git", "-C", str(self.repo), *args], capture_output=True, text=True, check=True
         ).stdout.strip()
 
+    def test_a_request_does_not_save_history_from_another_repository(self) -> None:
+        pointer = self.workspace.root / "projects" / "pointer"
+        pointer.mkdir()
+        (pointer / ".git").write_text(f"gitdir: {self.repo / '.git'}\n", encoding="utf-8")
+        with self.assertRaisesRegex(ConfigError, "does not link back to it.*Nothing was saved"):
+            self.coordinator.create(str(pointer), ["team-a"], base=self.base)
+        self.assertEqual(self.coordinator.store.list(), [])
+
+    def test_a_checkout_whose_metadata_is_swapped_while_saving_saves_nothing(self) -> None:
+        other = self.workspace.root / "projects" / "other"
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(other)], check=True, capture_output=True)
+        save_pack = self.coordinator.store._save_pack
+
+        def swap(*args: object) -> str:
+            digest = save_pack(*args)
+            (self.repo / ".git").rename(self.workspace.base / "moved.git")
+            (other / ".git").rename(self.repo / ".git")  # as valid as the first, with the same HEAD and branch
+            return digest
+
+        with (
+            patch.object(self.coordinator.store, "_save_pack", side_effect=swap),
+            self.assertRaisesRegex(ConfigError, "metadata changed while saving, so no request was saved"),
+        ):
+            self.create()
+        self.assertEqual(self.coordinator.store.list(), [])
+
     def create(self, profiles: list[str] | None = None, *, local: bool = False) -> tuple[dict, list[dict]]:
         return self.coordinator.create(str(self.repo), profiles or ["team-a"], base=self.base, local=local)
 

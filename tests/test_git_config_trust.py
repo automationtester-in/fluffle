@@ -6,6 +6,7 @@ import ast
 import os
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -43,6 +44,95 @@ class GitConfigOverrideTests(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
         self.assertEqual(env["GIT_CONFIG_KEY_0"], "safe.directory")
         self.assertEqual((env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]), ("core.fsmonitor", "false"))
+
+    @unittest.skipIf(os.name == "nt", "the test transport is a shell script")
+    def test_a_checkout_cannot_open_a_transport_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, marker = Path(tmp) / "repo", Path(tmp) / "ran"
+            environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=environment)
+            script = Path(tmp) / "transport"
+            script.write_text(f"#!/bin/sh\n: > '{marker}'\n", encoding="utf-8")
+            script.chmod(0o700)
+            with (repo / ".git" / "config").open("a", encoding="utf-8") as config:
+                config.write('[protocol "ext"]\n\tallow = always\n')
+            command = ["git", "-C", str(repo), "ls-remote", f"ext::{str(script).replace('%', '%%').replace(' ', '% ')}"]
+            open_again = {k: v for k, v in environment.items() if k != "GIT_ALLOW_PROTOCOL"}
+            subprocess.run(command, capture_output=True, env=open_again, timeout=30)
+            self.assertTrue(marker.exists())  # what the checkout could do without the closed list
+            marker.unlink()
+            refused = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=30)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(marker.exists())
+
+    def test_a_pack_index_cannot_name_a_pack_of_another_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            for part in ("AUTHOR", "COMMITTER"):
+                environment |= {f"GIT_{part}_NAME": "A", f"GIT_{part}_EMAIL": "a@example.com"}
+
+            def git(repo: Path, *args: str, env: dict[str, str] = environment) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+
+            other, repo = Path(tmp) / "v", Path(tmp) / "repo"
+            for folder in (other, repo):
+                folder.mkdir()
+                git(folder, "init", "-q")
+            git(other, "commit", "-q", "--allow-empty", "-m", "private")
+            secret = git(other, "rev-parse", "HEAD").stdout.strip()
+            git(other, "repack", "-q", "-a", "-d")
+            theirs, ours = (folder / ".git" / "objects" / "pack" for folder in (other, repo))
+            pack = next(theirs.glob("*.pack"))
+            for suffix in (".pack", ".idx"):
+                shutil.copy(pack.with_suffix(suffix), ours / f"{pack.stem}{suffix}")
+            git(repo, "multi-pack-index", "write")
+            # Replace the pack's name in the index by a path of the same length that leads to the other repository.
+            name = f"{pack.stem}.idx"
+            path = "../../../../v/.git/objects/pack/"
+            short = "p" * (len(name) - len(path) - len(".idx"))
+            index = ours / "multi-pack-index"
+            index.chmod(0o600)
+            index.write_bytes(index.read_bytes().replace(name.encode(), f"{path}{short}.idx".encode()))
+            for suffix in (".pack", ".idx"):
+                (ours / f"{pack.stem}{suffix}").unlink()
+                pack.with_suffix(suffix).rename(theirs / f"{short}{suffix}")
+            weaker = gitenv.with_git_config(environment, [("core.multiPackIndex", "true")])
+            self.assertIn("private", git(repo, "cat-file", "-p", secret, env=weaker).stdout)  # what Git would do
+            self.assertNotEqual(git(repo, "cat-file", "-p", secret).returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow these names")
+    def test_a_path_in_a_list_for_git_stays_one_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+
+            def git(repo: Path, *args: str, env: dict[str, str] = environment) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+
+            def blob(repo: Path, text: str) -> str:
+                repo.mkdir(parents=True)
+                git(repo, "init", "-q")
+                (repo / "file").write_text(text, encoding="utf-8")
+                return git(repo, "hash-object", "-w", "file").stdout.strip()
+
+            secret = blob(root / "other", "private")
+            reader = root / "reader"
+            blob(reader, "nothing")
+            other = root / "other" / ".git" / "objects"
+            # Read as a list, each name also gives the other repository's folder as an entry of its own.
+            for number, name in enumerate((f"a\n{other}\n", f"b:{other}:", 'say "hi" \\ Zoë \r')):
+                with self.subTest(name):
+                    repo = root / f"{number}{name}" / "repo"
+                    own = blob(repo, f"own {number}")
+                    objects = gitenv.git_path(repo, "objects", environment)
+                    self.assertTrue(os.path.samefile(objects, repo / ".git" / "objects"))
+                    quoted = gitenv.quoted_git_path(objects)
+                    listed = {**environment, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoted}
+                    alternates = reader / ".git" / "objects" / "info" / "alternates"
+                    for env, content in ((listed, b""), (environment, os.fsencode(quoted) + b"\n")):
+                        alternates.write_bytes(content)
+                        self.assertEqual(git(reader, "cat-file", "-p", own, env=env).stdout, f"own {number}")
+                        self.assertNotEqual(git(reader, "cat-file", "-p", secret, env=env).returncode, 0)
 
     def test_an_unusable_inherited_count_starts_over(self) -> None:
         for count in ("bogus", "-3", ""):

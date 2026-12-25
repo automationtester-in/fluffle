@@ -412,6 +412,16 @@ class WorkerServiceTests(unittest.TestCase):
         fetched = self.service.handle(fetch)
         self.assertEqual(set(fetched["artifacts"]), {"report.txt", "run.log", "evidence.json"})
         self.assertEqual(base64.b64decode(fetched["artifacts"]["report.txt"]), b"report")
+        # The review's container can write its report folder. A link there must not hand out another file.
+        report = profile_reports / f"{attempt_id}.txt"
+        if os.name != "nt":  # the worker runs on Linux only, and links on Windows need extra rights
+            report.unlink()
+            report.symlink_to(profile_reports / "run-001.txt")
+            self.assertEqual(set(self.service.handle(fetch)["artifacts"]), {"run.log", "evidence.json"})
+            with self.assertRaises(OSError):  # also when the link appears after the check
+                worker._open_without_links(str(report), os.O_RDONLY)
+            report.unlink()
+            report.write_text("report", encoding="utf-8")
         with patch("fluffle.worker._MAX_FETCH_BYTES", 5):
             with self.assertRaisesRegex(ConfigError, "safe transfer limit"):
                 self.service.handle({"op": "fetch", "worker_id": "worker-a", "run_id": "run-001"})

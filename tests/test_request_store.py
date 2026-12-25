@@ -59,12 +59,14 @@ class WindowsFileBusyRetryTests(unittest.TestCase):
 
 
 def git(path: Path, *args: str, check: bool = True) -> str:
+    # The tests build their repositories by cloning local ones, which Fluffle itself never does.
+    allowed = {"GIT_ALLOW_PROTOCOL": "file"} if {"clone", "submodule"} & set(args) else {}
     return subprocess.run(
         ["git", "-C", str(path), "-c", "commit.gpgsign=false", *args],
         check=check,
         capture_output=True,
         text=True,
-        env={**git_checkout_environment(), "GIT_CONFIG_NOSYSTEM": "1"},
+        env={**git_checkout_environment(), "GIT_CONFIG_NOSYSTEM": "1", **allowed},
     ).stdout.strip()
 
 
@@ -508,6 +510,22 @@ class RequestStoreTests(unittest.TestCase):
         self.assertEqual(after, before)
         with self.store.materialize(request["id"]) as restored:
             self.assertEqual((restored / "tracked.txt").read_text(), "linked edit\n")
+
+    def test_a_git_that_cannot_name_its_files_saves_nothing(self) -> None:
+        late = subprocess.TimeoutExpired("git", 60)
+        with patch.object(request_store, "git_path", side_effect=late):
+            with self.assertRaisesRegex(ConfigError, "could not read repository for review request"):
+                self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        self.assertEqual(self.store.list(), [])
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow these names")
+    def test_local_edits_are_saved_from_a_folder_with_an_unusual_name(self) -> None:
+        unusual = self.root / 'a "b" \\ c: Zoë '
+        git(self.repo, "clone", "-q", str(self.repo), str(unusual))
+        (unusual / "tracked.txt").write_text("unusual edit\n", encoding="utf-8", newline="\n")
+        request = self.store.create(unusual, "example/repo", base="HEAD", local=True)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_text(), "unusual edit\n")
 
     def test_patch_uses_explicit_unified_context(self) -> None:
         git(self.repo, "config", "diff.context", "0")

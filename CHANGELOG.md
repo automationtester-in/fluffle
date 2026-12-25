@@ -33,6 +33,21 @@
   another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
   and a repository outside the root or a missing root folder points to `fluffle root set`.
 
+### Checkouts and workers
+
+- Git calls in a reviewed checkout allow no transport at all, whatever the checkout's settings say.
+- A `.git` file that names a separate Git directory is accepted only when that directory is inside the
+  root folder and belongs to the checkout. A `.git` file naming another repository, a bare repository or a
+  submodule of another checkout is refused, also when saving a request. Linked worktrees work as before,
+  but metadata outside the repository's own `worktrees` folder is refused.
+- Git metadata that can take its history or files from another place is refused, for an ordinary checkout,
+  a linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`,
+  `info`, `lfs` and `modules`), a symbolic ref outside `refs/`, a `commondir` file, a `core.worktree` or
+  `extensions.refStorage` that names another folder, or shared objects (`objects/info/alternates`). The
+  message says what is allowed. No request is saved when the metadata changes while saving it.
+- Local edits can be saved from a folder whose name has quotes, colons or letters outside the system's code page.
+- A remote worker returns only regular result files, never the target of a link.
+
 ### Saved review requests
 
 - `fluffle request show` and `fluffle request list` print tables. **Scripts that read their JSON must

@@ -141,9 +141,9 @@ class WorktreeTests(unittest.TestCase):
             _git_init(main, commit=True)
             wt = Path(tmp) / "wt"
             subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
-            common = git_common_dir(wt)
+            common = git_common_dir(wt, Path(tmp))
             self.assertEqual(common.resolve(), (main / ".git").resolve())
-            self.assertIsNone(git_common_dir(main))
+            self.assertIsNone(git_common_dir(main, Path(tmp)))
             cmd = docker.review_command(
                 context=None,
                 image="img",
@@ -569,6 +569,20 @@ class BasePreflightTests(unittest.TestCase):
             mock.patch.object(docker, "run_container") as run,
         ):
             with self.assertRaisesRegex(ConfigError, "no longer usable"):
+                self.call()
+        run.assert_not_called()
+
+    def test_another_valid_git_directory_that_replaces_the_real_one_is_refused(self) -> None:
+        def swap_git_directory(*_args: object, **_kwargs: object) -> None:
+            shutil.copytree(self.fx.repo / ".git", self.fx.code / "twin.git")
+            (self.fx.repo / ".git").rename(self.fx.code / "first.git")
+            (self.fx.code / "twin.git").rename(self.fx.repo / ".git")  # same path, same HEAD, another folder
+
+        with (
+            mock.patch.object(docker, "build_image", side_effect=swap_git_directory),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
                 self.call()
         run.assert_not_called()
 

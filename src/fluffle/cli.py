@@ -659,15 +659,11 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
     if repo is not None:
         review.reject_state_inside_checkout(state, repo)
     # Decide the metadata mount once, before the image build, so a change during the build cannot silently drop it.
-    common_dir = None
+    admission = None
     if repo is not None:
-        admission = review.admit_metadata(repo)
+        admission = review.admit_metadata(repo, config.root)
         if not admission.usable:
-            raise ConfigError(
-                f"'{args.repo}' has Git metadata that does not link back to it. Run `git worktree repair` in a "
-                "linked worktree, or use the main checkout. No container was started."
-            )
-        common_dir = admission.mount
+            raise ConfigError(f"{review.metadata_problem(args.repo, config.root)} No container was started.")
     state.ensure_profile(args.profile)
     writable_home = args.persist_home or upstream_args[:2] in (
         ["auth", "login"],
@@ -678,8 +674,8 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
     # The checkout is read again after the build. A replacement at the same path during the build would
     # otherwise bind the metadata that was decided before it.
     if repo is not None:
-        after = review.admit_metadata(repo)
-        if not after.usable or after.mount != common_dir:
+        after = review.admit_metadata(repo, config.root)
+        if not after.usable or after != admission:
             raise ConfigError(
                 f"'{args.repo}' changed while its runner image was being built. Start the command again. "
                 "No container was started."
@@ -692,7 +688,7 @@ def cmd_upstream(args: argparse.Namespace, config: Config, state: State, context
         write_repo=args.write_repo,
         writable_home=writable_home,
         upstream_args=upstream_args,
-        common_dir=common_dir,
+        common_dir=admission.mount if admission else None,
         limits=config.runner_limits,
     )
     return docker.run_container(cmd)
@@ -1177,6 +1173,9 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
         repo = _resolve_repo(config, args.repo)
         if not repo.is_relative_to(config.root):
             raise ConfigError("Choose a repository inside the configured root.")
+        admission = review.admit_metadata(repo, config.root)
+        if not admission.usable:
+            raise ConfigError(f"{review.metadata_problem(args.repo, config.root)} Nothing was saved.")
         request = RequestStore(state).create(
             repo,
             onboard.repository_key(config, repo),
@@ -1184,6 +1183,7 @@ def cmd_worker(args: argparse.Namespace, config: Config, state: State, context: 
             local=args.uncommitted,
             include_untracked=args.include_untracked,
             github_account=_github_login() if args.record_github_account else None,
+            still_admitted=lambda: review.admit_metadata(repo, config.root) == admission,
         )
         print(json.dumps({"request_id": request["id"], "run_id": worker_client.run_id()}, sort_keys=True))
         return EXIT_OK

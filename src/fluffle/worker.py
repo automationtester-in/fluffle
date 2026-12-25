@@ -68,6 +68,10 @@ def input_digest(profile: str, metadata: dict[str, Any], pack: bytes, patch: byt
     return hashlib.sha256(prefix.encode("utf-8") + b"\0" + pack + b"\0" + patch).hexdigest()
 
 
+def _open_without_links(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+
+
 def _sync_directory(path: Path) -> None:
     if os.name == "nt":  # pragma: no cover - Windows cannot fsync a directory with os.open
         return
@@ -529,8 +533,9 @@ class WorkerService:
         }
         total = 0
         for name, path in artifact_paths.items():
-            if path.is_file():
-                with path.open("rb") as artifact:
+            # A review's container can write its report folder, so a link there must not reach another file.
+            if path.is_file() and not path.is_symlink():
+                with open(path, "rb", opener=_open_without_links) as artifact:
                     content = artifact.read(_MAX_FETCH_BYTES - total + 1)
                 if len(content) > _MAX_FETCH_BYTES - total:
                     raise ConfigError(

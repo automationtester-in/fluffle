@@ -81,6 +81,7 @@ harden_git() {
   add_git_config core.sshCommand ssh
   add_git_config credential.helper ''
   add_git_config gc.auto 0
+  add_git_config core.multiPackIndex false
   add_git_config maintenance.auto false
   # Nothing here signs or checks signatures, so a signature in `git log` starts no program.
   add_git_config log.showSignature false

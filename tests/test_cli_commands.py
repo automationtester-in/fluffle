@@ -358,6 +358,19 @@ class ParsingTests(unittest.TestCase):
         self.assertIn("changed while its runner image was being built", output.errtext)
         launch.assert_not_called()
 
+    def test_upstream_refuses_another_valid_git_folder_at_the_same_path(self) -> None:
+        ws = Workspace(self)
+        first, second = (review.MetadataAdmission(True, None, (1, number)) for number in (10, 11))
+        with (
+            mock.patch.object(review, "admit_metadata", side_effect=[first, second]),
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as launch,
+        ):
+            rc, output = run(ws.argv("upstream", "--repo", "projects/app", "team-a", "--", "code", "show"))
+        self.assertNotEqual(rc, 0)
+        self.assertIn("changed while its runner image was being built", output.errtext)
+        launch.assert_not_called()
+
     def test_upstream_passes_arguments_and_exit_status_without_wrapper_output(self) -> None:
         ws = Workspace(self)
         upstream = ["code", "show", "task-example", "--", "review", "--help", "argument with spaces"]
@@ -3004,6 +3017,22 @@ class ArchiveWorkerCommandTests(unittest.TestCase):
             self.assertEqual(run([*argv, "--uncommitted", "--record-github-account"])[0], 2)
             with mock.patch.object(cli, "_resolve_repo", return_value=self.ws.base):
                 self.assertEqual(run([*argv, "--uncommitted"])[0], 2)
+
+    def test_worker_prepare_holds_a_checkout_to_the_same_metadata_rule(self) -> None:
+        argv = self.ws.argv("worker", "prepare", "projects/app", "--uncommitted")
+        first, second = (review.MetadataAdmission(True, None, (1, number)) for number in (10, 11))
+        with mock.patch.object(cli, "RequestStore") as store:
+            store.return_value.create.return_value = {"id": "req-example"}
+            with mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(False, None)):
+                rc, output = run(argv)
+            self.assertEqual(rc, 2)
+            self.assertIn("Nothing was saved", output.errtext)
+            store.return_value.create.assert_not_called()
+            with mock.patch.object(review, "admit_metadata", side_effect=[first, first, second]):
+                self.assertEqual(run(argv)[0], 0)
+                still_admitted = store.return_value.create.call_args.kwargs["still_admitted"]
+                self.assertTrue(still_admitted())
+                self.assertFalse(still_admitted())
 
     def test_worker_routes_submit_and_status(self) -> None:
         with (
