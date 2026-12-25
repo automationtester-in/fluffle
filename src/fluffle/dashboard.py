@@ -1376,7 +1376,7 @@ def make_handler(
                         "profile": None,
                         "reason": f"The origin is {other.place}. Only GitHub owners are matched. Choose a profile."
                         if other
-                        else "No GitHub origin. Choose a profile.",
+                        else "No GitHub origin that Fluffle can match. Choose a profile.",
                         "valid": True,
                         "repository": rel,
                         "canonical_path": str(repo),

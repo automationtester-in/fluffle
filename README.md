@@ -578,7 +578,7 @@ for building and verifying distributions before publishing.
 
 ## Troubleshooting
 
-- **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`.
+- **Docker unavailable, or doctor shows the daemon as FAIL:** start Docker Desktop or Colima, then retry. For Colima, choose its context with `--docker-context colima-<profile>`. After a crash, Colima can refuse to start because its disk is still marked as in use. `fluffle setup --check` then names the disk and prints the command that clears the mark. Fluffle never clears it for you.
 - **`bind source path does not exist`:** the state directory or repository is not under a path the Docker engine shares. Move them under a shared folder, or change the Colima mount.
 - **Profile not signed in (exit 78):** run `fluffle login <profile>` and finish the browser flow, or pass a current key with `--api-key-file`.
 - **CodeRabbit plan limit (exit 76):** CodeRabbit refused the review. `fluffle list` and the dashboard show the reset time when CodeRabbit reports it. Wait for the reset; CodeRabbit's limit applies to the account.

@@ -224,7 +224,10 @@ def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
                 if exc.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
                 if time.monotonic() >= deadline:
-                    raise TimeoutError(f"timed out waiting for lock {path.name}") from None
+                    raise TimeoutError(
+                        f"timed out waiting for lock {path.name}. Another process still holds it, and the system "
+                        "frees it when that process ends. Do not delete the file."
+                    ) from None
                 time.sleep(0.1)
         yield
     finally:
