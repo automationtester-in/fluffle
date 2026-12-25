@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import shlex
 import shutil
 import subprocess  # nosec B404 - runs only install and start commands the person approved
 import sys
@@ -10,6 +12,7 @@ from pathlib import Path
 
 from fluffle import docker, gitenv
 from fluffle.config import SETTINGS_FILE_NAME, legacy_settings
+from fluffle.state import pid_alive
 
 Which = Callable[[str], str | None]
 Ask = Callable[[str], bool]
@@ -92,6 +95,45 @@ def linux_start_after_install(install: list[str] | None) -> list[str] | None:
     if install is None:
         return None
     return list(DOCKER_SERVICE_START if "apt-get" in install else PODMAN_SOCKET_START)
+
+
+def lima_home() -> Path:
+    """Where Colima keeps its virtual machines: the first of its possible folders that holds disks."""
+    home, places = Path.home(), []
+    if chosen := os.environ.get("LIMA_HOME"):
+        places.append(Path(chosen))
+    if chosen := os.environ.get("COLIMA_HOME"):
+        places.append(Path(chosen) / "_lima")
+    places.append(home / ".colima" / "_lima")
+    places.append(Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "colima" / "_lima")
+    return next((place for place in places if (place / "_disks").is_dir()), home / ".colima" / "_lima")
+
+
+def _vm_running(instance: Path) -> bool:
+    """True when a process of this Lima virtual machine runs, or when that cannot be told."""
+    for file in instance.glob("*.pid"):  # the host agent's, and one named after the kind of machine
+        try:
+            if pid_alive(int(file.read_text(encoding="ascii"))):
+                return True
+        except (OSError, ValueError, OverflowError):
+            return True
+    return False
+
+
+def stale_disk_locks(home: Path) -> list[tuple[str, str]]:
+    """(disk, virtual machine) for every disk that Lima marks as in use by a machine with no running process.
+
+    Lima leaves this mark behind when the machine is killed, and may then refuse to start it.
+    """
+    found = []
+    for mark in sorted(home.glob("_disks/*/in_use_by")):
+        try:
+            instance = mark.parent / os.readlink(mark)
+        except OSError:
+            continue
+        if not _vm_running(instance):
+            found.append((mark.parent.name, instance.name))
+    return found
 
 
 def run_setup(
@@ -204,6 +246,14 @@ def run_setup(
             ready = False
     if running:
         out(f"[PASS] Docker daemon {detail}")
+    elif which("colima"):
+        for disk, machine in stale_disk_locks(lima_home()):
+            out(
+                f"[INFO] Disk '{disk}' is marked as in use by the Colima machine '{machine}', but no process of that "
+                f"machine is running. Fluffle does not remove this mark. If Colima says the disk is in use, check with "
+                f"`colima list` that the machine is stopped, then run: "
+                f"LIMA_HOME={shlex.quote(str(lima_home()))} limactl disk unlock {shlex.quote(disk)}"
+            )
     if linux and not running and not which("podman"):
         # Podman runs rootless and needs no group; Docker needs one for a user who is not root.
         out(DOCKER_GROUP_HINT)

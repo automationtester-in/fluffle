@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import subprocess
 import sys
@@ -14,10 +15,11 @@ from threading import Event
 from urllib.parse import unquote
 
 from . import docker
-from .state import ensure_private_dir, file_lock
+from .state import ensure_private_dir, file_lock, pid_alive, process_started
 
 POLL_SECONDS = 0.25
 PROBE_TIMEOUT_SECONDS = 2.0
+_LOOK_AGAIN_POLLS = 20  # look at the holders of the slots again about every five seconds
 
 
 def host_resources() -> dict[str, float | int | None]:
@@ -82,6 +84,28 @@ def _wait_reason(cpu: float | None, memory: int | None, max_cpu: int, min_free_m
     return " and ".join(reasons) if reasons else "parallel review limit"
 
 
+def _slot_owner(root: Path, index: int) -> int | None:
+    """The Fluffle process that holds a taken slot, by its own record, or None when it cannot be recognized."""
+    try:
+        record = (root / f"admission-{index}.owner").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    pid, _, started = record.partition("\n")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", pid) or not pid_alive(int(pid)):
+        return None
+    # When the system cannot tell the start time, then or now, the process ID alone has to do.
+    return int(pid) if not started or process_started(int(pid)) in (None, started) else None
+
+
+def _unrecognized_advice(root: Path, slots: set[int]) -> str:
+    locks = " and ".join(str(root / f"admission-{index}.lock") for index in sorted(slots))
+    return (
+        f" A process that Fluffle does not recognize holds {locks}. Fluffle never removes such a lock. The system "
+        "frees it when that process ends, so find the process (on macOS and Linux with `lsof FILE`) instead of "
+        "deleting the file."
+    )
+
+
 @contextmanager
 def admit(
     root: Path,
@@ -92,14 +116,27 @@ def admit(
 ) -> Iterator[Path | None]:
     """Yield a locked slot's scanner marker path, or None on cancellation."""
     ensure_private_dir(root)
-    announced = False
+    announced: set[str] = set()
+    full_polls = 0  # how often every slot was taken
+    suspects: set[int] = set()  # slots whose holder was not recognized at the last look
+    me = f"{os.getpid()}\n{process_started(os.getpid()) or ''}"
+    owner = root  # set with every slot taken below
     entered = None
     held = None
+
+    def release() -> None:
+        # The record goes first: once the lock is free, the file belongs to the next holder.
+        with contextlib.suppress(OSError):
+            owner.unlink(missing_ok=True)
+        held.__exit__(None, None, None)
+
     try:
         while True:
             if cancellation is not None and cancellation.is_set():
                 break
-            reason = "parallel review limit"
+            key = reason = "parallel review limit"
+            advice = ""
+            busy = 0
             for index in range(max_parallel):
                 if cancellation is not None and cancellation.is_set():
                     break
@@ -107,16 +144,20 @@ def admit(
                 try:
                     candidate.__enter__()
                 except TimeoutError:
+                    busy += 1
                     continue
                 held = candidate
+                owner = root / f"admission-{index}.owner"
+                with contextlib.suppress(OSError):  # the record only explains a wait; the lock is what counts
+                    owner.write_text(me, encoding="utf-8")
                 marker = root / f"admission-{index}.scanner"
                 if marker.exists():
                     # A record without a socket means the standard one.
                     name, _, host = marker.read_text(encoding="ascii").partition("\n")
                     host = unquote(host) or docker.DEFAULT_SCANNER_HOST
                     if not docker.remove_scanner(name, host):
-                        reason = f"scanner cleanup on the Docker daemon at {host}"
-                        held.__exit__(None, None, None)
+                        key = reason = f"scanner cleanup on the Docker daemon at {host}"
+                        release()
                         held = None
                         continue
                     marker.unlink()
@@ -134,12 +175,27 @@ def admit(
                 if cpu_ok and memory_ok:
                     entered = marker
                     break
-                held.__exit__(None, None, None)
+                release()
                 held = None
-                reason = _wait_reason(cpu, memory, max_cpu, min_free_mb)
-            if not announced:
-                print(f"Waiting for {reason} before starting review...", file=sys.stderr, flush=True)
-                announced = True
+                key = reason = _wait_reason(cpu, memory, max_cpu, min_free_mb)
+            elif busy == max_parallel:
+                key = ""
+                if full_polls == 1 or full_polls % _LOOK_AGAIN_POLLS == 0:
+                    owners = [_slot_owner(root, index) for index in range(max_parallel)]
+                    unrecognized = {index for index, pid in enumerate(owners) if pid is None}
+                    # A new holder writes its record just after it takes the lock, so one look is not enough.
+                    lasting, suspects = unrecognized & suspects, unrecognized
+                    if known := ", ".join(str(pid) for pid in dict.fromkeys(owners) if pid is not None):
+                        reason += f" (in use by Fluffle process {known})"
+                    if lasting:
+                        key, advice = "unrecognized lock", _unrecognized_advice(root, lasting)
+                    elif full_polls or not unrecognized:
+                        key = "parallel review limit"
+                full_polls += 1
+            # Name each limiting resource once: a wait can start on memory and go on because of the CPU.
+            if key and key not in announced:
+                print(f"Waiting for {reason} before starting review...{advice}", file=sys.stderr, flush=True)
+                announced.add(key)
             if cancellation is not None:
                 cancellation.wait(POLL_SECONDS)
             else:
@@ -148,4 +204,4 @@ def admit(
     finally:
         if held is not None:
             with contextlib.suppress(OSError):
-                held.__exit__(None, None, None)
+                release()

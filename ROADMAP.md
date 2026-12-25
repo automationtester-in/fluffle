@@ -256,7 +256,7 @@ In order.
 14. [x] **Non-GitHub remotes.** Only GitHub owners are matched to an account (documented in Features).
     For GitLab, Bitbucket and other hosts, `add` and the dashboard say where `origin` points and how
     to choose the profile.
-15. [ ] **Host load and stale-lock handling.** On macOS, CodeRabbit can die repeatedly after a
+15. [x] **Host load and stale-lock handling.** On macOS, CodeRabbit can die repeatedly after a
     stale lock, and concurrent reviews can exceed the machine's available resources. Diagnose
     the lock owner and admit reviews against configurable host resource thresholds. AC: when a
     configured threshold is unmet, a review waits with a message naming the limiting resource;

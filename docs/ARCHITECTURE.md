@@ -69,7 +69,7 @@ Only `--write-repo` makes the selected repository writable.
 | `onboard.py` | GitHub identity, remote parsing, settings writes | `gh` is the only source of identity. A write is validated first, then the previous file is copied to a new timestamped file in `backups/` before the settings are replaced; the backup is removed again only if the settings provably did not change. `add`, `map`, `unmap`, `profile`, `root set` and the dashboard all save through this path. |
 | `policy.py` | private review policy (`reviewers.toml`), snapshots, frozen diffs, `CheckSet` | Optional and advisory. Images must be pinned by ID; repository-supplied commands are rejected. |
 | `scanners.py` | fixed arguments and output parsers per optional scanner | Findings are normalized to path, line and rule; unparseable output is a failed check, not a pass. |
-| `admission.py` | cross-process admission against CPU and free memory | Explains each wait and resumes when capacity returns. |
+| `admission.py` | cross-process admission against CPU and free memory | Explains each wait, names the processes that hold the slots (`admission-N.owner`), and resumes when capacity returns. Never removes a lock. |
 | `archive.py` | `fluffle archive` export, verify, show, restore | Manifest with size and SHA-256 per file; optional `age` encryption; no credentials or live state. |
 | `retention.py` | `fluffle prune` | Holds the transition and request-store locks while deleting; never follows symlinks; history rows stay. |
 | `worker.py`, `worker_client.py`, `worker_ssh.py` | remote Docker worker pilot | The SSH transport passes one bounded JSON envelope; the worker chooses every command and mount. |

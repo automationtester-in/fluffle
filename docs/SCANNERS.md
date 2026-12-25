@@ -117,6 +117,14 @@ run again without repeating successful checks. The default limits above apply ac
 Before each launch Fluffle waits for a slot (1–16), CPU below the threshold (1–100%)
 and available memory at least the configured minimum (0–1048576 MiB). Linux and macOS
 probes are best effort. Missing probes leave the other limits in effect.
+To limit reviews without any offline check, keep the limits and leave out `[images]`.
+
+While it waits, Fluffle names what is missing: `host CPU`, `available memory` or the parallel review
+limit. Each reason is printed once, and the review goes on when the limit is met. When every slot is in
+use, it names the Fluffle processes that hold them. A slot is an operating system lock, freed as soon as its process
+ends, so a leftover `admission-N.lock` file blocks nothing. If a process that Fluffle does not recognize holds
+the lock, Fluffle says so, names the file and keeps waiting. It never removes such a lock.
+
 Standalone reviews appear as waiting during checks and capacity waits. The CLI
 and dashboard acknowledge cancellation before CodeRabbit launches. Stop cancels a
 wait, including a wait for another profile to finish shared checks. Stopping a

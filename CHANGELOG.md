@@ -7,6 +7,14 @@
 - `fluffle add` on a repository whose `origin` is on GitLab, Bitbucket or another host says where it is
   and prints the command that maps it to a profile you choose. The dashboard gives the same reason.
 
+### Waiting for the machine
+
+- A review that waits for the machine names each limiting resource, also when it changes during the wait.
+  When all review slots are in use, it names the Fluffle processes that hold them. A lock held by a process
+  Fluffle does not recognize is explained and never removed.
+- `fluffle setup` explains a Colima disk that is still marked as in use after its machine was killed, and
+  prints the command that clears the mark.
+
 ### Settings from the command line
 
 - `fluffle map REPO PROFILE` maps a repository to an existing profile or moves it to another one.

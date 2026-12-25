@@ -136,6 +136,30 @@ class RuntimeStartCommandTests(unittest.TestCase):
         self.assertEqual(setup.DOCKER_SERVICE_START, ["sudo", "systemctl", "enable", "--now", "docker"])
 
 
+class LimaHomeTests(unittest.TestCase):
+    def test_the_first_colima_folder_that_holds_disks_is_used(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            chosen = {
+                "LIMA_HOME": str(home / "vms"),
+                "COLIMA_HOME": str(home / "srv"),
+                "XDG_CONFIG_HOME": str(home / "xdg"),
+            }
+
+            def found(**environment: str) -> str:
+                with mock.patch.dict(setup.os.environ, environment, clear=True):
+                    return setup.lima_home().relative_to(home).as_posix()
+
+            with mock.patch.object(setup.Path, "home", return_value=home):
+                self.assertEqual(found(**chosen), ".colima/_lima")  # nothing exists yet
+                # From the last choice to the first: each new folder takes over from the ones after it.
+                (home / ".config" / "colima" / "_lima" / "_disks").mkdir(parents=True)
+                self.assertEqual(found(), ".config/colima/_lima")
+                for folder in ("xdg/colima/_lima", ".colima/_lima", "srv/_lima", "vms"):
+                    (home / folder / "_disks").mkdir(parents=True)
+                    self.assertEqual(found(**chosen), folder)
+
+
 class DockerServiceInstalledTests(unittest.TestCase):
     def test_finds_a_unit_file_in_any_known_folder(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,6 +205,7 @@ class RunSetupTests(unittest.TestCase):
         self.build_image = self._patch("fluffle.setup.docker.build_image", return_value=None)
         self.service_installed = self._patch("fluffle.setup.docker_service_installed", return_value=True)
         self.git_version = self._patch("fluffle.setup.gitenv.git_version", return_value=(2, 53))
+        self._patch("fluffle.setup.lima_home", return_value=self.base / "no-lima")
 
     def _patch(self, target: str, **kwargs: object) -> mock.MagicMock:
         patcher = mock.patch(target, **kwargs)
@@ -427,6 +452,37 @@ class RunSetupTests(unittest.TestCase):
         self.assertEqual(self.check_daemon.call_count, 1)
         self.assertLine("[FAIL] `colima start` did not finish successfully.")
         self.build_image.assert_not_called()
+
+    def test_a_stale_colima_disk_mark_is_explained_and_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "with space" / "_lima"
+            for machine in ("killed", "running", "krunkit", "unclear"):
+                (home / "_disks" / machine).mkdir(parents=True)
+                (home / machine).mkdir()
+                try:
+                    (home / "_disks" / machine / "in_use_by").symlink_to(home / machine, target_is_directory=True)
+                except OSError as exc:
+                    self.skipTest(f"this system cannot create the test symlink: {exc}")
+            (home / "_disks" / "odd").mkdir()
+            (home / "_disks" / "odd" / "in_use_by").write_text("not a link", encoding="utf-8")
+            (home / "killed" / "vz.pid").write_text("111\n", encoding="ascii")
+            (home / "running" / "ha.pid").write_text("222\n", encoding="ascii")
+            (home / "krunkit" / "krunkit.pid").write_text("222\n", encoding="ascii")
+            (home / "unclear" / "ha.pid").write_text("no number", encoding="ascii")
+            self.check_daemon.return_value = (False, "down")
+            with (
+                mock.patch.object(setup, "lima_home", return_value=home),
+                mock.patch.object(setup, "pid_alive", side_effect=lambda pid: pid == 222),
+            ):
+                self.assertEqual(setup.stale_disk_locks(home), [("killed", "killed")])
+                self.assertFalse(self.run_setup(which=tools("git", "docker", "colima"), check_only=True))
+            told = [line for line in self.lines if "marked as in use" in line]
+            self.assertEqual(len(told), 1)
+            self.assertIn("Disk 'killed'", told[0])
+            self.assertIn("limactl disk unlock killed", told[0])
+            self.assertIn(f"LIMA_HOME='{home}'", told[0])
+            self.assertTrue((home / "_disks" / "killed" / "in_use_by").is_symlink())
+            self.subprocess_run.assert_not_called()
 
     def test_daemon_down_in_check_mode_reports_the_start_command(self) -> None:
         self.check_daemon.return_value = (False, "down")
