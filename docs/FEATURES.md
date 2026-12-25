@@ -130,8 +130,10 @@ page on `127.0.0.1` (port 8765 by default).
   approximate queue position for waiting reviews, per-profile quota bars.
 - After `fluffle prune`: "Report pruned" and "Evidence pruned" in history, and "Input expired" on
   a saved request whose input was pruned, with Retry and Add disabled.
-- Search, filter and sort standalone history across pages of 25 reviews. Request and attempt IDs
-  persist across launches. Their private links expire when the server stops.
+- Search, filter and sort standalone history across pages of 25 reviews. Each refresh sends one
+  page, within one second for 5,000 runs; [Dashboard](DASHBOARD.md#finished-standalone-runs) lists
+  what it reads. Request and attempt IDs persist across launches. Their private links expire when the
+  server stops.
 - `--serve --open` launches a temporary redirect page to keep the token out of process arguments,
   and prints the address without the token. Without `--open`, or when no browser opens, the printed
   URL carries the token.

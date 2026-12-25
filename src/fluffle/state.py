@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import errno
+import io
 import json
 import os
 import re
@@ -250,6 +251,16 @@ def _remove_quietly(path: Path) -> None:
         print(f"warning: could not remove {path.name}: {exc}", file=sys.stderr)
 
 
+# An open quote in a damaged run index makes everything after it one value, which can be longer than the default limit.
+csv.field_size_limit(2**31 - 1)
+
+
+def _ends_in_open_quote(index: str) -> bool:
+    """True when the CSV reader would take the next line as part of a quoted value."""
+    rows = csv.reader(io.StringIO(f"{index}\r\nnext", newline=""))
+    return deque(rows, maxlen=1).pop() != ["next"]
+
+
 class State:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
@@ -394,8 +405,9 @@ class State:
         """Read the run index, optionally retaining only its newest ``last`` rows."""
         if not self.runs_csv.exists():
             return []
-        with self.runs_csv.open("r", encoding="utf-8", newline="") as fh:
-            rows = csv.DictReader(fh)
+        # A line cut short by a full disk has missing fields and can end inside a character. Show what it holds.
+        with self.runs_csv.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            rows = csv.DictReader(fh, restval="")
             if last is None:
                 return list(rows)
             return list(deque(rows, maxlen=min(last, sys.maxsize)))
@@ -403,8 +415,8 @@ class State:
     def find_run(self, request_id: str) -> dict[str, str] | None:
         """Return the first matching row in chronological order without loading the index."""
         try:
-            with self.runs_csv.open("r", encoding="utf-8", newline="") as fh:
-                for row in csv.DictReader(fh):
+            with self.runs_csv.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+                for row in csv.DictReader(fh, restval=""):
                     if row.get("request_id") == request_id:
                         return row
         except FileNotFoundError:
@@ -416,8 +428,17 @@ class State:
         with file_lock(self.data_dir / ".runs.lock"):
             with self.runs_csv.open("a", encoding="utf-8", newline="") as fh:
                 writer = csv.DictWriter(fh, fieldnames=RUNS_HEADER)
-                if fh.tell() == 0:
+                header = (",".join(RUNS_HEADER) + "\r\n").encode()
+                saved = self.runs_csv.read_bytes()
+                if saved != header and header.startswith(saved):  # a new index, or one whose header was cut short
+                    fh.truncate(0)
                     writer.writeheader()
+                # End a line that a full disk cut short, or this run would become part of it. An open quote
+                # can also be further up, where an earlier version added runs after it.
+                elif _ends_in_open_quote(saved.decode("utf-8", errors="replace")):
+                    fh.write('"\r\n')
+                elif not saved.endswith(b"\n"):
+                    fh.write("\r\n")
                 writer.writerow({key: row.get(key, "") for key in RUNS_HEADER})
             restrict(self.runs_csv, 0o600)
 

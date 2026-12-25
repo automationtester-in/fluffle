@@ -2607,6 +2607,21 @@ class SetupCommandTests(unittest.TestCase):
         self.assertIsNone(self.run_setup.call_args.kwargs["context"])
 
 
+class DamagedIndexTests(unittest.TestCase):
+    def test_history_shows_a_run_whose_line_was_cut_short(self) -> None:
+        ws = Workspace(self)
+        ws.state.append_run({"request_id": "run-0"})
+        with ws.state.runs_csv.open("a", encoding="utf-8", newline="") as stream:
+            stream.write("run-cut,2026-02-01T00:00:00Z")
+        ws.state.append_run({"request_id": "run-next"})
+        for flags in ([], ["--wide"], ["--json"]):
+            with self.subTest(flags=flags):
+                rc, cap = run(ws.argv("history", *flags))
+                self.assertEqual(rc, 0, cap.errtext)
+                for name in ("run-0", "run-cut", "run-next"):
+                    self.assertIn(name, cap.text)
+
+
 class LegacySettingsTests(unittest.TestCase):
     """An old-format profiles.conf next to a missing config.toml: commands refuse, and setup converts it."""
 
@@ -2718,11 +2733,20 @@ class LegacySettingsTests(unittest.TestCase):
                 self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
         self.assertFalse(self.settings.exists())
 
+    def test_setup_check_uses_the_docker_context_of_an_old_file_that_was_selected_directly(self) -> None:
+        self.legacy.write_text(self.legacy_text + "context colima\n", encoding="utf-8")
+        for flags, context in (([], "colima"), (["--docker-context", "other"], "other")):
+            with self.subTest(context=context):
+                rc, cap = run([*flags, "--config", str(self.legacy), "setup", "--check"])
+                self.assertEqual(rc, 1)
+                self.assertIn("old", cap.text)
+                self.assertEqual(self.run_setup.call_args.kwargs["context"], context)
+
     def test_setup_check_says_why_old_settings_cannot_be_converted(self) -> None:
         # The context counts when only the root folder is gone. A line that cannot be read leaves the active context.
         gone = self.ws.base / "gone"
         for text, reason, context in (
-            (f"root {gone}\ncontext colima\n", str(gone), "colima"),
+            (f"root {gone}\ncontext colima\n", f"Create it, or change root in {self.legacy} and run setup", "colima"),
             (f"root {self.ws.root}\ncontext colima\nprofile team-a many\n", "line 3: reviews-per-hour", None),
         ):
             with self.subTest(reason=reason):

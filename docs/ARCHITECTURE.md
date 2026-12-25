@@ -106,6 +106,10 @@ launches/<stamp>.log       output of a review started from the dashboard or with
 data/.pruned.json           run ID to the reports, evidence and logs `fluffle prune` removed, with the time.
 ```
 
+A dashboard refresh reads the whole CSV, but filters, sorts and pages it on the server, and reads
+evidence and reports only for the page of runs and the saved request that are open, plus the newest
+run's evidence for the **Last run** note.
+
 For a single report, `fluffle logs` and the dashboard read the CSV in chronological
 order and stop at the first matching ID. A last-row match or miss still scans the
 whole index. Memory depends on record size, not history length. The CLI can read

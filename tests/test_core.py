@@ -183,8 +183,9 @@ class StateTests(unittest.TestCase):
         self.state.append_run({"request_id": "target", "branch": "later"})
         expected = self.state.read_runs()[1]
         self.assertIsNone(self.state.find_run("missing"))
+        self.addCleanup(csv.field_size_limit, csv.field_size_limit(1000))
         with self.state.runs_csv.open("a", encoding="utf-8") as fh:
-            fh.write("x" * (csv.field_size_limit() + 1))  # Parsing this row would raise csv.Error.
+            fh.write("x" * 1001)  # Parsing this row would raise csv.Error.
         self.assertEqual(self.state.find_run("target"), expected)
 
     def test_append_recovers_an_empty_run_index(self) -> None:

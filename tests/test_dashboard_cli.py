@@ -120,6 +120,18 @@ class DashboardDataTests(unittest.TestCase):
         self.assertNotIn("</script><b>boom", html)
         self.assertIn("\\u003c/script\\u003e", html)
 
+    def test_snapshot_links_every_report_from_the_folder_it_is_written_to(self) -> None:
+        snapshot = self.fx.state.root / "dashboard.html"
+        for grouped in ([], [{"id": "req-1", "runs": [{"id": self.fx.report_id, "status": "complete"}]}]):
+            with (
+                self.subTest(grouped=bool(grouped)),
+                mock.patch.object(dashboard, "request_metadata", return_value=grouped),
+            ):
+                data = dashboard.collect(self.fx.config, self.fx.state, UTC)
+                rows = [*data["runs"], *data["attempts"].values()]
+                (path,) = [row["report_path"] for row in rows if row["has_report"]]
+                self.assertTrue((snapshot.parent / path).is_file())
+
     def test_snapshot_has_no_external_resources(self) -> None:
         html = dashboard.render_html(dashboard.collect(self.fx.config, self.fx.state, UTC), served=False)
         lowered = html.lower()

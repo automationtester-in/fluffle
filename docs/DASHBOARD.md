@@ -97,7 +97,14 @@ total standalone runs. Refresh keeps your page when possible and follows a focus
 if new results move it to another page. While a full-screen report is open, the table
 follows its **View** button so focus returns there on close. If the button disappears,
 focus moves to the results count. Expanded evidence stays open across filters and page
-changes until you collapse it or the run leaves standalone history.
+changes until you collapse it.
+
+The live dashboard filters, sorts and pages the history on the server. A refresh reads the run index
+and the saved request records, but evidence and reports only for the 25 runs of the current page and
+the open saved request, plus the newest run's evidence for the **Last run** note. With 5,000 finished
+runs a refresh answers within one second, which a test checks. Attempts of
+saved requests are sent with their result only, and in full for the request you have open. A
+snapshot has no server, so it holds the whole history and pages it in the browser.
 
 A run whose report or evidence was removed by `fluffle prune` shows **Report pruned** or
 **Evidence pruned** instead, and its report link answers "report was pruned".
