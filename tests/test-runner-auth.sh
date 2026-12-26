@@ -29,6 +29,8 @@ case "$1" in
       printf 'review\n' >> "$TEST_REVIEW_LOG"
     fi
     if [[ "${TEST_GIT_PROBE:-0}" == 1 ]]; then
+      [[ "$GIT_NO_LAZY_FETCH" == 1 && "$GIT_ALLOW_PROTOCOL" == "" ]]
+      [[ "$(git -C /repo config protocol.allow)" == never ]]
       # Stand in for the Git commands CodeRabbit runs in the checkout.
       git -C /repo status --porcelain >/dev/null </dev/null
       git -C /repo diff >/dev/null </dev/null

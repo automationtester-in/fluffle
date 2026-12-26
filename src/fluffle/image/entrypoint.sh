@@ -91,7 +91,8 @@ harden_git() {
   add_git_config commit.gpgSign false
   add_git_config tag.gpgSign false
   add_git_config submodule.recurse false
-  export GIT_TERMINAL_PROMPT=0
+  add_git_config protocol.allow never
+  export GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=''
   # Without a /repo folder there is no checkout config to read.
   [[ -d /repo ]] || return 0
   disable_checkout_drivers -C /repo

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -415,6 +416,18 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(fetched["artifacts"]["report.txt"]), b"report")
         # The review's container can write its report folder. A link there must not hand out another file.
         report = profile_reports / f"{attempt_id}.txt"
+        opener = worker._open_without_links
+
+        def replaced(path: str, flags: int) -> int:
+            if Path(path) == report:
+                raise OSError(errno.ELOOP, "link")
+            return opener(path, flags)
+
+        with patch.object(worker, "_open_without_links", side_effect=replaced):
+            self.assertEqual(set(self.service.handle(fetch)["artifacts"]), {"run.log", "evidence.json"})
+        with patch.object(worker, "_open_without_links", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                self.service.handle(fetch)
         for opened in (SimpleNamespace(st_mode=stat.S_IFIFO), (profile_reports / "run-001.txt").stat()):
             with patch.object(worker.os, "fstat", return_value=opened):
                 self.assertEqual(self.service.handle(fetch)["artifacts"], {})

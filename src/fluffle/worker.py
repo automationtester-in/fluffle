@@ -8,6 +8,7 @@ chooses a command, mount, credential path, or Docker argument.
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -544,8 +545,11 @@ class WorkerService:
                     if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
                         continue
                     content = artifact.read(_MAX_FETCH_BYTES - total + 1)
-            except FileNotFoundError:
-                continue
+            except OSError as exc:
+                # A report may disappear or turn into a link between lstat and the no-follow open.
+                if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+                    continue
+                raise
             if len(content) > _MAX_FETCH_BYTES - total:
                 raise ConfigError("A worker artifact exceeds the safe transfer limit; retrieve it from worker storage.")
             total += len(content)

@@ -321,7 +321,7 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
         if not _git_opens(repo, common, admin) or _reads_other_files(repo):
             return refused
         # Git never has such a path in practice, and in a list of paths it could pass for more than one.
-        if any(ord(char) < 32 for char in str(common.resolve())):
+        if any(ord(char) < 32 for directory in (common, admin) for char in str(directory.resolve())):
             return refused
         identity = _directory_identity(common)
         admin_identity = identity if admin == common else _directory_identity(admin)
