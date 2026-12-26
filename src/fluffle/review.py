@@ -118,7 +118,11 @@ def _leaves_refs(path: str) -> bool:
     """True for a symbolic ref that names something outside refs/, which Git would look up anywhere in its directory."""
     if not os.path.isfile(path):
         return False  # a socket, such as the one of Git's file monitor, or a file that Git removed meanwhile
-    with open(path, "rb") as ref:
+    try:
+        stream = open(path, "rb")
+    except FileNotFoundError:
+        return False  # Git removed it between the file check and open.
+    with stream as ref:
         if ref.read(4) != b"ref:":
             return False
         target = ref.read(_LONGEST_REF + 1)
@@ -177,7 +181,7 @@ def _borrows_history(gitdir: Path) -> bool:
     return False
 
 
-def _git_opens(repo: Path, expected: Path) -> bool:
+def _git_opens(repo: Path, expected: Path, admin: Path) -> bool:
     """True when Git itself uses the directory that was checked, or cannot open the checkout at all.
 
     Git may read a path or a damaged directory in another way than Fluffle does, so its own answer decides.
@@ -187,10 +191,7 @@ def _git_opens(repo: Path, expected: Path) -> bool:
     )
     if own is None or common is None:
         return own is common  # when Git cannot open it at all, nothing can be read from it
-    if not _same_folder(Path(common), expected):
-        return False
-    # A linked worktree has a folder of its own, which is checked as a part of the repository it belongs to.
-    return _same_folder(Path(own), expected) or _same_folder(expected / "worktrees", Path(own).parent)
+    return _same_folder(Path(common), expected) and _same_folder(Path(own), admin)
 
 
 def _own_setting(gitdir: Path, file: str, name: str, *options: str) -> str | None:
@@ -240,8 +241,8 @@ def _pointer(file: Path) -> str:
     return os.fsdecode(data)
 
 
-def _mount_for_git_file(repo: Path, dot_git: Path, root: Path) -> Path | None:
-    """The mountable Git directory a .git file names, or None when it cannot be used.
+def _git_directories(repo: Path, dot_git: Path, root: Path) -> tuple[Path, Path] | None:
+    """The common and per-checkout Git directories a .git file names, or None when it cannot be used.
 
     A linked worktree's metadata must name this checkout's .git file back and lie inside its common directory,
     which is mounted. A separate Git directory has no backlink, so it is accepted only inside the configured root
@@ -269,7 +270,7 @@ def _mount_for_git_file(repo: Path, dot_git: Path, root: Path) -> Path | None:
             # written by hand, and its commondir could name any repository on the host.
             if gitdir.parent != common / "worktrees" or _borrows_history(common):
                 return None
-            return common
+            return common, gitdir
         # The shape Git itself requires: HEAD is a file, objects and refs are directories. config is optional.
         if not ((gitdir / "HEAD").is_file() and (gitdir / "objects").is_dir() and (gitdir / "refs").is_dir()):
             return None
@@ -279,7 +280,7 @@ def _mount_for_git_file(repo: Path, dot_git: Path, root: Path) -> Path | None:
             or _belongs_elsewhere(repo, gitdir)
         ):
             return None
-        return gitdir
+        return gitdir, gitdir
     except (OSError, RuntimeError, ValueError):
         # ValueError covers undecodable bytes and paths with an embedded NUL; RuntimeError is a symlink loop.
         return None
@@ -292,6 +293,12 @@ class MetadataAdmission(NamedTuple):
     mount: Path | None
     # The Git directory on disk (device and file number), so that another one put in its place is noticed.
     identity: tuple[int, int] | None = None
+    admin_identity: tuple[int, int] | None = None
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    found = path.stat()
+    return found.st_dev, found.st_ino
 
 
 def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
@@ -300,19 +307,25 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
     dot_git = repo / ".git"
     try:
         if dot_git.is_dir():
-            mount, usable = None, _git_metadata_present(repo) and not _borrows_history(dot_git)
+            if not _git_metadata_present(repo) or _borrows_history(dot_git):
+                return refused
+            mount, admin = None, dot_git
         elif dot_git.is_symlink() or not dot_git.is_file():
             return refused
         else:
-            mount = _mount_for_git_file(repo, dot_git, root)
-            usable = mount is not None
-        if not usable or not _git_opens(repo, mount or dot_git) or _reads_other_files(repo):
+            directories = _git_directories(repo, dot_git, root)
+            if directories is None:
+                return refused
+            mount, admin = directories
+        common = mount or dot_git
+        if not _git_opens(repo, common, admin) or _reads_other_files(repo):
             return refused
         # Git never has such a path in practice, and in a list of paths it could pass for more than one.
-        if any(ord(char) < 32 for char in str((mount or dot_git).resolve())):
+        if any(ord(char) < 32 for char in str(common.resolve())):
             return refused
-        found = (mount or dot_git).stat()
-        return MetadataAdmission(usable=True, mount=mount, identity=(found.st_dev, found.st_ino))
+        identity = _directory_identity(common)
+        admin_identity = identity if admin == common else _directory_identity(admin)
+        return MetadataAdmission(True, mount, identity, admin_identity)
     except (OSError, RuntimeError, ValueError):  # a loop of links, vanished metadata, or a name that is no text
         return refused
 

@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import time
 from dataclasses import dataclass
@@ -69,7 +70,7 @@ def input_digest(profile: str, metadata: dict[str, Any], pack: bytes, patch: byt
 
 
 def _open_without_links(path: str, flags: int) -> int:
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 
 
 def _sync_directory(path: Path) -> None:
@@ -534,15 +535,21 @@ class WorkerService:
         total = 0
         for name, path in artifact_paths.items():
             # A review's container can write its report folder, so a link there must not reach another file.
-            if path.is_file() and not path.is_symlink():
+            try:
+                before = path.lstat()
+                if not stat.S_ISREG(before.st_mode):
+                    continue
                 with open(path, "rb", opener=_open_without_links) as artifact:
+                    opened = os.fstat(artifact.fileno())
+                    if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                        continue
                     content = artifact.read(_MAX_FETCH_BYTES - total + 1)
-                if len(content) > _MAX_FETCH_BYTES - total:
-                    raise ConfigError(
-                        "A worker artifact exceeds the safe transfer limit; retrieve it from worker storage."
-                    )
-                total += len(content)
-                result["artifacts"][name] = base64.b64encode(content).decode("ascii")
+            except FileNotFoundError:
+                continue
+            if len(content) > _MAX_FETCH_BYTES - total:
+                raise ConfigError("A worker artifact exceeds the safe transfer limit; retrieve it from worker storage.")
+            total += len(content)
+            result["artifacts"][name] = base64.b64encode(content).decode("ascii")
         return result
 
     def _load_job(self, run_id: str) -> dict[str, Any]:

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -414,6 +415,12 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(fetched["artifacts"]["report.txt"]), b"report")
         # The review's container can write its report folder. A link there must not hand out another file.
         report = profile_reports / f"{attempt_id}.txt"
+        for opened in (SimpleNamespace(st_mode=stat.S_IFIFO), (profile_reports / "run-001.txt").stat()):
+            with patch.object(worker.os, "fstat", return_value=opened):
+                self.assertEqual(self.service.handle(fetch)["artifacts"], {})
+        report.unlink()
+        self.assertNotIn("report.txt", self.service.handle(fetch)["artifacts"])
+        report.write_text("report", encoding="utf-8")
         if os.name != "nt":  # the worker runs on Linux only, and links on Windows need extra rights
             report.unlink()
             report.symlink_to(profile_reports / "run-001.txt")

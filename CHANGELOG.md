@@ -44,7 +44,8 @@
   a linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`,
   `info`, `lfs` and `modules`), a symbolic ref outside `refs/`, a `commondir` file, a `core.worktree` or
   `extensions.refStorage` that names another folder, or shared objects (`objects/info/alternates`). The
-  message says what is allowed. No request is saved when the metadata changes while saving it.
+  message says what is allowed. Fluffle refuses to save a request if the final check rejects the metadata
+  or detects a change in the common or per-checkout Git directory's identity.
 - Local edits can be saved from a folder whose name has quotes, colons or letters outside the system's code page.
 - A remote worker returns only regular result files, never the target of a link.
 

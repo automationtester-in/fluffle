@@ -92,6 +92,19 @@ class RequestStoreTests(unittest.TestCase):
         git(self.repo, "remote", "add", "origin", credentialed_origin)
         self.store = RequestStore(State(self.root / "state"))
 
+    def test_admission_is_rechecked_after_capture_before_publication(self) -> None:
+        def refuse() -> bool:
+            (staged,) = self.store.records.glob(".capture-*/input")
+            for name in ("objects.pack", "changes.patch", "request.json", "runs.json"):
+                self.assertTrue((staged / name).is_file())
+            self.assertFalse(list(self.store.records.glob("req-*")))
+            return False
+
+        for create in (self.store.create, self.store.create_with_runs):
+            with self.subTest(create=create.__name__), self.assertRaisesRegex(ConfigError, "no request was saved"):
+                create(self.repo, "example/repo", base="HEAD", local=True, still_admitted=refuse)
+            self.assertFalse(list(self.store.records.iterdir()))
+
     def test_legacy_grouped_data_migrates_without_moving_requests_profile_files(self) -> None:
         state = State(self.root / "migration-state")
         legacy = state.data_dir / "requests"

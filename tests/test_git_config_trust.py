@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -52,7 +53,7 @@ class GitConfigOverrideTests(unittest.TestCase):
             environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
             subprocess.run(["git", "init", "-q", str(repo)], check=True, env=environment)
             script = Path(tmp) / "transport"
-            script.write_text(f"#!/bin/sh\n: > '{marker}'\n", encoding="utf-8")
+            script.write_text(f"#!/bin/sh\n: > {shlex.quote(str(marker))}\n", encoding="utf-8")
             script.chmod(0o700)
             with (repo / ".git" / "config").open("a", encoding="utf-8") as config:
                 config.write('[protocol "ext"]\n\tallow = always\n')

@@ -765,6 +765,17 @@ class ReviewHelperTests(unittest.TestCase):
             (main_git / "worktrees" / "wt" / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
             (main_git / "worktrees" / "wt" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             self.assertEqual(review.git_common_dir(wt, base), main_git.resolve())
+            before = review.admit_metadata(wt, base)
+            admin = main_git / "worktrees" / "wt"
+            saved = admin.rename(base / "saved")
+            shutil.copytree(saved, admin)
+            after = review.admit_metadata(wt, base)
+            self.assertTrue(after.usable)
+            self.assertEqual(before.identity, after.identity)
+            self.assertNotEqual(before, after)
+            with mock.patch.object(Path, "read_bytes", side_effect=OSError) as read:
+                self.assertFalse(review.admit_metadata(wt, base).usable)
+                read.assert_called_once()
 
     def test_worktree_without_commondir_is_not_usable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1054,7 +1065,7 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertTrue(usable("apart"))
             (root / "apart.git ").symlink_to(root / "other" / ".git", target_is_directory=True)
             (root / "apart" / ".git").write_text(f"gitdir: {root / 'apart.git'} \n", encoding="utf-8")
-            with mock.patch.object(review, "_mount_for_git_file", return_value=(root / "apart.git").resolve()):
+            with mock.patch.object(review, "_git_directories", return_value=((root / "apart.git").resolve(),) * 2):
                 self.assertFalse(usable("apart"))  # also when only Git reads the name that way
             self.assertFalse(usable("apart"))
             (root / "apart" / ".git").write_text(f"gitdir:{root / 'apart.git'}\n", encoding="utf-8")
@@ -1117,6 +1128,8 @@ class ReviewHelperTests(unittest.TestCase):
             missing = Path(tmp) / "index.lock"
             self.assertFalse(review._is_link(str(missing)))
             self.assertFalse(review._leaves_refs(str(missing)))
+            with mock.patch.object(os.path, "isfile", return_value=True):
+                self.assertFalse(review._leaves_refs(str(missing)))
             review._refuse_unreadable(FileNotFoundError())
             with self.assertRaises(PermissionError):
                 review._refuse_unreadable(PermissionError())
@@ -1223,9 +1236,6 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertIsNone(review.git_common_dir(base, base))  # no .git at all
             (base / ".git").write_text("something else\n", encoding="utf-8")
             self.assertIsNone(review.git_common_dir(base, base))
-            (base / ".git").write_text("gitdir: /x\n", encoding="utf-8")
-            with mock.patch.object(Path, "read_text", side_effect=OSError):
-                self.assertIsNone(review.git_common_dir(base, base))
 
     def test_file_count_for_uncommitted_and_for_a_base(self) -> None:
         with mock.patch.object(review, "_git", return_value=" M a\n?? b\n"):

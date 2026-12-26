@@ -176,8 +176,10 @@ Removal records are written even when a later prune stage fails.
   bring another local repository's history into a review. It allows what is known to be harmless: no link
   in the Git directory outside a few folders that hold no history, no objects or refs kept in another place, no
   symbolic ref outside `refs/`, and a separate Git directory only inside the root folder. What it cannot read, it
-  refuses, and Git itself must name the same directory, compared byte for byte. It runs again before launch and
-  before a request is saved, and compares the directory's identity on disk.
+  refuses. Fluffle compares Git's common and per-checkout directories with the checked directories
+  using `samefile`. If neither Git query returns a path, the filesystem checks still apply. A single
+  missing answer, a timeout or a failure to start Git causes refusal. Before launch and before saving
+  a request, Fluffle repeats admission and compares both directories by device and file number.
 - Containers run with `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited tmpfs,
   and the host user's UID on POSIX. They have unrestricted network access, which CodeRabbit
   needs. Review, login, upstream and usage containers get `--memory`, `--cpus` and `--pids-limit`
