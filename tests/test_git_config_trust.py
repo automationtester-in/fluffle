@@ -85,7 +85,7 @@ class GitConfigOverrideTests(unittest.TestCase):
             theirs, ours = (folder / ".git" / "objects" / "pack" for folder in (other, repo))
             pack = next(theirs.glob("*.pack"))
             for suffix in (".pack", ".idx"):
-                shutil.copy(pack.with_suffix(suffix), ours / f"{pack.stem}{suffix}")
+                shutil.copyfile(pack.with_suffix(suffix), ours / f"{pack.stem}{suffix}")
             git(repo, "multi-pack-index", "write")
             # Replace the pack's name in the index by a path of the same length that leads to the other repository.
             name = f"{pack.stem}.idx"
