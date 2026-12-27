@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Review estimates
+
+- Before starting a live review, Fluffle can show the median and observed range of
+  elapsed time, CodeRabbit CPU, peak RAM and reported cost for similar runs. Each
+  metric needs at least five samples. Missing costs stay unknown.
+
+### Local reviewer results
+
+- PR-Agent now checks finding locations against the same frozen patch as Aider.
+  A report with an unrelated location, more than 100 issues or impossible chunk
+  counts fails the optional check. CodeRabbit still determines the review exit code.
+
 ### Repositories outside GitHub
 
 - `fluffle add` on a repository whose `origin` is on GitLab, Bitbucket or another host says where it is

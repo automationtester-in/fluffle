@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -539,7 +540,7 @@ def strip_separator(args: list[str]) -> list[str]:
 
 
 def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
-    """Best-effort count of files in the scope, used only for a warning."""
+    """Best-effort count of files in the scope, used for warnings and estimates."""
     if "--uncommitted" in review_args:
         # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
         out = _git(
@@ -1181,6 +1182,13 @@ def _run_review(
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
     plan = policy.load(state)
+    estimate_group = None
+    if count is not None and count > 0 and replay_evidence(original_review_args) == original_review_args:
+        # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
+        settings = (count.bit_length(), original_review_args, image, config.runner_limits, plan, worker_runtime)
+        estimate_group = hashlib.sha256(repr(settings).encode("utf-8", "surrogatepass")).hexdigest()
+        if estimate := policy.estimate(state, sel.rel, sel.profile, estimate_group):
+            print(estimate, file=sys.stderr)
     state.ensure_profile(sel.profile)
     request_id = request_id or make_request_id()
 
@@ -1441,6 +1449,10 @@ def _run_review(
         **metadata,
         **_provider_evidence(context, completion),
     }
+    if estimate_group and all(
+        row["status"] in {"clean", "findings", "skipped"} and not row.get("reused") for row in checks.values()
+    ):
+        evidence["estimate_group"] = estimate_group
     if replay_args is not None:
         evidence["replay_args"] = replay_args
     account = _review_account(account_path) if account_path is not None else None

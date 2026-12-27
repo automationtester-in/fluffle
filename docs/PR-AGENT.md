@@ -87,6 +87,9 @@ and record which patch and context the provider received.
 The [local adapter](../tools/local-pr-agent/README.md) accepts a plain diff and
 uses a separately supplied GGUF model on container loopback. It is an experimental
 supplement to CodeRabbit. It does not implement a separate grouped provider.
-Mocked adapter tests cover report handling. Model quality, prompt injection
+Fluffle checks each reported start line against the added lines of the supplied diff.
+It rejects the whole report if any location falls outside the patch or the report
+contains more than 100 issues. Tests simulate a patch that asks the reviewer to flag
+a different file and verify that the host rejects such a response. Model quality, prompt injection
 resistance and real token reporting need live verification with a trusted model.
 No hosted fallback runs through this policy.

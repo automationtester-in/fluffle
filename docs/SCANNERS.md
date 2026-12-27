@@ -93,8 +93,10 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   With `--committed` or `--type committed`, the patch ends at the resolved HEAD.
   Otherwise it uses the working snapshot and retains the base entries for skipped
   links and submodules. Static tools always inspect the working snapshot.
-  Aider uses ask mode. Fluffle accepts at most 100 locations on added lines and
-  rejects the entire Aider result if any location falls outside that scope.
+  Aider uses ask mode. Both adapters accept at most 100 locations, each on an added line
+  of that exact patch. One invalid location fails the check. Fluffle keeps locations and
+  discards model prose. PR-Agent reports with omitted files or failed chunks are partial.
+  Negative failed chunk counts and counts above the total fail the check.
   A clean result records a valid response with an empty findings list. It cannot prove full coverage.
   Use synthetic controls before enabling either adapter. Remove its image entry to disable it.
   Binary changes and unavailable bases fail the check. File mode and symlink changes can

@@ -157,7 +157,9 @@ The worker pilot still needs live two-profile acceptance on a separate host.
 
 Build the desired [scanner images](SCANNERS.md), save their IDs in the private
 state directory and run `fluffle check-config`. Check the policy and latest measurements
-when adding a repository. Start reviews normally. If capacity is low, Fluffle explains
+when adding a repository. Start reviews normally. Once five similar reviews have
+completed, look for the [estimate](FEATURES.md#pre-run-estimates) before dispatch.
+If capacity is low, Fluffle explains
 the wait. Stop cancels it. Read the short summary and expand dashboard evidence to
 see findings or missing coverage. Remove an image entry to disable that check.
 

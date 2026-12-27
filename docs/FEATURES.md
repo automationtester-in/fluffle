@@ -78,6 +78,21 @@ outside `refs/`, a `commondir` file in an ordinary checkout, a `core.worktree` o
 another folder, a named pipe or a device, a folder that cannot be read, and control characters in its path. A shared
 clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, then remove that file.
 
+### Pre-run estimates
+
+Before a live review, Fluffle looks at the last 200 run records for the same
+repository and profile. It matches the original scope arguments, runner image
+name, limits, worker mode, optional check configuration and approximate change
+size (1 file, 2–3, 4–7, 8–15 and so on). It needs a file count from Git and
+scope arguments that Fluffle can replay. Older records without a comparison key,
+unsuccessful reviews and runs with reused, failed or partial checks do not count.
+
+With at least five matching durations, Fluffle prints the median, observed
+minimum and maximum, and sample size to standard error before dispatch. CPU,
+peak RAM and reported USD cost each need five measurements of their own.
+Unknown cost is distinct from a reported zero. The range describes past runs.
+It is neither a guarantee nor a spending limit. Dry runs do not contribute samples.
+
 ## Hourly target and provider limits
 
 - Each profile has a local hourly target (default 3 per rolling hour, CodeRabbit's Free-plan CLI
@@ -204,7 +219,9 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 
 [Private review policy](SCANNERS.md) applies to CLI, batch and dashboard reviews.
 Choose Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep, Semgrep CE, Trivy or
-OSV-Scanner, with experimental local PR-Agent and Aider adapters. Scanners use the
+OSV-Scanner, with experimental local PR-Agent and Aider adapters. Both local adapters
+reject reports with more than 100 findings or a location outside the added lines of
+the frozen diff. Scanners use the
 local socket of the Docker selected for reviews, including Colima, and compatible file access. Review evidence distinguishes skipped,
 partial and failed checks and reports measured time, CPU, RAM, tokens and cost where
 available. Static checks are advisory. Hosted reviewer integrations remain planned.

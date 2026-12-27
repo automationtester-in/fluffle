@@ -22,10 +22,9 @@ several profiles under a single request ID. What ships today is listed in
 
 ## Release scope (owner decision, 3 Dec 2026)
 
-0.0.1 is the first public release. It ships only after grouped requests are on `main`: the
-dashboard plus multi-account CodeRabbit must be production ready, and the dashboard must
-show the provider of each attempt under one request ID. Grouped requests are on `main`.
-The release still needs the fixes, live acceptance, and publishing setup below.
+Fluffle 0.0.1 shipped on PyPI with grouped requests and the dashboard. The
+steps below record the acceptance checks for that release. Changes listed
+under [Unreleased](CHANGELOG.md#unreleased) are available from source.
 
 ## Milestone 0.0.1: first release
 
@@ -272,7 +271,9 @@ See [configuration and limitations](docs/SCANNERS.md) and the
 Clean and defective synthetic controls exercised all nine static adapters in Docker.
 The [PR-Agent pilot](docs/PR-AGENT.md#pilot-status) verified parsing with simulated
 replies. Live detection was inconsistent and rate limits blocked the follow-up.
-The optional local Aider adapter restricts findings to added lines. RoboRev, Kodus and
+The optional local PR-Agent and Aider adapters restrict findings to added lines.
+Tests simulate instructions in a patch and reject locations outside it. This checks
+the host response to untrusted output. Live model behavior remains part of 0.2. RoboRev, Kodus and
 Vercel OpenReview remain deferred for the reasons in the research checklist.
 Live model validation and prompt injection testing remain open.
 
@@ -288,7 +289,7 @@ Live model validation and prompt injection testing remain open.
 - [x] **Offline checks on macOS with Colima.** Use the Docker selected for reviews and keep the
   scan copy where that Docker can read it. AC: tests cover the socket choice, cleanup after a
   crash and leftover copies; eight scanners pass the synthetic controls on a Mac with Colima.
-- [ ] **Additional reviewers.** Integrate PR-Agent and assess RoboRev, Kodus, Vercel
+- [x] **Additional reviewers.** Integrate PR-Agent and assess RoboRev, Kodus, Vercel
   OpenReview and Aider under the same policy. Gate hosted access, model costs and
   fallback choices on explicit configuration. Keep credentials outside evidence and
   isolate each runner. Test failure, prompt injection, scope and permission boundaries.
@@ -301,7 +302,7 @@ Live model validation and prompt injection testing remain open.
 - [x] **Schedule reviewer research every 15 days.** Each review checks advisories, license, data
   handling, maintenance, resource use and quality on scrubbed fixtures. Recommend additions
   and upgrades with evidence before enabling them.
-- [ ] **Later, pre-run estimates.** Once enough comparable measurements exist, show likely
+- [x] **Pre-run estimates.** Once enough comparable measurements exist, show likely
   duration, resource use and cost before dispatch, with sample size and uncertainty.
 
 ## Milestone 0.2: a second provider
