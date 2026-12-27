@@ -1140,6 +1140,16 @@ class ReviewHelperTests(unittest.TestCase):
             with mock.patch.object(review.os, "lstat", return_value=found):
                 self.assertEqual(review._is_link("folder"), expected)
 
+    @unittest.skipUnless(os.name == "nt", "Windows directory junctions")
+    def test_a_real_windows_junction_counts_as_a_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "objects").mkdir()
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "junction", "objects"], cwd=root, check=True)
+            self.assertTrue(os.path.samefile(root / "junction", root / "objects"))
+            self.assertTrue(review._is_link(str(root / "junction")))
+            self.assertFalse(review._is_link(str(root / "objects")))
+
     def test_a_backlink_naming_another_checkout_is_refused_even_if_it_looks_like_a_git_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

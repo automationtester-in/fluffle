@@ -32,6 +32,12 @@ Report issues in the CodeRabbit service or CLI to CodeRabbit.
   dashboard URL in its history. A connection that sends nothing for 30 seconds is dropped.
 - Review containers protect your machine from the CodeRabbit CLI. They do not limit what the CLI
   sends to CodeRabbit, and they have network access.
+- Before a review, an upstream command or a saved request uses a checkout, Fluffle checks that
+  its Git metadata belongs to it. It rejects shared object stores listed in `objects/info/alternates`
+  and checks a linked worktree’s registration in the common Git directory. See the
+  [checkout requirements](docs/FEATURES.md#reviewing-the-current-checkout) for other restrictions.
+  Fluffle sets `GIT_ALLOW_PROTOCOL` to an empty string on the host and in the runner so Git cannot
+  fetch missing objects over any transport.
 - Git config inside a reviewed checkout is untrusted: `.git/config`, `config.worktree`, the files
   they include, and the same files of every populated submodule at any depth, whether its Git
   directory is under `.git/modules/` or is the submodule's own `.git` folder. Your Git installation,
