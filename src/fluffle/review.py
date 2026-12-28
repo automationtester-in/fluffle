@@ -539,12 +539,16 @@ def strip_separator(args: list[str]) -> list[str]:
     return args[1:] if args[:1] == ["--"] else args
 
 
-def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
-    """Best-effort count of files in the scope, used for warnings and estimates."""
+def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None = None) -> int | None:
+    """Best-effort count of files in the scope, used for warnings and estimates.
+
+    `checkout` is the repository that --dir selects, when that is one of the submodules of `repo`.
+    """
     selected, problem = _review_directory(repo, review_args)
     if problem:
         return None
-    inside = selected.resolve().relative_to(repo.resolve()).as_posix()
+    checkout = checkout or repo
+    inside = selected.resolve().relative_to(checkout.resolve()).as_posix()
     paths = [] if inside == "." else ["--", f":(literal){inside}"]
     # CodeRabbit leaves files that are not in Git out unless this flag is there.
     untracked = "--include-untracked" in review_args
@@ -553,27 +557,38 @@ def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
     submodules = "--ignore-submodules=dirty"
     if "--uncommitted" in review_args or scope == "uncommitted":
         files = f"--untracked-files={'all' if untracked else 'no'}"
-        out = _git(repo, "status", "--porcelain=v1", files, submodules, *paths, working_files=True)
-        return _count_lines(out)
-    base = _flag_value(review_args, "--base")
-    if not base:
-        return None
-    commit = _resolve_base_commit(repo, base) or _resolve_base_commit(repo, f"origin/{base}")
+        return _git_count(checkout, "status", "--porcelain=v1", "--no-renames", files, submodules, "-z", *paths)
+    commit = _flag_value(review_args, "--base-commit")
+    if commit is not None:
+        commit = _resolve_base_commit(checkout, commit)
+    elif base := _flag_value(review_args, "--base"):
+        commit = _resolve_base_commit(checkout, base) or _resolve_base_commit(checkout, f"origin/{base}")
     if commit is None:
         return None
-    diff = ["diff", "--name-only", "--no-ext-diff", "--no-textconv", submodules, commit]
+    diff = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", submodules, "-z", commit]
     if "--committed" in review_args or scope == "committed":
-        return _count_lines(_git(repo, *diff, "HEAD", *paths))
+        return _git_count(checkout, *diff, "HEAD", *paths)
     # Without a scope, CodeRabbit reviews local edits together with the commits.
-    count = _count_lines(_git(repo, *diff, *paths, working_files=True))
+    count = _git_count(checkout, *diff, *paths)
     if count is None or not untracked:
         return count
-    new = _count_lines(_git(repo, "ls-files", "--others", "--exclude-standard", *paths))
+    new = _git_count(checkout, "ls-files", "--others", "--exclude-standard", "-z", *paths)
     return None if new is None else count + new
 
 
-def _count_lines(out: str | None) -> int | None:
-    return None if out is None else len([line for line in out.splitlines() if line.strip()])
+def _git_count(repo: Path, *args: str) -> int | None:
+    """How many names a Git command that reads working files lists with -z. A name can hold any other character."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            check=True,
+            timeout=60,
+            env=git_checkout_environment(repo),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.count(b"\0")
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -1169,7 +1184,7 @@ def _run_review(
             raise ConfigError(f"{message} --preflight is set, so no review was started.")
         print(f"warning: {message} Running anyway; a failure is recorded.", file=sys.stderr)
 
-    count = changed_file_count(sel.repo, review_args)
+    count = changed_file_count(sel.repo, review_args, checkout)
     if count is not None and count > max_files:
         print(
             f"warning: this scope has {count} files; CodeRabbit rejects reviews over "
@@ -1363,26 +1378,24 @@ def _run_review(
                 )
             with plan.slot(state, stop) if plan else nullcontext(True) as ready:
                 if ready:
-                    # Scanner and host-capacity waits can outlast the original Git checks.
-                    if plan and (not unchanged() or base_problem(sel.repo, review_args)):
+                    # The checkout may have changed during image preparation, admission or a quota wait.
+                    recount = changed_file_count(sel.repo, review_args, checkout) if estimate_group else None
+                    # Scanner and host-capacity waits, and that count, can outlast the original Git checks.
+                    if (plan or estimate_group) and (not unchanged() or base_problem(sel.repo, review_args)):
                         return _refuse_before_launch(
                             state,
                             request_id,
                             cancellation,
-                            "Git metadata or the base changed during offline checks. Retry. No quota was used.",
+                            "The checkout or its base changed before launch. Retry. No quota was used.",
                         )
+                    if estimate_group and (recount or 0).bit_length() != count.bit_length():
+                        estimate_group = None
                     if prelaunch_wait:
                         with state.transition():
                             ready = not stop.is_set()
                             if ready:
                                 state.mark_running(request_id, {**live_info, "status": "running"})
                 if ready:
-                    # The checkout may have changed during image preparation, admission or a quota wait.
-                    if (
-                        estimate_group
-                        and (changed_file_count(sel.repo, review_args) or 0).bit_length() != count.bit_length()
-                    ):
-                        estimate_group = None
                     with (
                         docker.measure_container(docker_context, f"fluffle-{request_id}")
                         if plan

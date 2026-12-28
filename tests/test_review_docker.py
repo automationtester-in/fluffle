@@ -592,8 +592,8 @@ class BasePreflightTests(unittest.TestCase):
         (repo / "one.txt").write_text("b\n", encoding="utf-8")
         self.git("commit", "-qam", "change")
         (repo / "two.txt").write_text("b\n", encoding="utf-8")
-        for number in range(3):
-            (repo / f"new-{number}").write_text("", encoding="utf-8")
+        for name in ("new-0", "new-1", "   " if os.name != "nt" else "new-2"):
+            (repo / name).write_text("", encoding="utf-8")
         base = ["--base", "start~1"]
         for args, expected in (
             (["--uncommitted"], 1),
@@ -601,6 +601,8 @@ class BasePreflightTests(unittest.TestCase):
             (["--uncommitted", "--include-untracked"], 4),
             ([*base, "--committed"], 1),
             ([*base, "--type=committed"], 1),
+            (["--base-commit", "start~1", "--committed", "--base", "missing"], 1),
+            (["--base-commit", "missing", "--base", "start"], None),
             (base, 2),
             ([*base, "--include-untracked"], 5),
             (["--base", "missing"], None),
@@ -608,13 +610,43 @@ class BasePreflightTests(unittest.TestCase):
         ):
             with self.subTest(args):
                 self.assertEqual(review.changed_file_count(repo, args), expected)
-        real = review._git
+        real = review._git_count
 
-        def failing(folder: Path, *args: str, **options: bool) -> str | None:
-            return None if args[0] == "ls-files" else real(folder, *args, **options)
+        def failing(folder: Path, *args: str) -> int | None:
+            return None if args[0] == "ls-files" else real(folder, *args)
 
-        with mock.patch.object(review, "_git", side_effect=failing):
+        with mock.patch.object(review, "_git_count", side_effect=failing):
             self.assertIsNone(review.changed_file_count(repo, [*base, "--include-untracked"]))
+
+    def test_file_count_reads_the_submodule_that_dir_selects(self) -> None:
+        part = self.fx.repo / "part"
+        _git_init(part, commit=True)
+        (part / "src").mkdir()
+        for name in ("one", "src/two"):
+            (part / name).write_text("", encoding="utf-8")
+        head = review._git(part, "rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},part")
+        for folder, expected in (("part", 2), ("part/src", 1)):
+            args = ["--uncommitted", "--include-untracked", "--dir", folder]
+            self.assertEqual(review.changed_file_count(self.fx.repo, args, part), expected)
+
+    def test_a_selected_folder_that_disappears_during_the_last_count_is_refused(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+
+        def count(*_args: object) -> int:
+            if counted.call_count == 2:
+                folder.rmdir()
+            return 1
+
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "changed_file_count", side_effect=count) as counted,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--dir", "folder", "--base-commit", "HEAD"])
+        run.assert_not_called()
 
     def test_a_second_dir_is_refused_before_any_container(self) -> None:
         for second in (["--dir", "nested"], ["--dir=nested"]):

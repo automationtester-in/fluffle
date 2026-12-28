@@ -277,7 +277,7 @@ class PolicyTests(unittest.TestCase):
             invalid = review.MetadataAdmission(False, None)
             with (
                 patch.object(review, "admit_metadata", side_effect=[valid, valid, valid, valid, invalid]),
-                self.assertRaisesRegex(ConfigError, "during offline checks"),
+                self.assertRaisesRegex(ConfigError, "changed before launch"),
             ):
                 execute()
             runner.assert_called_once()
@@ -351,14 +351,19 @@ class PolicyTests(unittest.TestCase):
         with (
             patch.object(review, "changed_file_count", return_value=3),
             patch.object(docker, "build_image", return_value=IMAGE) as build,
-            patch.object(docker, "run_container", return_value=0) as launch,
+            patch.object(docker, "run_container") as launch,
             patch.object(docker, "measure_container", return_value=nullcontext({})),
             patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
             patch.object(policy, "estimate", return_value="estimate preview") as estimate,
             patch("sys.stderr", new_callable=StringIO) as output,
         ):
+
+            def started(*_args, **_kwargs):
+                self.assertIn("estimate preview", output.getvalue())  # shown before the container starts
+                return 0
+
+            launch.side_effect = started
             self.assertEqual(run(), 0)
-            self.assertIn("estimate preview", output.getvalue())
             self.assertIn(IMAGE, launch.call_args.args[0])
             evidence = self.state.read_evidence(self.state.read_runs()[-1]["request_id"])
             self.assertEqual(evidence["estimate_group"], estimate.call_args.args[-1])
