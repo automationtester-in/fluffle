@@ -171,7 +171,8 @@ To review the same saved change with a local model, pin a
 in `reviewers.toml`, then run
 `fluffle request add REQUEST_ID --provider pr-agent --profile local`.
 The new attempt gets a frozen diff and runs offline. It uses no CodeRabbit slot.
-Read its locations with `fluffle logs RUN_ID`. Retry keeps the provider and profile.
+Read its locations with `fluffle logs RUN_ID` within seven days; after that they stay under **Evidence** in the
+dashboard. Retry keeps the provider and profile.
 
 `request start` requires at least one `--profile` and waits until every attempt finishes. With
 `--detach` it returns once a background worker has taken over, and prints how to follow and stop the

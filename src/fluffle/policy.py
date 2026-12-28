@@ -487,7 +487,8 @@ class CheckSet:
                     else:
                         args = scanners.arguments(name, files)
                     if not args:
-                        results[name] = {"status": "skipped", "reason": "no matching files"}
+                        reason = "no patch to review" if name in PATCH_REVIEWERS else "no matching files"
+                        results[name] = {"status": "skipped", "reason": reason}
                         continue
                     with policy.slot(state, cancel) as ready:
                         if not ready:

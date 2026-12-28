@@ -324,6 +324,22 @@ class GroupedTests(unittest.TestCase):
             self.git("reset", "-q", "--hard")
             self.git("clean", "-qfd")
 
+    @unittest.skipUnless(policy.SNAPSHOTS_SUPPORTED, "offline checks need macOS or Linux")
+    def test_a_local_attempt_without_a_change_says_so(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()  # its head is its base
+        rid = request["id"]
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "run_check") as scanner,
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), 0)
+        scanner.assert_not_called()
+        self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], "skipped")
+        evidence = self.workspace.state.read_evidence(added[0]["id"])
+        self.assertEqual(evidence["checks"]["pr-agent"]["reason"], "no patch to review")
+
     def test_the_log_of_a_local_attempt_is_there_as_soon_as_it_runs(self):
         """Without one, a reader would ask the selected Docker for a container that does not exist."""
         self.pin_local_reviewer()

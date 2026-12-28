@@ -242,7 +242,10 @@ Put global options before the command. Use fluffle completion --help to enable t
                 help="reviewer for this attempt (PR-Agent requires --profile local)",
             )
             p.add_argument(
-                "--profile", required=True, metavar="NAME", help="configured profile that reviews the saved change"
+                "--profile",
+                required=True,
+                metavar="NAME",
+                help="configured profile that reviews the saved change, or `local` for PR-Agent",
             )
         elif action == "retry":
             p.add_argument("run_id", metavar="RUN_ID")
