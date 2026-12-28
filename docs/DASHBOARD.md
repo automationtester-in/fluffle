@@ -160,8 +160,8 @@ attempt, Fluffle records intent before contacting the Docker daemon saved for th
 attempt. The worker records the final outcome.
 **Stop outstanding runs** targets the request's active and queued attempts. If
 the launch process exits before claiming an attempt, Fluffle marks it as failed.
-If a worker dies during a review, Retry becomes available after Docker confirms the old container is
-gone. When `fluffle prune` has removed a request's saved input, the request shows **Input expired**
+If a worker dies during a CodeRabbit review, Retry becomes available after Docker confirms the old container is
+gone. A local PR-Agent attempt can be retried at once. When `fluffle prune` has removed a request's saved input, the request shows **Input expired**
 with the date. **Retry unavailable: input expired** and **Add unavailable: input expired** are
 disabled, and the API refuses both with the same explanation. Its attempts, reports, and logs that
 were kept stay readable. Use **Set up a review of the latest checkout** to review the code again. A read-only HTML snapshot lists saved attempts and links to the original
