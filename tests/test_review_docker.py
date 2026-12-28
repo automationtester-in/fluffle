@@ -568,6 +568,39 @@ class BasePreflightTests(unittest.TestCase):
                         self.call(dry_run=dry_run, review_args=["--dir", ".", *second])
                     build.assert_not_called()
 
+    def test_a_repository_that_appears_in_the_selected_folder_is_refused_before_launch(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        with (
+            mock.patch.object(docker, "build_image", side_effect=lambda *_args, **_kw: _git_init(folder, commit=True)),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                self.call(review_args=["--dir", "folder"])
+        run.assert_not_called()
+
+    def test_preflight_looks_for_commits_in_the_submodule_that_dir_selects(self) -> None:
+        for committed in (True, False):
+            with self.subTest(committed=committed):
+                outer = self.fx.code / "projects" / f"outer-{committed}"
+                outer.mkdir(parents=True)
+                _git_init(outer, commit=False)
+                _git_init(outer / "part", commit=committed)
+                entry = f"160000,{'a' * 40},part"
+                subprocess.run(["git", "-C", str(outer), "update-index", "--add", "--cacheinfo", entry], check=True)
+                options = {
+                    "repo_arg": str(outer),
+                    "profile_override": self.fx.config.repos["projects/app"].profile,
+                    "preflight": True,
+                    "dry_run": True,
+                    "review_args": ["--dir", "part"],
+                }
+                if committed:
+                    self.assertEqual(self.call(**options), 0)
+                else:
+                    with self.assertRaisesRegex(ConfigError, "has no commits"):
+                        self.call(**options)
+
     def test_dir_in_another_repository_is_refused_before_its_history_is_read(self) -> None:
         nested = self.fx.repo / "nested"
         nested.mkdir()

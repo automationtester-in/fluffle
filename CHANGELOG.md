@@ -45,8 +45,8 @@
 - The same checks cover every submodule that Git enters. They run again after an image build or a wait, before
   Git reads the checkout.
 - **`--dir` selects a folder of the checkout or of one of its submodules.** A folder in any other repository
-  inside the checkout is refused. Review that repository by its own path. A second `--dir` is refused too. With a submodule, its own HEAD is
-  the one checked for changes, and optional checks read its files.
+  inside the checkout is refused. Review that repository by its own path. A second `--dir` is refused too.
+  With a submodule, its own HEAD is the one checked for changes, and optional checks read its files.
 - Git metadata that can take its history or files from another place is refused, for an ordinary checkout, a
   linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`, `info`,
   `lfs` and `modules`), a symbolic ref outside `refs/`, a `commondir` file, a `core.worktree` or

@@ -186,7 +186,7 @@ if (( count >= limit )); then
 fi
 
 cd /repo
-# --dir can select a nested checkout, which has a HEAD of its own.
+# --dir can select a submodule, which has a HEAD of its own.
 checkout_dir=.
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
