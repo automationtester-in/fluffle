@@ -219,6 +219,8 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - In a linked worktree with an initialized submodule, a live review of local edits fails: the submodule's
   relative path to its Git directory does not lead there inside the runner. Use
   `fluffle request start REPO --profile NAME --uncommitted` instead.
+- A linked worktree made with `git worktree add --relative-paths` cannot be reviewed live, because its relative path
+  does not lead to the Git directory inside the runner. Run `git worktree repair --no-relative-paths` in it first.
 
 ## Optional review checks
 
