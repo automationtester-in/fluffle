@@ -70,6 +70,11 @@ def abandoned_run(run: dict) -> bool:
     return current is not None and current != recorded
 
 
+def is_local(run: dict) -> bool:
+    """True for an attempt of an offline reviewer. It has no account and no container named after the attempt."""
+    return run.get("provider", "coderabbit") != "coderabbit"
+
+
 def terminal_cleanup_pending(run: dict) -> bool:
     return (
         run.get("status") in {"complete", "skipped", "failure", "stopped", "refused"}
@@ -121,6 +126,9 @@ def recovered_run(state: State, history: dict[str, dict], run: dict, reason: str
 def remove_attempt_container(run: dict, context: str | None) -> bool:
     """Remove an attempt's container on the daemon it started on, or report that cleanup is unconfirmed."""
     if run.get("docker_cleanup_confirmed") is True:
+        return True
+    if is_local(run):
+        # Its scanner is recorded with the admission slot, and the next holder of that slot removes it.
         return True
     if "execution_claim" not in run and "worker_pid" not in run:
         # Cancelled before any worker claimed it, so it never reached Docker.
@@ -347,6 +355,8 @@ class GroupedReviews:
     def _check_provider(self, provider: str, profile: str) -> None:
         if provider != "pr-agent" or profile != "local" or self.image:
             raise ConfigError("Use --provider pr-agent --profile local on a local Docker host.")
+        if not policy.SNAPSHOTS_SUPPORTED:
+            raise ConfigError("A local PR-Agent attempt needs macOS or Linux. Offline checks do not run on Windows.")
         local_agent_policy(self.state)
 
     def add(
@@ -510,9 +520,9 @@ class GroupedReviews:
                     yield not self.state.cancel_requested(run_id)
 
             try:
-                if item.get("provider", "coderabbit") != "coderabbit":
+                if is_local(item):
                     self._check_provider(item["provider"], item["profile"])
-                    rc = run_pr_agent_attempt(self.state, run_id, request, repo_path, cancel, target or self.context)
+                    rc = run_pr_agent_attempt(self.state, run_id, request, repo_path, cancel, self.context)
                 else:
                     scope = ["--base-commit", base_commit, "--agent"]
                     scope.append("--uncommitted" if request["local"] else "--committed")
@@ -653,7 +663,7 @@ class GroupedReviews:
             try:
                 pending_before_probe = {row["id"] for row in self.store.runs(request_id) if row["status"] == "pending"}
                 for item in eligible:
-                    if item["id"] not in pending_before_probe:
+                    if item["id"] not in pending_before_probe or is_local(item):
                         continue
                     try:
                         target = docker.pin_target(self.context, self.state.root, request_id, item["id"])
@@ -670,10 +680,21 @@ class GroupedReviews:
                     pending = {
                         row["id"]
                         for row in self.store.runs(request_id)
-                        if row["status"] == "pending" and row["id"] in targets
+                        if row["status"] == "pending" and (row["id"] in targets or is_local(row))
                     }
                     for item in eligible:
                         if item["id"] in pending:
+                            target = targets.get(item["id"])
+                            pinned = (
+                                {
+                                    "docker_daemon_id": daemons[item["id"]],
+                                    "docker_context": target.context,
+                                    "docker_config_dir": str(target.config_dir),
+                                    "docker_host": None,
+                                }
+                                if target
+                                else {}
+                            )
                             updated = self.store.update_run(
                                 request_id,
                                 item["id"],
@@ -681,11 +702,8 @@ class GroupedReviews:
                                 reason="",
                                 worker_pid=os.getpid(),
                                 worker_started=process_started(os.getpid()),
-                                docker_daemon_id=daemons[item["id"]],
-                                docker_context=targets[item["id"]].context,
-                                docker_config_dir=str(targets[item["id"]].config_dir),
-                                docker_host=None,
                                 execution_claim=claim,
+                                **pinned,
                             )
                             claimed.append({**item, **updated})
                 if not claimed:
@@ -733,7 +751,7 @@ class GroupedReviews:
                         except KeyboardInterrupt:
                             for future, item in futures.items():
                                 self._cancellations[item["id"]].set()
-                                if not future.cancel():
+                                if not future.cancel() and not is_local(item):
                                     target = docker.target_from_run(item) or self.context
                                     stop_running(self.state, target, item["id"])
                             # Executor shutdown waits for every started worker. Their
@@ -817,7 +835,7 @@ class GroupedReviews:
                     outcome["status"] = "stopped"
                 else:
                     # Offline checks observe the marker directly and have no named CodeRabbit container to stop.
-                    if latest.get("provider") != "pr-agent":
+                    if not is_local(latest):
                         running.append((item["id"], latest))
         for target_id, latest in running:
             result[target_id]["docker_confirmed"] = self._confirm_stop(target_id, latest)

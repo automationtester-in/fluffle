@@ -1613,6 +1613,7 @@ def display_requests(requests: list[dict]) -> list[dict]:
             **{key: request[key] for key in request_fields if key in request},
             "runs": [
                 {
+                    "provider": "coderabbit",  # Records from before the provider was saved are CodeRabbit's.
                     **{key: run[key] for key in run_fields if key in run},
                     "retryable": run.get("status") not in {"pending", "running"} and not terminal_cleanup_pending(run),
                 }

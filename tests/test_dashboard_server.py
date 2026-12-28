@@ -636,7 +636,15 @@ class GroupedEndpointTests(unittest.TestCase):
             "repository": "projects/app",
             "base": "base-sha",
             "head": "head-sha",
-            "runs": [{"id": "run-test", "status": "pending", "retryable": False, "retry_of": "run-original"}],
+            "runs": [
+                {
+                    "id": "run-test",
+                    "provider": "coderabbit",
+                    "status": "pending",
+                    "retryable": False,
+                    "retry_of": "run-original",
+                }
+            ],
         }
         with mock.patch.object(dashboard, "RequestStore") as factory:
             factory.return_value.list.return_value = [request]
@@ -653,6 +661,11 @@ class GroupedEndpointTests(unittest.TestCase):
             self.assertNotIn(b"daemon-secret", page)
             srv = Server(self, self.ws)
             self.assertIn(b"const GROUPED_ACTIONS = false;", srv.request("GET", "/")[1])
+
+    def test_display_requests_names_the_provider_of_records_from_before_it_was_saved(self) -> None:
+        runs = [{"id": "old", "profile": "team-a", "status": "failure"}, {"id": "new", "provider": "pr-agent"}]
+        shown = dashboard.display_requests([{"id": "req-1", "runs": runs}])[0]["runs"]
+        self.assertEqual([run["provider"] for run in shown], ["coderabbit", "pr-agent"])
 
     def test_display_requests_blocks_retry_during_pending_cleanup_and_hides_runtime_fields(self) -> None:
         requests = [
@@ -1236,6 +1249,7 @@ class GroupedEndpointTests(unittest.TestCase):
 
         self.grouped.create.side_effect = None
         request, attempts = {"id": "req-1"}, [{"id": "run-1", "status": "pending"}]
+        shown = {"id": "run-1", "provider": "coderabbit", "status": "pending", "retryable": False}
         self.grouped.create.return_value = request, attempts
         with mock.patch.object(dashboard, "spawn", side_effect=OSError("launch failed")):
             self.assertEqual(self.srv.post("/api/requests", self.payload)[0], 500)
@@ -1247,7 +1261,7 @@ class GroupedEndpointTests(unittest.TestCase):
             self.assertEqual(status, 202)
             self.assertEqual(
                 json.loads(result),
-                {"request": request, "runs": [{"id": "run-1", "status": "pending", "retryable": False}]},
+                {"request": request, "runs": [shown]},
             )
             launch.assert_called_once()
             self.assertEqual(

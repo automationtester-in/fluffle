@@ -135,6 +135,7 @@ It receives the saved diff in a read-only mount with no network or credentials.
 No earlier advisory result is reused. The dashboard exposes the input digest
 and reported coverage under Evidence. Read locations with `fluffle logs RUN_ID`.
 The remote worker pilot remains CodeRabbit-only.
+A local attempt needs macOS or Linux, because offline checks do not run on Windows.
 Fluffle checks each reported start line against the added lines of the supplied diff.
 It rejects the whole report if any location falls outside the patch or the report
 contains more than 100 issues. Tests simulate a patch that asks the reviewer to flag

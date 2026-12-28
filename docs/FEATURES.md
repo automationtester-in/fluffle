@@ -130,10 +130,14 @@ the attempt requires no Docker call.
 - A local PR-Agent attempt receives a frozen diff. Evidence records the image, input digest when
   available, completion, reported omissions, locations and reuse. Partial or failed reports
   exit 1. An empty patch skips the check. Stopping it signals the offline check directly.
+  It needs macOS or Linux and uses this machine's Docker, like every offline check, also when the
+  selected Docker context is another machine.
 - Grouped CodeRabbit attempts run in agent mode and use the profile's saved sign-in
   (API keys are not supported here).
-- Each attempt is pinned to the Docker daemon it started on. Recovery checks the worker's
+- Each CodeRabbit attempt is pinned to the Docker daemon it started on. Recovery checks the worker's
   process identity and confirms container cleanup on that daemon before Retry.
+- If the worker of a local attempt dies, Retry is possible at once. Its scanner is removed when the next
+  check takes the same slot, so with several slots the old scanner can run on for a while.
 - Refused inputs: Git LFS (any tracked LFS attribute), edits inside a submodule, replace refs.
 
 ## History and results

@@ -36,6 +36,7 @@ _LIMITS = {
     "timeout": (1, 3600),
 }
 PATCH_REVIEWERS = {"pr-agent", "aider"}
+SNAPSHOTS_SUPPORTED = hasattr(os, "O_NOFOLLOW")  # Windows cannot copy a checkout without following links
 _MAX_BYTES = 128 * 1024 * 1024
 
 
@@ -169,7 +170,7 @@ def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str]
         .stdout.decode()
         .split("\0")
     )
-    if len(names) > 10001 or not hasattr(os, "O_NOFOLLOW"):
+    if len(names) > 10001 or not SNAPSHOTS_SUPPORTED:
         raise ValueError("Unsupported snapshot")
     # The outer TemporaryDirectory stays private. Allow the container UID to
     # traverse the bind mount even with a restrictive host umask.

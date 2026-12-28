@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from fluffle import docker, onboard
+from fluffle import docker, onboard, policy
 from fluffle.config import ConfigError
 from fluffle.grouped import (
     GroupedReviews,
@@ -129,6 +129,7 @@ class GroupedTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "was not found"):
             self.coordinator.retry(request["id"], "missing")
 
+    @unittest.skipUnless(policy.SNAPSHOTS_SUPPORTED, "offline checks need macOS or Linux")
     def test_add_local_pr_agent_uses_saved_patch_and_retries_without_coderabbit(self):
         state = self.workspace.state
         (self.repo / "file.txt").write_text("change\n", encoding="utf-8")
@@ -195,14 +196,87 @@ class GroupedTests(unittest.TestCase):
             self.assertTrue(result[retry["id"]]["stop_requested"])
             stop.assert_not_called()
 
-    def test_local_pr_agent_completion_and_cancellation(self):
-        from fluffle import policy, review
+    def pin_local_reviewer(self) -> None:
+        """Make local attempts possible on every system. The check itself is replaced in these tests."""
+        supported = patch.object(policy, "SNAPSHOTS_SUPPORTED", True)
+        supported.start()
+        self.addCleanup(supported.stop)
+        (self.workspace.state.root / "reviewers.toml").write_text(f'[images]\npr-agent="sha256:{"b" * 64}"')
 
+    def test_a_local_attempt_is_refused_where_offline_checks_cannot_run(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        with patch.object(policy, "SNAPSHOTS_SUPPORTED", False):
+            with self.assertRaisesRegex(ConfigError, "macOS or Linux"):
+                self.coordinator.add(request["id"], "local", provider="pr-agent")
+
+    def test_a_local_attempt_leaves_the_docker_server_of_coderabbit_alone(self):
+        """That server can be another machine, or be down, while the offline check runs here."""
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        remote = AssertionError("asked the Docker server")
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "pin_target", side_effect=remote),
+            patch.object(docker, "daemon_id", side_effect=remote),
+            patch.object(docker, "remove_review_container", side_effect=remote),
+            patch.object(policy.CheckSet, "run", return_value={"pr-agent": {"status": "clean"}}),
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), 0)
+            row = self.coordinator.store.runs(rid)[-1]
+            self.assertEqual(row["status"], "complete")
+            self.assertFalse([key for key in row if key in {"docker_context", "docker_daemon_id", "docker_config_dir"}])
+            # A worker that died leaves no container of this name. The scanner's own slot has its cleanup.
+            for status in ("running", "failure"):
+                with self.subTest(status):
+                    lost = self.coordinator.add(rid, "local", provider="pr-agent")[0]
+                    self.coordinator.store.update_run(
+                        rid,
+                        lost["id"],
+                        status=status,
+                        worker_pid=99999999,
+                        execution_claim="lost",
+                        docker_cleanup_confirmed=False,
+                    )
+                    retry = self.coordinator.retry(rid, lost["id"])[0]
+                    self.assertEqual((retry["provider"], retry["retry_of"]), ("pr-agent", lost["id"]))
+                    self.coordinator.stop(rid, retry["id"])
+
+    def test_an_interrupted_local_attempt_has_no_container_to_stop(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        started = threading.Event()
+
+        def check(*args, **_options):
+            started.set()
+            self.assertTrue(args[4].wait(10))
+            return {"pr-agent": {"status": "cancelled"}}
+
+        def interrupted(_futures):
+            self.assertTrue(started.wait(10))
+            raise KeyboardInterrupt
+
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", side_effect=check, autospec=True),
+            patch("fluffle.grouped.as_completed", side_effect=interrupted),
+            patch("fluffle.grouped.stop_running") as stop,
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), EXIT_INTERRUPTED)
+        stop.assert_not_called()
+        self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], "stopped")
+
+    def test_local_pr_agent_completion_and_cancellation(self):
+        from fluffle import review
+
+        self.pin_local_reviewer()
         state = self.workspace.state
         request, _ = self.create()
         rid = request["id"]
-        image = "sha256:" + "b" * 64
-        (state.root / "reviewers.toml").write_text(f'[images]\npr-agent="{image}"')
         for status, expected, code in (
             ("skipped", "skipped", 0),
             ("partial", "failure", 1),
