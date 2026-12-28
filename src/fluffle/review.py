@@ -567,8 +567,11 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     if problem:
         return None
     checkout = checkout or repo
-    # Git compares names letter by letter, also on a disk that does not.
-    inside = _path_inside(spelled_on_disk(selected.resolve(), repo.resolve()), checkout)
+    try:
+        # Git compares names letter by letter, also on a disk that does not.
+        inside = _path_inside(spelled_on_disk(selected.resolve(), repo.resolve()), checkout)
+    except OSError:  # the checkout has just disappeared
+        return None
     if inside is None:
         return None
     # The separator also keeps Git from taking a revision for a file of that name, such as HEAD.
@@ -1258,7 +1261,6 @@ def _run_review(
     def unchanged() -> bool:
         return (
             admit_metadata(sel.repo, config.root) == admission
-            and _review_directory(sel.repo, original_review_args)[1] is None
             and _selected_checkout(sel.repo, admission, original_review_args) == checkout
         )
 

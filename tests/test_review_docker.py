@@ -756,6 +756,42 @@ class BasePreflightTests(unittest.TestCase):
                 self.call(review_args=["--dir", "folder", "--base-commit", "HEAD"])
         run.assert_not_called()
 
+    def test_a_checkout_that_disappears_before_the_last_count_is_refused_and_not_a_failed_review(self) -> None:
+        repo = self.fx.repo
+        (repo / "one.txt").write_text("a\n", encoding="utf-8")
+        self.git("add", "one.txt")
+        self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 1)
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(
+                self.fx.state, "mark_running", side_effect=lambda *_args: repo.rename(repo.with_name("gone"))
+            ),
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--uncommitted"])
+        run.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs(), [])
+        self.assertIsNone(review.changed_file_count(repo, ["--uncommitted"]))
+
+    def test_a_base_deleted_during_the_last_count_is_refused_without_checks(self) -> None:
+        self.git("branch", "short-lived")
+
+        def count(*_args: object) -> int:
+            if counted.call_count == 2:
+                self.git("branch", "-D", "short-lived")
+            return 1
+
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "image_id", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+            mock.patch.object(review, "changed_file_count", side_effect=count) as counted,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--base", "short-lived"])
+        run.assert_not_called()
+
     def test_a_second_dir_is_refused_before_any_container(self) -> None:
         for second in (["--dir", "nested"], ["--dir=nested"]):
             for dry_run in (True, False):
