@@ -117,7 +117,8 @@ is taken from the current directory if that folder exists there, otherwise from 
 `fluffle review projects/app` works from any directory. The repository must be inside `root`.
 
 Even a dry run checks Git metadata before it chooses a base.
-If you used `git init --separate-git-dir`, keep that Git directory inside `root` too.
+If you used `git init --separate-git-dir`, keep that Git directory inside `root` too, and run
+`git config fluffle.checkout "$PWD"` once in the checkout, so that no other folder can claim its history.
 Linked worktrees can share their main checkout's Git directory. For shared clones and
 other setups, see [Git metadata checks](docs/FEATURES.md#reviewing-the-current-checkout).
 

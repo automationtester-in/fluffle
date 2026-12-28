@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -559,19 +560,60 @@ class BasePreflightTests(unittest.TestCase):
                 inspect.assert_not_called()
                 command.assert_not_called()
 
+    def test_a_nested_checkout_with_foreign_metadata_is_refused_before_git_reads_it(self) -> None:
+        nested = self.fx.repo / "nested"
+        nested.mkdir()
+        (nested / ".git").write_text("gitdir: /elsewhere/private.git\n", encoding="utf-8")
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run), mock.patch.object(review, "_git") as inspect:
+                with self.assertRaisesRegex(ConfigError, "app: nested' has Git metadata"):
+                    self.call(dry_run=dry_run, review_args=["--uncommitted", "--dir", "nested"])
+                inspect.assert_not_called()
+
+    def test_metadata_is_checked_again_after_each_wait_before_git_reads_the_checkout(self) -> None:
+        good, bad = review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)
+        for waits, answers in ((False, [good, bad]), (True, [good, good, bad])):
+            events: list[str] = []
+            pending = iter(answers)
+
+            def admit(*_args: object, events: list[str] = events, pending: Iterator = pending) -> object:
+                events.append("admit")
+                return next(pending)
+
+            def read(*_args: object, events: list[str] = events, **_kwargs: object) -> str:
+                events.append("git")
+                return "main"
+
+            def pause(*_args: object, events: list[str] = events, **_kwargs: object) -> None:
+                events.append("wait")
+
+            with (
+                self.subTest(waits=waits),
+                mock.patch.object(review, "admit_metadata", side_effect=admit),
+                mock.patch.object(review, "_git", side_effect=read),
+                mock.patch.object(docker, "build_image", side_effect=pause),
+                mock.patch.object(review, "_wait_for_slot", side_effect=pause),
+                mock.patch.object(docker, "run_container") as run,
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                    self.call(wait=waits, review_args=["--uncommitted"])
+            run.assert_not_called()
+            self.assertEqual(events[-2:], ["wait", "admit"])
+            self.assertEqual(events.count("wait"), 1 + waits)
+
     def test_a_checkout_that_becomes_broken_before_launch_is_refused(self) -> None:
-        with (
-            mock.patch.object(
-                review,
-                "admit_metadata",
-                side_effect=[review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)],
-            ),
-            mock.patch.object(docker, "build_image"),
-            mock.patch.object(docker, "run_container") as run,
-        ):
-            with self.assertRaisesRegex(ConfigError, "no longer usable"):
-                self.call()
-        run.assert_not_called()
+        good, bad = review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)
+        for answers in ([good, bad], [good, good, bad]):  # after the image build, and just before launch
+            with (
+                self.subTest(checks=len(answers)),
+                mock.patch.object(review, "admit_metadata", side_effect=answers) as admit,
+                mock.patch.object(docker, "build_image"),
+                mock.patch.object(docker, "run_container") as run,
+            ):
+                with self.assertRaisesRegex(ConfigError, "no longer usable"):
+                    self.call()
+            run.assert_not_called()
+            self.assertEqual(admit.call_count, len(answers))
 
     def test_a_checkout_whose_git_directory_is_deleted_before_launch_is_refused(self) -> None:
         def delete_git_directory(*_args: object, **_kwargs: object) -> None:

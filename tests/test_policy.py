@@ -110,6 +110,13 @@ class PolicyTests(unittest.TestCase):
             self.assertTrue(suite.run(self.plan, self.state, self.repo, None, False)["ruff"]["reused"])
             run.assert_called_once()
 
+    def test_a_checkout_that_changed_while_waiting_for_other_checks_is_not_read(self):
+        with patch.object(policy, "snapshot") as snapshot, patch.object(docker, "run_check") as run:
+            rows = policy.CheckSet().run(self.plan, self.state, self.repo, None, False, unchanged=lambda: False)
+        self.assertEqual(rows["ruff"], {"status": "failed", "reason": "checkout changed"})
+        snapshot.assert_not_called()
+        run.assert_not_called()
+
     def test_scan_copy_is_in_the_state_folder_and_leftovers_are_removed(self):
         scans = self.state.root / "scans"
         for name in ("scan-dead", "scan-live", "notes"):
@@ -268,7 +275,7 @@ class PolicyTests(unittest.TestCase):
             valid = review.MetadataAdmission(True, None)
             invalid = review.MetadataAdmission(False, None)
             with (
-                patch.object(review, "admit_metadata", side_effect=[valid, valid, invalid]),
+                patch.object(review, "admit_metadata", side_effect=[valid, valid, valid, valid, invalid]),
                 self.assertRaisesRegex(ConfigError, "during offline checks"),
             ):
                 execute()

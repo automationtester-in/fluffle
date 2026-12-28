@@ -38,9 +38,12 @@
 - Reviews and dry runs check Git metadata before reading HEAD to choose a base or counting changes.
 - Git calls in a reviewed checkout allow no transport at all, whatever the checkout's settings say.
 - A `.git` file that names a separate Git directory is accepted only when that directory is inside the
-  root folder and belongs to the checkout. A `.git` file naming another repository, a bare repository or a
+  root folder and its settings name the checkout. **After `git init --separate-git-dir`, name it once** with
+  `git config fluffle.checkout "$PWD"`. Submodules need nothing. A `.git` file naming another repository, a bare repository or a
   submodule of another checkout is refused, also when saving a request. Linked worktrees work as before,
   but metadata outside the repository's own `worktrees` folder is refused.
+- The same checks cover a nested checkout that `--dir` selects. They run again after an image build or a
+  wait, before Git reads the checkout.
 - Git metadata that can take its history or files from another place is refused, for an ordinary checkout,
   a linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`,
   `info`, `lfs` and `modules`), a symbolic ref outside `refs/`, a `commondir` file, a `core.worktree` or

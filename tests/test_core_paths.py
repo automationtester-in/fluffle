@@ -773,7 +773,7 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertTrue(after.usable)
             self.assertEqual(before.identity, after.identity)
             self.assertNotEqual(before, after)
-            with mock.patch.object(Path, "read_bytes", side_effect=OSError) as read:
+            with mock.patch.object(Path, "open", side_effect=OSError) as read:
                 self.assertFalse(review.admit_metadata(wt, base).usable)
                 read.assert_called_once()
 
@@ -840,7 +840,7 @@ class ReviewHelperTests(unittest.TestCase):
             (store / "objects").mkdir(parents=True)
             (store / "refs").mkdir()
             (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            (store / "config").write_text("[core]\n", encoding="utf-8")
+            (store / "config").write_text("[fluffle]\n\tcheckout = ../checkout\n", encoding="utf-8")
             checkout = base / "checkout"
             checkout.mkdir()
             (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
@@ -854,9 +854,9 @@ class ReviewHelperTests(unittest.TestCase):
             (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             # The runner receives exactly this directory, and docker mounts every extra path read-only.
             self.assertEqual(review._mounts_of(review.admit_metadata(checkout, base)), [store.resolve()])
-            # Git recognises a Git directory by HEAD, objects and refs alone, so a missing config is accepted too.
+            # Without a config, nothing says which checkout the directory belongs to.
             (store / "config").unlink()
-            self.assertEqual(review.git_common_dir(checkout, base), store.resolve())
+            self.assertIsNone(review.git_common_dir(checkout, base))
 
     def test_a_git_file_may_not_lead_to_another_repository(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -874,7 +874,8 @@ class ReviewHelperTests(unittest.TestCase):
             git("init", "-q", "--bare", str(root / "mirror.git"))
             git("init", "-q", f"--separate-git-dir={base / 'outside.git'}", str(base / "elsewhere"))
             git("init", "-q", f"--separate-git-dir={root / 'module.git'}", str(root / "module"))
-            for gitdir in (root / "other" / ".git", root / "mirror.git", base / "outside.git"):
+            git("config", "--file", str(base / "outside.git" / "config"), "fluffle.checkout", str(checkout))
+            for gitdir in (root / "other" / ".git", root / "mirror.git", base / "outside.git", root / "module.git"):
                 with self.subTest(gitdir.name):
                     dot_git.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
                     self.assertFalse(review.admit_metadata(checkout, root).usable)
@@ -887,11 +888,18 @@ class ReviewHelperTests(unittest.TestCase):
             (forged / "commondir").write_text(f"{root / 'other' / '.git'}\n", encoding="utf-8")
             dot_git.write_text("gitdir: .admin\n", encoding="utf-8")
             self.assertFalse(review.admit_metadata(checkout, root).usable)
+            # Git records no checkout for a separate directory. The person names it, and only that one may use it.
+            self.assertFalse(review.admit_metadata(root / "module", root).usable)
+            git("config", "--file", str(root / "module.git" / "config"), "fluffle.checkout", str(root / "module"))
+            self.assertTrue(review.admit_metadata(root / "module", root).usable)
+            dot_git.write_text(f"gitdir: {root / 'module.git'}\n", encoding="utf-8")
+            self.assertFalse(review.admit_metadata(checkout, root).usable)
             # core.bare may stand in the worktree settings alone.
             settings = root / "module.git" / "config.worktree"
             settings.write_text("[core]\n\tbare = true\n", encoding="utf-8")
             self.assertFalse(review.admit_metadata(root / "module", root).usable)
             settings.unlink()
+            git("config", "--file", str(root / "module.git" / "config"), "--unset", "fluffle.checkout")
             # A submodule's Git directory names the one checkout it belongs to.
             git("config", "--file", str(root / "module.git" / "config"), "core.worktree", "../module")
             dot_git.write_text(f"gitdir: {root / 'module.git'}\n", encoding="utf-8")
@@ -1063,6 +1071,7 @@ class ReviewHelperTests(unittest.TestCase):
             git("-C", root / "other", "commit", "-q", "--allow-empty", "-m", "private")
             # A space at the end of the name in a .git file.
             git("init", "-q", f"--separate-git-dir={root / 'apart.git'}", root / "apart")
+            git("config", "--file", root / "apart.git" / "config", "fluffle.checkout", root / "apart")
             self.assertTrue(usable("apart"))
             (root / "apart.git ").symlink_to(root / "other" / ".git", target_is_directory=True)
             (root / "apart" / ".git").write_text(f"gitdir: {root / 'apart.git'} \n", encoding="utf-8")
@@ -1094,6 +1103,7 @@ class ReviewHelperTests(unittest.TestCase):
             (root / "linked").mkdir()
             broken = root / "x\ny.git"
             git("init", "-q", f"--separate-git-dir={broken}", root / "linked" / "made")
+            git("config", "--file", broken / "config", "fluffle.checkout", root / "linked" / "made")
             (root / "short").symlink_to(broken, target_is_directory=True)
             (root / "linked" / "made" / ".git").write_text(f"gitdir: {root / 'short'}\n", encoding="utf-8")
             self.assertFalse(usable("linked/made"))
@@ -1114,6 +1124,43 @@ class ReviewHelperTests(unittest.TestCase):
             env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
             subprocess.run(["git", "init", "-q", str(Path(tmp) / "Zoë")], check=True, env=env)
             self.assertTrue(review.admit_metadata(Path(tmp) / "Zoë", Path(tmp)).usable)
+
+    def test_an_oversized_pointer_file_is_refused_without_reading_it_all(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pointer = Path(tmp) / "checkout" / ".git"
+            pointer.parent.mkdir()
+            with pointer.open("wb") as stream:
+                stream.write(b"gitdir: x")
+                stream.truncate(1 << 30)
+            with self.assertRaisesRegex(ValueError, "oversized"):
+                review._pointer(pointer)
+            self.assertFalse(review.admit_metadata(pointer.parent, Path(tmp)).usable)
+
+    def test_a_nested_checkout_selected_by_dir_is_admitted_too(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args: object) -> None:
+                subprocess.run(["git", *map(str, args)], check=True, capture_output=True, env=env)
+
+            repo = root / "app"
+            for folder in (root / "private", repo, repo / "own"):
+                git("init", "-q", folder)
+            (repo / "own" / "deep").mkdir()
+            (repo / "plain").mkdir()
+            (repo / "claims").mkdir()
+            (repo / "claims" / ".git").write_text(f"gitdir: {root / 'private' / '.git'}\n", encoding="utf-8")
+            git("init", "-q", "--bare", repo / "shape")
+            outer = review.admit_metadata(repo, root)
+            own = review.admit_metadata(repo / "own", root)
+            self.assertTrue(own.usable)
+            for args in ([], ["--dir", "."], ["--dir", "plain"], ["--dir", "missing"]):
+                self.assertEqual(review.admit_scope(repo, root, args), (outer,))
+            for args in (["--dir", "own"], ["--dir=/repo/own/deep"]):
+                self.assertEqual(review.admit_scope(repo, root, args), (outer, own))
+            for name in ("claims", "shape"):
+                self.assertFalse(review.admit_scope(repo, root, ["--dir", name])[-1].usable)
 
     def test_a_folder_called_git_is_refused_in_every_spelling_the_disk_accepts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

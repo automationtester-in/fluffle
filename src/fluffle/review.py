@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Any, NamedTuple, TextIO
@@ -102,6 +103,7 @@ def git_common_dir(repo: Path, root: Path) -> Path | None:
 _LINKS_ALLOWED = frozenset({"hooks", "info", "lfs", "modules"})
 _WINDOWS_JUNCTION = 0xA0000003
 _LONGEST_REF = 4096
+_LONGEST_POINTER = 65536  # longer than any path the supported systems accept
 _FREE_TEXT = frozenset({"description", "locked"})  # a repository's description, and why a worktree is locked
 
 
@@ -227,28 +229,38 @@ def _reads_other_files(repo: Path) -> bool:
 
 
 def _belongs_elsewhere(repo: Path, gitdir: Path) -> bool:
-    """True when a separate Git directory says, by its place or its own settings, that it is not this checkout's.
+    """True unless a separate Git directory's own settings name this checkout, and nothing in it says otherwise.
 
-    A .git folder belongs to the folder that holds it, a bare repository has no checkout, and core.worktree (set in
-    every submodule's Git directory) names the checkout it belongs to.
+    A .git folder belongs to the folder that holds it, and a bare repository has no checkout. Git records the
+    checkout only for a submodule, in core.worktree. For `git init --separate-git-dir` it records nothing, so any
+    .git file could claim the directory, and the person names the checkout in fluffle.checkout instead. Git ignores
+    that setting, so it also works in the runner, where the checkout has another path.
     """
     # Ask the disk, because it may accept other spellings of the name, such as .GIT.
     if gitdir.name == ".git" or _same_folder(gitdir.parent / ".git", gitdir):
         return True
+    claimed = False
     for file in ("config", "config.worktree"):
         if not (gitdir / file).is_file():
             continue
         if _own_setting(gitdir, file, "core.bare", "--type=bool") == "true":
             return True
-        worktree = _own_setting(gitdir, file, "core.worktree")
-        if worktree and not _same_folder(gitdir / worktree, repo):
-            return True
-    return False
+        for name in ("core.worktree", "fluffle.checkout"):
+            checkout = _own_setting(gitdir, file, name)
+            if checkout:
+                if not _same_folder(gitdir / checkout, repo):
+                    return True
+                claimed = True
+    return not claimed
 
 
 def _pointer(file: Path) -> str:
     """The text of a .git, gitdir or commondir file as Git reads it: only line ends at its end are dropped."""
-    data = file.read_bytes().rstrip(b"\r\n")
+    with file.open("rb") as stream:
+        data = stream.read(_LONGEST_POINTER + 1)
+    if len(data) > _LONGEST_POINTER:
+        raise ValueError("oversized Git pointer file")
+    data = data.rstrip(b"\r\n")
     if any(byte < 32 for byte in data):
         raise ValueError("control character in a Git pointer file")  # Git never writes one
     return os.fsdecode(data)
@@ -258,9 +270,9 @@ def _git_directories(repo: Path, dot_git: Path, root: Path) -> tuple[Path, Path]
     """The common and per-checkout Git directories a .git file names, or None when it cannot be used.
 
     A linked worktree's metadata must name this checkout's .git file back and lie inside its common directory,
-    which is mounted. A separate Git directory has no backlink, so it is accepted only inside the configured root
-    folder, when it has a Git directory's shape and nothing in it names another checkout. Anything else is refused,
-    because a .git file can name any directory on the host.
+    which is mounted. A separate Git directory is accepted only inside the configured root folder, when it has a Git
+    directory's shape and its own settings name this checkout. Anything else is refused, because a .git file can
+    name any directory on the host.
     """
     try:
         line = _pointer(dot_git)
@@ -284,8 +296,7 @@ def _git_directories(repo: Path, dot_git: Path, root: Path) -> tuple[Path, Path]
             if gitdir.parent != common / "worktrees" or _borrows_history(common):
                 return None
             return common, gitdir
-        # The shape Git itself requires: HEAD is a file, objects and refs are directories. config is optional.
-        if not ((gitdir / "HEAD").is_file() and (gitdir / "objects").is_dir() and (gitdir / "refs").is_dir()):
+        if not _has_git_shape(gitdir):
             return None
         if (
             not any(_same_folder(parent, root) for parent in gitdir.parents)
@@ -343,12 +354,31 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
         return refused
 
 
+def _nested_checkout(repo: Path, review_args: list[str]) -> Path | None:
+    """The folder whose Git metadata applies to --dir when that is not the checkout's own, such as a submodule."""
+    selected, _problem = _review_directory(repo, review_args)
+    if selected is None:
+        return None  # base_problem reports it
+    inside = takewhile(lambda folder: folder != repo.resolve(), (selected, *selected.parents))
+    # Git also uses a folder that has the shape of a bare repository, without any .git in it.
+    return next((f for f in inside if os.path.lexists(f / ".git") or _has_git_shape(f)), None)
+
+
+def admit_scope(repo: Path, root: Path, review_args: list[str]) -> tuple[MetadataAdmission, ...]:
+    """Admit the checkout and then the nested checkout that --dir selects, if any, before Git runs in either."""
+    outer = admit_metadata(repo, root)
+    nested = _nested_checkout(repo, review_args) if outer.usable else None
+    return (outer,) if nested is None else (outer, admit_metadata(nested, root))
+
+
 def metadata_problem(name: str, root: Path) -> str:
     """Why a checkout's Git metadata is refused, and what helps."""
     return (
         f"'{name}' has Git metadata that does not link back to it, or that can read from another place. In a linked "
         "worktree, run `git worktree repair` or use its main checkout. A separate Git directory must be inside the "
-        f"root folder {root}. Refused inside the Git directory are links (except hooks, info, lfs and modules), a "
+        f"root folder {root} and name its checkout: in the checkout, run "
+        '`git config fluffle.checkout "$PWD"`. '
+        "Refused inside the Git directory are links (except hooks, info, lfs and modules), a "
         "commondir file, a symbolic ref outside refs/, a core.worktree or extensions.refStorage that names another "
         "folder, folders that cannot be read, and control characters in its path. A shared clone "
         "(objects/info/alternates) needs its own objects: run `git repack -a -d`, then remove that file."
@@ -374,13 +404,12 @@ def _mounts_of(admission: MetadataAdmission) -> list[Path]:
 
 def _git_metadata_present(repo: Path) -> bool:
     """An ordinary checkout's .git directory must hold Git's own structure. A .git file never qualifies here."""
-    dot_git = repo / ".git"
-    return (
-        dot_git.is_dir()
-        and (dot_git / "HEAD").is_file()
-        and (dot_git / "objects").is_dir()
-        and (dot_git / "refs").is_dir()
-    )
+    return _has_git_shape(repo / ".git")
+
+
+def _has_git_shape(folder: Path) -> bool:
+    """The shape Git itself requires: HEAD is a file, objects and refs are directories. config is optional."""
+    return (folder / "HEAD").is_file() and (folder / "objects").is_dir() and (folder / "refs").is_dir()
 
 
 def linked_metadata_is_broken(repo: Path, root: Path) -> bool:
@@ -484,7 +513,7 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
     try:
         relative = (mount / directory).relative_to(mount)
         selected = repo.joinpath(*relative.parts).resolve()
-        selected.relative_to(repo)
+        selected.relative_to(repo.resolve())
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
     if not selected.is_dir():
@@ -998,11 +1027,12 @@ def _run_review(
     sel = selection or select_repo(config, repo_arg, profile_override)
     reject_state_inside_checkout(state, sel.repo)
     # Even a dry run inspects HEAD and may print it while choosing a base.
-    admission = admit_metadata(sel.repo, config.root)
-    if not admission.usable:
-        raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
+    admission = admit_scope(sel.repo, config.root, review_args)
+    if not admission[-1].usable:
+        name = sel.rel if len(admission) == 1 else f"{sel.rel}: {_flag_value(review_args, '--dir')}"
+        raise ConfigError(f"{metadata_problem(name, config.root)} No review was started, so no quota was used.")
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
-    admitted_mounts = _mounts_of(admission)
+    admitted_mounts = _mounts_of(admission[0])
 
     review_args = pin_uncommitted_base(sel.repo, review_args)
     profile = config.profile(sel.profile)
@@ -1057,15 +1087,26 @@ def _run_review(
 
     plan = policy.load(state)
     state.ensure_profile(sel.profile)
+    request_id = request_id or make_request_id()
+
+    def unchanged() -> bool:
+        return admit_scope(sel.repo, config.root, original_review_args) == admission
+
+    changed = (
+        f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
+        "by the runner. Start the review again. No review was started, so no quota was used."
+    )
     if not worker_runtime:
         docker.build_image(docker_context, image, source_dir)
+        # After every long wait, check the metadata again before Git reads the checkout.
+        if not unchanged():
+            return _refuse_before_launch(state, request_id, cancellation, changed)
     if automatic_local_base:
         review_args = pin_uncommitted_base(sel.repo, original_review_args)
         problem = base_problem(sel.repo, review_args)
         if problem is not None:
             raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
-    request_id = request_id or make_request_id()
     sidecar_path = state.review_account_path(sel.profile, request_id)
     branch = current_branch(sel.repo)
     # The host alone decides when to wait. The container starts with WAIT_FOR_SLOT=0, so it never waits
@@ -1084,6 +1125,8 @@ def _run_review(
             except (KeyboardInterrupt, WaitCancelledError):
                 state.clear_running(request_id)
                 return EXIT_INTERRUPTED
+            if not unchanged():
+                return _refuse_before_launch(state, request_id, cancellation, changed)
             # The checkout may have moved while this review waited; record what the container will see.
             branch = current_branch(sel.repo)
             # Resolve an automatic local-only base after waiting so it follows the current HEAD.
@@ -1096,17 +1139,9 @@ def _run_review(
                 return _refuse_before_launch(
                     state, request_id, cancellation, f"{problem} No review was started, so no quota was used."
                 )
-        # The checkout may have been replaced since admission, during the image build or a slot wait, also by
-        # another valid one at the same path. Only what is true at launch may be passed to the runner.
-        after = admit_metadata(sel.repo, config.root)
-        if not after.usable or after != admission:
-            return _refuse_before_launch(
-                state,
-                request_id,
-                cancellation,
-                f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
-                "by the runner. Start the review again. No review was started, so no quota was used.",
-            )
+        # Only what is still true at launch may be passed to the runner.
+        if not unchanged():
+            return _refuse_before_launch(state, request_id, cancellation, changed)
         cmd = docker.review_command(
             context=docker_context,
             image=image,
@@ -1182,15 +1217,14 @@ def _run_review(
                     stop,
                     selection is not None or "--include-untracked" in review_args,
                     base_commit,
+                    unchanged=unchanged,
                     docker_host=docker.scanner_host(docker_context) if plan.images else docker.DEFAULT_SCANNER_HOST,
                     **scope,
                 )
             with plan.slot(state, stop) if plan else nullcontext(True) as ready:
                 if ready:
                     # Scanner and host-capacity waits can outlast the original Git checks.
-                    if plan and (
-                        admit_metadata(sel.repo, config.root) != admission or base_problem(sel.repo, review_args)
-                    ):
+                    if plan and (not unchanged() or base_problem(sel.repo, review_args)):
                         return _refuse_before_launch(
                             state,
                             request_id,

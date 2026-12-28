@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -394,6 +395,7 @@ class CheckSet:
         *,
         committed_head: str | None = None,
         docker_host: str = docker.DEFAULT_SCANNER_HOST,
+        unchanged: Callable[[], bool] = lambda: True,
     ) -> dict:
         if not policy.images:
             return {}
@@ -412,6 +414,10 @@ class CheckSet:
                 try:
                     dest = stack.enter_context(scan_folder(state)) / "source"
                     dest.mkdir()
+                    # Waiting for another profile's checks can outlast the caller's look at the Git metadata.
+                    reason = "checkout changed"
+                    if not unchanged():
+                        raise ValueError(reason)
                     reason = "snapshot unavailable"
                     files = snapshot(repo, dest, include_untracked, omitted)
                 except (OSError, ValueError, subprocess.SubprocessError):
