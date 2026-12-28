@@ -562,7 +562,11 @@ def estimate(state: State, repository: str, profile: str, group: str) -> str | N
         values = samples[key]
         if len(values) < 5:
             return "unknown"
-        return f"{median(values):.3g}{unit} ({min(values):.3g}–{max(values):.3g}, n={len(values)})"
+        # Three digits are enough, but from 1000 on they would print as 1.54e+03.
+        middle, low, high = (
+            f"{value:.0f}" if value >= 100 else f"{value:.3g}" for value in (median(values), min(values), max(values))
+        )
+        return f"{middle}{unit} ({low}–{high}, n={len(values)})"
 
     if len(samples["duration_seconds"]) < 5:
         return None
