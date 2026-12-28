@@ -164,8 +164,9 @@ def _populated_submodules(git: list[str], env: Mapping[str, str]) -> list[Path]:
     for entry in _run_git([*git, "ls-files", "--stage", "-z", "--full-name", "--", ":/"], env).split(b"\0"):
         if entry.startswith(b"160000 "):
             folder = top / os.fsdecode(entry.partition(b"\t")[2])
+            # Git finds the folder that a relative `gitdir:` starts from by the last "/", also on Windows.
             resolved = subprocess.run(
-                ["git", "rev-parse", "--resolve-git-dir", str(folder / ".git")],
+                ["git", "rev-parse", "--resolve-git-dir", (folder / ".git").as_posix()],
                 capture_output=True,
                 check=False,
                 timeout=60,

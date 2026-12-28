@@ -51,6 +51,8 @@
 
 ### Checkouts and workers
 
+- On Windows, Fluffle now finds submodules whose `.git` file holds a relative path, which is how Git writes it.
+  Before, it checked neither their Git metadata nor their filter settings, and `--dir` could not select them.
 - Reviews and dry runs check Git metadata before reading HEAD to choose a base or counting changes.
 - Git calls in a reviewed checkout allow no transport at all, whatever the checkout's settings say.
 - A `.git` file that names a separate Git directory is accepted only when that directory is inside the root
