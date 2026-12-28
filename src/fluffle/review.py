@@ -116,6 +116,18 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == _WINDOWS_JUNCTION
 
 
+def _can_block(path: str) -> bool:
+    """True for a named pipe or a device, which can hold up any Git command that opens it.
+
+    A socket cannot be opened as a file, so it fails at once. Git's file monitor keeps one here.
+    """
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISSOCK(mode))
+
+
 def _open_ref(path: str, flags: int) -> int:
     # A file can become a FIFO or a link between the directory walk and open.
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
@@ -124,7 +136,7 @@ def _open_ref(path: str, flags: int) -> int:
 def _leaves_refs(path: str, *, in_refs: bool = False) -> bool:
     """Refuse special files under refs/ and symbolic refs that lead outside it."""
     if not os.path.isfile(path):
-        # A socket at the top level can belong to Git's file monitor. A FIFO under refs/ could block Git.
+        # A socket at the top level can belong to Git's file monitor. Nothing but files belongs under refs/.
         return in_refs and os.path.lexists(path)
     try:
         stream = open(path, "rb", opener=_open_ref)
@@ -156,17 +168,13 @@ def _borrows_history(gitdir: Path) -> bool:
     """True when a Git directory can take history or settings from outside itself.
 
     It allows what is known to be harmless instead of listing what is not: no link anywhere, no objects or refs kept
-    in another place, and no symbolic ref outside refs/. A folder that cannot be listed raises, so the checkout is
-    refused.
+    in another place, and no symbolic ref outside refs/. It also refuses a file that would hold Git up. A folder that
+    cannot be listed raises, so the checkout is refused.
     """
     if os.path.lexists(gitdir / "commondir") or _is_link(str(gitdir)):
         return True
     # Another repository's objects are what makes its content readable here, however a ref comes to name them.
     if os.path.lexists(gitdir / "objects" / "info" / "alternates"):
-        return True
-    # Newer Git versions accept the address of another folder here.
-    storage = _own_setting(gitdir, "config", "extensions.refStorage")
-    if storage is not None and storage.lower() not in ("files", "reftable"):
         return True
     for folder, folders, files in os.walk(gitdir, onerror=_refuse_unreadable):
         top = folder == str(gitdir)
@@ -181,6 +189,8 @@ def _borrows_history(gitdir: Path) -> bool:
                 if not (top and name == "HEAD" and _names_a_branch(os.readlink(path))):
                     return True
                 linked_head = True  # Its target is checked under refs/. Do not follow the link when reading files.
+            elif _can_block(path):
+                return True
         # A linked worktree keeps refs of its own in worktrees/NAME. Other folders hold data, such as saved conflict
         # resolutions, that no ref can name, because every symbolic ref must stay in refs/. Some disks ignore case.
         inside = tuple(part.casefold() for part in inside)
@@ -193,7 +203,17 @@ def _borrows_history(gitdir: Path) -> bool:
             text = not place and (name.endswith("MSG") or name in _FREE_TEXT)  # such as COMMIT_EDITMSG
             if not text and _leaves_refs(os.path.join(folder, name), in_refs=bool(place)):
                 return True
-    return False
+    # Links are allowed in these two, but Git still reads files there, such as info/exclude and a submodule's HEAD.
+    if any(
+        _can_block(os.path.join(folder, name))
+        for top in ("info", "modules")
+        for folder, _folders, files in os.walk(gitdir / top, onerror=_refuse_unreadable)
+        for name in files
+    ):
+        return True
+    # Newer Git versions accept the address of another folder here. Read it only now that config is known to be a file.
+    storage = _own_setting(gitdir, "config", "extensions.refStorage")
+    return storage is not None and storage.lower() not in ("files", "reftable")
 
 
 def _git_opens(repo: Path, expected: Path, admin: Path) -> bool:
@@ -380,8 +400,8 @@ def metadata_problem(name: str, root: Path) -> str:
         '`git config fluffle.checkout "$PWD"`. '
         "Refused inside the Git directory are links (except hooks, info, lfs and modules), a "
         "commondir file, a symbolic ref outside refs/, a core.worktree or extensions.refStorage that names another "
-        "folder, folders that cannot be read, and control characters in its path. A shared clone "
-        "(objects/info/alternates) needs its own objects: run `git repack -a -d`, then remove that file."
+        "folder, named pipes and devices, folders that cannot be read, and control characters in its path. "
+        "A shared clone (objects/info/alternates) needs its own objects: run `git repack -a -d`, then remove that file."
     )
 
 

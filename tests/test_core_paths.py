@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
@@ -993,7 +995,9 @@ class ReviewHelperTests(unittest.TestCase):
             resolution = hooks.parent / "rr-cache" / "0a" / "postimage"
             resolution.parent.mkdir(parents=True)
             resolution.write_text("ref: main\n", encoding="utf-8")
-            os.mkfifo(hooks.parent / "monitor.ipc")
+            # A socket's path may hold only about 100 characters, so bind it by its name alone.
+            with contextlib.chdir(hooks.parent), socket.socket(socket.AF_UNIX) as monitor:
+                monitor.bind("monitor.ipc")
             self.assertTrue(review.admit_metadata(root / "hooks", root).usable)
             # A folder that cannot be listed could hide a link that Git still opens.
             closed = hooks.parent / "refs" / "heads"
@@ -1161,6 +1165,30 @@ class ReviewHelperTests(unittest.TestCase):
                 self.assertEqual(review.admit_scope(repo, root, args), (outer, own))
             for name in ("claims", "shape"):
                 self.assertFalse(review.admit_scope(repo, root, ["--dir", name])[-1].usable)
+
+    @unittest.skipIf(os.name == "nt", "named pipes in a folder are a POSIX feature")
+    def test_a_named_pipe_anywhere_git_reads_is_refused_without_waiting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q", str(root / "app")], check=True, env=env)
+            gitdir = root / "app" / ".git"
+            (gitdir / "modules" / "part").mkdir(parents=True)
+            (gitdir / "info" / "missing").symlink_to("nowhere")
+            self.assertTrue(review.admit_metadata(root / "app", root).usable)
+            places = "packed-refs shallow index config objects/ab info/exclude modules/part/HEAD".split()
+            for place in places:
+                with self.subTest(place):
+                    path, kept = gitdir / place, root / "kept"
+                    if path.exists():
+                        path.rename(kept)
+                    os.mkfifo(path)
+                    with mock.patch.object(review, "_git_exact", side_effect=AssertionError("Git would wait")):
+                        self.assertFalse(review.admit_metadata(root / "app", root).usable)
+                    path.unlink()
+                    if kept.exists():
+                        kept.rename(path)
+            self.assertTrue(review.admit_metadata(root / "app", root).usable)
 
     def test_a_folder_called_git_is_refused_in_every_spelling_the_disk_accepts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
