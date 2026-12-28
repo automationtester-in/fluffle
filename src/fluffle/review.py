@@ -570,7 +570,7 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     try:
         # Git compares names letter by letter, also on a disk that does not.
         inside = _path_inside(spelled_on_disk(selected.resolve(), repo.resolve()), checkout)
-    except OSError:  # the checkout has just disappeared
+    except (OSError, RuntimeError, ValueError):  # the folder has just disappeared, or a link has replaced it
         return None
     if inside is None:
         return None

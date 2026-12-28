@@ -774,6 +774,34 @@ class BasePreflightTests(unittest.TestCase):
         self.assertEqual(self.fx.state.read_runs(), [])
         self.assertIsNone(review.changed_file_count(repo, ["--uncommitted"]))
 
+    def test_a_folder_replaced_during_the_last_count_is_refused_and_leaves_nothing_running(self) -> None:
+        folder, gone = self.fx.repo / "folder", self.fx.repo / "gone"
+        folder.mkdir()
+        (folder / "one.txt").write_text("a\n", encoding="utf-8")
+        self.git("add", ".")
+        real = review.spelled_on_disk
+        # A link in its place leads outside the checkout or to itself, or its name no longer resolves.
+        for error in (ValueError, RuntimeError, OSError):
+
+            def spelled(*args: Path, error: type[Exception] = error) -> Path:
+                if not self.fx.state.running_info("swapped"):
+                    return real(*args)
+                folder.rename(gone)
+                raise error("replaced")
+
+            with (
+                self.subTest(error),
+                mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+                mock.patch.object(docker, "run_container") as run,
+                mock.patch.object(review, "spelled_on_disk", side_effect=spelled),
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                    self.call(review_args=["--uncommitted", "--dir", "folder"], request_id="swapped")
+            run.assert_not_called()
+            self.assertEqual(self.fx.state.read_runs(), [])
+            self.assertIsNone(self.fx.state.running_info("swapped"))
+            gone.rename(folder)
+
     def test_a_base_deleted_during_the_last_count_is_refused_without_checks(self) -> None:
         self.git("branch", "short-lived")
 
