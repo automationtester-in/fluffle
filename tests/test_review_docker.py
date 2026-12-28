@@ -630,6 +630,22 @@ class BasePreflightTests(unittest.TestCase):
             args = ["--uncommitted", "--include-untracked", "--dir", folder]
             self.assertEqual(review.changed_file_count(self.fx.repo, args, part), expected)
 
+    def test_a_submodules_git_directory_is_not_one_of_its_folders(self) -> None:
+        part = self.fx.repo / "part"
+        _git_init(part, commit=True)
+        store = self.fx.repo / ".git" / "modules" / "part"
+        store.parent.mkdir()
+        (part / ".git").rename(store)
+        (part / ".git").write_text("gitdir: ../.git/modules/part\n", encoding="utf-8")
+        self.git("config", "--file", str(store / "config"), "core.worktree", "../../../part")
+        head = review._git(part, "rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},part")
+        self.assertEqual(self.call(dry_run=True, review_args=["--uncommitted", "--dir", "part"]), 0)
+        for folder in (".git/modules/part", ".git/modules/part/refs"):
+            with self.subTest(folder), self.assertRaisesRegex(ConfigError, "in another Git repository"):
+                self.call(dry_run=True, review_args=["--uncommitted", "--dir", folder])
+        self.assertIsNone(review.changed_file_count(self.fx.repo, ["--uncommitted", "--dir", "."], part))
+
     def test_a_selected_folder_that_disappears_during_the_last_count_is_refused(self) -> None:
         folder = self.fx.repo / "folder"
         folder.mkdir()

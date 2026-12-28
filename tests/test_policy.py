@@ -8,13 +8,14 @@ import shutil
 import subprocess
 import unittest
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
 from fluffle import admission, docker, policy, review
-from fluffle.config import ConfigError
+from fluffle.config import ConfigError, RunnerLimits
 from fluffle.state import file_lock
 from tests.support import Workspace
 
@@ -389,6 +390,55 @@ class PolicyTests(unittest.TestCase):
             with patch.object(policy.CheckSet, "run", return_value={"ruff": {"status": "clean", "reused": True}}):
                 self.assertEqual(run(), 0)
             self.assertNotIn("estimate_group", self.state.read_evidence(self.state.read_runs()[-1]["request_id"]))
+
+    def test_only_like_runs_share_an_estimate_group(self):
+        limited = replace(self.ws.config(), runner_limits=RunnerLimits(memory="2g"))
+        policies = {None: "", "ruff": f'[images]\nruff="{IMAGE}"', "slow": f'timeout=60\n[images]\nruff="{IMAGE}"'}
+
+        def group(config=None, checks=None, status="clean", **options):
+            self.conf.unlink(missing_ok=True)
+            if checks:
+                self.conf.write_text(policies[checks])
+            arguments = {"review_args": [], "image": IMAGE, **options}
+            with patch.object(policy.CheckSet, "run", return_value={"ruff": {"status": status}}):
+                code = review.run_review(
+                    config or self.ws.config(),
+                    self.state,
+                    repo_arg=str(self.repo),
+                    profile_override=None,
+                    wait=False,
+                    dry_run=False,
+                    max_files=100,
+                    docker_context=None,
+                    source_dir=Path("."),
+                    **arguments,
+                )
+            self.assertEqual(code, 0)
+            return self.state.read_evidence(self.state.read_runs()[-1]["request_id"]).get("estimate_group")
+
+        with (
+            patch.object(review, "changed_file_count", return_value=3) as count,
+            patch.object(docker, "build_image", return_value=IMAGE),
+            patch.object(docker, "image_id", return_value=IMAGE),
+            patch.object(docker, "run_container", return_value=0),
+            patch.object(docker, "measure_container", side_effect=lambda *_args: nullcontext({})),
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+        ):
+            groups = [
+                group(),
+                group(review_args=["--include-untracked"]),
+                group(limited),
+                group(checks="ruff"),
+                group(checks="slow"),
+                group(worker_runtime=True),
+            ]
+            self.assertNotIn(None, groups)
+            self.assertEqual(len(set(groups)), len(groups))
+            self.assertEqual(group(), groups[0])
+            for status in ("failed", "partial", "cancelled"):
+                self.assertIsNone(group(checks="ruff", status=status))
+            count.return_value = 8
+            self.assertNotEqual(group(), groups[0])
 
     def test_checks_read_the_submodule_that_dir_selects(self):
         self.conf.write_text(f'[images]\nruff="{IMAGE}"')

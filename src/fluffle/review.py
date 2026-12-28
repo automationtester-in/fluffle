@@ -431,6 +431,14 @@ def _submodule_folders(admission: MetadataAdmission) -> list[Path]:
     ]
 
 
+def _path_inside(folder: Path, checkout: Path) -> str | None:
+    """The path of a folder below a checkout, or None when it is elsewhere. The disk decides, not the letter case."""
+    for parent in (folder, *folder.parents):
+        if _same_folder(parent, checkout):
+            return folder.relative_to(parent).as_posix()
+    return None
+
+
 def _selected_checkout(repo: Path, admission: MetadataAdmission, review_args: list[str]) -> Path | None:
     """The admitted checkout that --dir selects: `repo`, or one of its submodules. None means another repository.
 
@@ -442,7 +450,8 @@ def _selected_checkout(repo: Path, admission: MetadataAdmission, review_args: li
         return repo
     try:
         for folder in (repo, *_submodule_folders(admission)):
-            if _opens_same_repository(selected, folder):
+            # A submodule's Git directory opens the submodule too, but it is not one of its folders.
+            if _opens_same_repository(selected, folder) and _path_inside(selected, folder) is not None:
                 return folder
     except OSError:
         pass  # Git did not answer, for example because it waits for a named pipe
@@ -548,7 +557,9 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     if problem:
         return None
     checkout = checkout or repo
-    inside = selected.resolve().relative_to(checkout.resolve()).as_posix()
+    inside = _path_inside(selected.resolve(), checkout)
+    if inside is None:
+        return None
     paths = [] if inside == "." else ["--", f":(literal){inside}"]
     # CodeRabbit leaves files that are not in Git out unless this flag is there.
     untracked = "--include-untracked" in review_args
