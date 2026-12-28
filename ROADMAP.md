@@ -24,7 +24,7 @@ several profiles under a single request ID. What ships today is listed in
 
 Fluffle 0.0.1 shipped on PyPI with grouped requests and the dashboard. The
 steps below record the acceptance checks for that release. Changes listed
-under [Unreleased](CHANGELOG.md#unreleased) are available from source.
+under [0.0.2](CHANGELOG.md#002---unreleased) are available from source until it is released.
 
 ## Milestone 0.0.1: first release
 

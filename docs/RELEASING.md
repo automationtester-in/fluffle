@@ -18,8 +18,8 @@ sh scripts/test-hooks.sh
 release_dir="$(mktemp -d)"
 uv build --out-dir "$release_dir"
 uv run --locked twine check --strict "$release_dir"/*
-uv tool run --isolated --from "$release_dir/fluffle-0.0.1-py3-none-any.whl" fluffle --version
-uv tool run --isolated --from "$release_dir/fluffle-0.0.1.tar.gz" fluffle --help
+uv tool run --isolated --from "$release_dir/fluffle-0.0.2-py3-none-any.whl" fluffle --version
+uv tool run --isolated --from "$release_dir/fluffle-0.0.2.tar.gz" fluffle --help
 ```
 
 Use the current package version in the artifact names. Inspect both archives for the MIT license

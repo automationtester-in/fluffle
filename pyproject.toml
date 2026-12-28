@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "fluffle"
-version = "0.0.1"
+version = "0.0.2"
 description = "Run CodeRabbit CLI reviews in disposable, per-profile Docker containers, with a quota ledger and a local dashboard."
 readme = "README.md"
 requires-python = ">=3.11"

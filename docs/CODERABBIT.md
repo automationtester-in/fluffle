@@ -1,6 +1,6 @@
 # CodeRabbit CLI compatibility
 
-Fluffle 0.0.1 pins CodeRabbit CLI 0.9.7 in the [runner Dockerfile](../src/fluffle/image/Dockerfile).
+Fluffle 0.0.2 pins CodeRabbit CLI 0.9.7 in the [runner Dockerfile](../src/fluffle/image/Dockerfile).
 Run `fluffle --version` for the wrapper version and `fluffle coderabbit-version` for the CLI
 installed in the image. The CI image jobs check the pin on Linux amd64 and ARM64. Update the pin,
 this page, and the changelog together when evaluating a new CodeRabbit CLI release.

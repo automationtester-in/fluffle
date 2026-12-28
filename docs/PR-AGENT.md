@@ -134,7 +134,8 @@ pinned image on every retry. Only the PR-Agent check runs in this attempt.
 It receives the saved diff in a read-only mount with no network or credentials.
 No earlier advisory result is reused. The dashboard exposes the input digest
 and reported coverage under Evidence. Read locations with `fluffle logs RUN_ID`.
-That log is kept for seven days. The locations stay under Evidence until `fluffle prune` removes it.
+That log is kept for seven days. After that, open the **PR-Agent (local)** line of the run in the dashboard. Its evidence
+holds the locations until `fluffle prune` removes it.
 The remote worker pilot remains CodeRabbit-only.
 A local attempt needs macOS or Linux, because offline checks do not run on Windows.
 Fluffle checks each reported start line against the added lines of the supplied diff.
