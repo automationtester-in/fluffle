@@ -218,21 +218,23 @@ def open_regular(path: Path) -> BinaryIO:
     """Open a file that a review's container could have written. Anything but a regular file counts as missing.
 
     A container can write its profile's report folder, so a link there must not reach another file on the host.
+    It also replaces the ledger there at the start of a review, so look again when the file is not the one just seen.
     """
     missing = FileNotFoundError(errno.ENOENT, "not a regular file", str(path))
-    before = path.lstat()
-    if not stat.S_ISREG(before.st_mode):
-        raise missing
-    try:
-        stream = open(path, "rb", opener=_open_without_links)
-    except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.ENOTDIR):  # it turned into a link after lstat
-            raise missing from exc
-        raise
-    opened = os.fstat(stream.fileno())
-    if stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened):
-        return stream
-    stream.close()
+    for _attempt in range(10):
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            break
+        try:
+            stream = open(path, "rb", opener=_open_without_links)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):  # it turned into a link after lstat
+                raise missing from exc
+            raise
+        opened = os.fstat(stream.fileno())
+        if stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened):
+            return stream
+        stream.close()
     raise missing
 
 
