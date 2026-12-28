@@ -600,6 +600,54 @@ class BasePreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "'chosen/../target' does not exist"):
             self.call(review_args=["--dir", "chosen/../target"])
 
+    def test_a_selected_folder_that_changes_while_git_runs_is_refused(self) -> None:
+        """At the start and right before the launch, Git commands take time in which the folder can change."""
+        repo = self.fx.repo
+        (repo / "target").mkdir()
+        (repo / "chosen").mkdir()
+        (repo / "one.txt").write_text("a\n", encoding="utf-8")
+        starts, ends = review._opens_same_repository, review.base_problem
+
+        def change() -> None:
+            if (repo / "chosen").is_dir() and not (repo / "chosen").is_symlink():
+                (repo / "chosen").rmdir()
+                if link:
+                    (repo / "chosen").symlink_to("target", target_is_directory=True)
+
+        def at_the_start(*args: Path) -> bool:
+            same = starts(*args)
+            change()
+            return same
+
+        def before_launch(*args: object) -> str | None:
+            problem = ends(*args)
+            if self.fx.state.running_info("moved"):
+                change()
+            return problem
+
+        for name, moment, link in (
+            ("_opens_same_repository", at_the_start, True),
+            ("base_problem", before_launch, True),
+            ("base_problem", before_launch, False),
+        ):
+            if link and os.name == "nt":
+                continue  # a link needs a privilege there
+            with (
+                self.subTest(name, link=link),
+                mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+                mock.patch.object(docker, "run_container", return_value=0) as run,
+                mock.patch.object(review, "changed_file_count", return_value=1),
+                mock.patch.object(review, name, side_effect=moment),
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed"):
+                    self.call(review_args=["--dir", "chosen", "--base-commit", "HEAD"], request_id="moved")
+            run.assert_not_called()
+            self.assertEqual(self.fx.state.read_runs(), [])
+            self.assertIsNone(self.fx.state.running_info("moved"))
+            if link:
+                (repo / "chosen").unlink()
+            (repo / "chosen").mkdir()
+
     def test_a_selected_folder_that_disappears_at_the_start_is_not_called_another_repository(self) -> None:
         folder = self.fx.repo / "folder"
         folder.mkdir()

@@ -1193,6 +1193,8 @@ def _run_review(
     admission = admit_metadata(sel.repo, config.root)
     if not admission.usable:
         raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
+    # Recorded before Git runs, and compared last before the launch: a link may take the folder's place at any time.
+    selected_folder, _problem = _review_directory(sel.repo, review_args)
     checkout = _selected_checkout(sel.repo, admission, review_args)
     if checkout is None:
         _selected, problem = _review_directory(sel.repo, review_args)
@@ -1201,7 +1203,6 @@ def _run_review(
             "of its submodules. Review that repository by its own path."
         )
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
-    selected_folder, _problem = _review_directory(sel.repo, review_args)
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
     admitted_mounts = _mounts_of(admission)
 
@@ -1441,7 +1442,9 @@ def _run_review(
                                 print(f"note: {stale}. Ignore the estimate above.", file=sys.stderr)
                         recounted = True
                     # Those waits and that count can outlast the original Git checks. This one comes last.
-                    if not unchanged() or ((plan or recounted) and base_problem(sel.repo, review_args)):
+                    if not unchanged() or (
+                        (plan or recounted) and (base_problem(sel.repo, review_args) or not unchanged())
+                    ):
                         return _refuse_before_launch(
                             state,
                             request_id,
