@@ -86,7 +86,8 @@ ID after the build, limits, worker mode, optional check configuration and approx
 size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. Fluffle runs the built
 image by ID when available, so a later build cannot replace it during a wait.
 It needs a file count from Git and
-scope arguments that Fluffle can replay. Older records without a comparison key,
+scope arguments that Fluffle can replay. The count follows CodeRabbit's scope: local edits count with `--base` unless
+`--committed` is given, and files that are not in Git count only with `--include-untracked`. Older records without a comparison key,
 unsuccessful reviews and runs with reused, failed or partial checks do not count.
 Fluffle checks the file count again before launch and omits the sample if the
 size group has changed or the count is unavailable.

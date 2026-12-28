@@ -546,33 +546,34 @@ def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
         return None
     inside = selected.resolve().relative_to(repo.resolve()).as_posix()
     paths = [] if inside == "." else ["--", f":(literal){inside}"]
-    if "--uncommitted" in review_args:
-        # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
-        out = _git(
-            repo,
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=all",
-            "--ignore-submodules=dirty",
-            *paths,
-            working_files=True,
-        )
-        return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
-    for index, arg in enumerate(review_args):
-        base: str | None = None
-        if arg == "--base" and index + 1 < len(review_args):
-            base = review_args[index + 1]
-        elif arg.startswith("--base="):
-            base = arg.split("=", 1)[1]
-        if base:
-            commit = _resolve_base_commit(repo, base)
-            if commit is None:
-                commit = _resolve_base_commit(repo, f"origin/{base}")
-            if commit is None:
-                return None
-            out = _git(repo, "diff", "--name-only", "--no-ext-diff", "--no-textconv", commit, "HEAD", *paths)
-            return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
-    return None
+    # CodeRabbit leaves files that are not in Git out unless this flag is there.
+    untracked = "--include-untracked" in review_args
+    scope = _flag_value(review_args, "--type") or _flag_value(review_args, "-t")
+    # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
+    submodules = "--ignore-submodules=dirty"
+    if "--uncommitted" in review_args or scope == "uncommitted":
+        files = f"--untracked-files={'all' if untracked else 'no'}"
+        out = _git(repo, "status", "--porcelain=v1", files, submodules, *paths, working_files=True)
+        return _count_lines(out)
+    base = _flag_value(review_args, "--base")
+    if not base:
+        return None
+    commit = _resolve_base_commit(repo, base) or _resolve_base_commit(repo, f"origin/{base}")
+    if commit is None:
+        return None
+    diff = ["diff", "--name-only", "--no-ext-diff", "--no-textconv", submodules, commit]
+    if "--committed" in review_args or scope == "committed":
+        return _count_lines(_git(repo, *diff, "HEAD", *paths))
+    # Without a scope, CodeRabbit reviews local edits together with the commits.
+    count = _count_lines(_git(repo, *diff, *paths, working_files=True))
+    if count is None or not untracked:
+        return count
+    new = _count_lines(_git(repo, "ls-files", "--others", "--exclude-standard", *paths))
+    return None if new is None else count + new
+
+
+def _count_lines(out: str | None) -> int | None:
+    return None if out is None else len([line for line in out.splitlines() if line.strip()])
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -597,8 +598,10 @@ def _resolve_base_commit(repo: Path, ref: str) -> str | None:
 def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, str | None]:
     """Resolve --dir using the same /repo-relative rules used by the runner."""
     directory = _flag_value(review_args, "--dir")
-    if directory is None:
+    if directory is None and "--dir" not in review_args:
         return repo, None
+    if not directory:
+        return None, "Pass a folder after --dir."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
     mount = PurePosixPath("/repo")
@@ -1212,6 +1215,7 @@ def _run_review(
     def unchanged() -> bool:
         return (
             admit_metadata(sel.repo, config.root) == admission
+            and _review_directory(sel.repo, original_review_args)[1] is None
             and _selected_checkout(sel.repo, admission, original_review_args) == checkout
         )
 

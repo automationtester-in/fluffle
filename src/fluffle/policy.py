@@ -24,7 +24,7 @@ from threading import Event, Lock
 
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
-from fluffle.gitenv import git_checkout_environment, git_path, harden, quoted_git_path
+from fluffle.gitenv import git_checkout_environment, git_path, harden, quoted_git_path, unquoted_git_path
 from fluffle.state import State, ensure_private_dir, file_lock
 
 _LIMITS = {
@@ -330,11 +330,8 @@ def _check_added_lines(findings: list[dict], patch: bytes) -> None:
         if raw.startswith(b"diff --git "):
             path = line = None
         elif line is None and raw.startswith(b"+++ "):
-            header = raw[4:].removesuffix(b"\t").decode()
-            # Git still quotes literal double quotes with core.quotePath=false.
-            if header.startswith('"'):
-                header = json.loads(header)
-            path = header.removeprefix("b/")
+            # Git still quotes some names with core.quotePath=false, such as one with a double quote.
+            path = unquoted_git_path(raw[4:].removesuffix(b"\t")).removeprefix("b/")
         elif match := re.match(rb"@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@", raw):
             line = int(match[1])
         elif line is not None and raw.startswith((b"+", b" ")):

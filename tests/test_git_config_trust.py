@@ -211,6 +211,19 @@ class GitConfigOverrideTests(unittest.TestCase):
                 request_store._working_file_environment(Path("."))
 
 
+class QuotedPathTests(unittest.TestCase):
+    def test_a_path_that_git_quotes_is_read_back(self) -> None:
+        for shown, path in (
+            (b"plain name", "plain name"),
+            ("Zo\u00eb".encode(), "Zo\u00eb"),
+            (b'"b/a\\"b\\\\c"', 'b/a"b\\c'),
+            (rb'"\001\a\v\t\303\253"', "\x01\a\v\t\u00eb"),
+            (b"\xff", "\udcff"),
+        ):
+            with self.subTest(shown):
+                self.assertEqual(gitenv.unquoted_git_path(shown), path)
+
+
 class HostGitCallsUseTheHardenedEnvironmentTests(unittest.TestCase):
     def test_every_host_git_subprocess_passes_an_environment(self) -> None:
         """A `git` subprocess without `env=` would inherit no overrides and read the checkout's programs."""

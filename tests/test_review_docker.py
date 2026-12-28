@@ -560,6 +560,62 @@ class BasePreflightTests(unittest.TestCase):
                 inspect.assert_not_called()
                 command.assert_not_called()
 
+    def test_a_dir_without_a_folder_is_refused(self) -> None:
+        for args in (["--dir"], ["--dir="], ["--uncommitted", "--dir", ""]):
+            for dry_run in (True, False):
+                with (
+                    self.subTest(args, dry_run=dry_run),
+                    self.assertRaisesRegex(ConfigError, "Pass a folder"),
+                ):
+                    self.call(dry_run=dry_run, review_args=args)
+
+    def test_a_selected_folder_that_disappears_during_the_build_is_refused(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        with (
+            mock.patch.object(docker, "build_image", side_effect=lambda *_args, **_kw: folder.rmdir()),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                self.call(review_args=["--dir", "folder", "--base-commit", "HEAD"])
+        run.assert_not_called()
+
+    def test_file_count_follows_the_scope_coderabbit_reviews(self) -> None:
+        repo = self.fx.repo
+        self.git("checkout", "-q", "-b", "start")
+        self.git("config", "user.name", "alice-example")
+        self.git("config", "user.email", "alice@example.com")
+        for name in ("one.txt", "two.txt"):
+            (repo / name).write_text("a\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "files")
+        (repo / "one.txt").write_text("b\n", encoding="utf-8")
+        self.git("commit", "-qam", "change")
+        (repo / "two.txt").write_text("b\n", encoding="utf-8")
+        for number in range(3):
+            (repo / f"new-{number}").write_text("", encoding="utf-8")
+        base = ["--base", "start~1"]
+        for args, expected in (
+            (["--uncommitted"], 1),
+            (["-t", "uncommitted"], 1),
+            (["--uncommitted", "--include-untracked"], 4),
+            ([*base, "--committed"], 1),
+            ([*base, "--type=committed"], 1),
+            (base, 2),
+            ([*base, "--include-untracked"], 5),
+            (["--base", "missing"], None),
+            ([], None),
+        ):
+            with self.subTest(args):
+                self.assertEqual(review.changed_file_count(repo, args), expected)
+        real = review._git
+
+        def failing(folder: Path, *args: str, **options: bool) -> str | None:
+            return None if args[0] == "ls-files" else real(folder, *args, **options)
+
+        with mock.patch.object(review, "_git", side_effect=failing):
+            self.assertIsNone(review.changed_file_count(repo, [*base, "--include-untracked"]))
+
     def test_a_second_dir_is_refused_before_any_container(self) -> None:
         for second in (["--dir", "nested"], ["--dir=nested"]):
             for dry_run in (True, False):

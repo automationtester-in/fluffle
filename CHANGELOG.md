@@ -7,6 +7,9 @@
 - Before starting a live review, Fluffle can show the median and observed range of
   elapsed time, CodeRabbit CPU, peak RAM and reported cost for similar runs. Each
   metric needs at least five samples. Missing costs stay unknown.
+- The warning about large reviews counts the files CodeRabbit reviews: local edits with `--base`, and files
+  that are not in Git only with `--include-untracked`.
+- An empty `--dir`, and a selected folder that disappears while a review is prepared, are refused.
 
 ### Local reviewer results
 

@@ -352,6 +352,8 @@ class PolicyTests(unittest.TestCase):
             patch.object(review, "changed_file_count", return_value=3),
             patch.object(docker, "build_image", return_value=IMAGE) as build,
             patch.object(docker, "run_container", return_value=0) as launch,
+            patch.object(docker, "measure_container", return_value=nullcontext({})),
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
             patch.object(policy, "estimate", return_value="estimate preview") as estimate,
             patch("sys.stderr", new_callable=StringIO) as output,
         ):
@@ -414,6 +416,13 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(run.call_args.args[2].samefile(nested))
         self.assertEqual(run.call_args.args[5], head)
         self.assertEqual(run.call_args.kwargs["committed_head"], head)
+
+    def test_one_oddly_named_file_does_not_spoil_the_whole_report(self):
+        names = (rb'"b/\001\a"', b"b/\xff", b"b/a.py")
+        patch_text = b"".join(b"diff --git a/f b/f\n+++ " + name + b"\n@@ -0,0 +1 @@\n+new\n" for name in names)
+        policy._check_added_lines([{"path": "a.py", "line": 1}], patch_text)
+        with self.assertRaises(ValueError):
+            policy._check_added_lines([{"path": "a.py", "line": 2}], patch_text)
 
     def test_review_usage_onboarding(self):
         self.assertIn("No measurements", policy.onboarding(self.state))
