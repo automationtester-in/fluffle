@@ -301,9 +301,10 @@ def _git_directories(repo: Path, dot_git: Path, *allowed: Path) -> tuple[Path, P
         gitdir = (repo / line.removeprefix("gitdir: ")).resolve()
         backlink = gitdir / "gitdir"
         if backlink.is_file():
-            # Ask the disk. Python on Windows takes App and app for one path, also where they are two folders.
+            # Ask the disk. Python on Windows takes App and app for one path, also where they are two folders. The
+            # folder must match too, because one .git file can be hard-linked into several.
             named = gitdir / _pointer(backlink)
-            if not (named.is_file() and os.path.samefile(named, dot_git)):
+            if not (named.is_file() and os.path.samefile(named, dot_git) and _same_folder(named.parent, repo)):
                 return None
             # Git cannot use a linked worktree's admin directory without its own HEAD and its commondir file.
             commondir_file = gitdir / "commondir"

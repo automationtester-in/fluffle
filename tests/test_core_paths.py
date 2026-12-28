@@ -1156,6 +1156,9 @@ class ReviewHelperTests(unittest.TestCase):
             git("init", "-q", root / "other")
             (root / "other" / ".git").rename(root / "unused")
             shutil.copy(root / "tree" / ".git", root / "other" / ".git")
+            (root / "linked").mkdir()
+            os.link(root / "tree" / ".git", root / "linked" / ".git")
+            self.assertFalse(review.admit_metadata(root / "linked", root).usable)
             outer = review.admit_metadata(root / "main", root)
             with (
                 mock.patch.object(Path, "__eq__", return_value=True),
