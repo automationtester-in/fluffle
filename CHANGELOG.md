@@ -9,7 +9,8 @@
   metric needs at least five samples. Missing costs stay unknown.
 - The warning about large reviews counts the files CodeRabbit reviews: local edits with `--base`, and files
   that are not in Git only with `--include-untracked`.
-- An empty `--dir`, and a selected folder that disappears while a review is prepared, are refused.
+- An empty `--dir`, and a selected folder that disappears or is replaced by a link while a review is prepared,
+  are refused.
 
 ### Local reviewer results
 

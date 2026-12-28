@@ -379,7 +379,7 @@ folder relative to the installed module. See [the release guide](RELEASING.md) f
 dispatched together by the grouped coordinator. It caches each completed or
 skipped check independently. Each new dispatch gets a fresh set.
 `scanners` builds fixed commands and validates output. Patch reviewers share one diff capture and receive separate read-only mounts.
-Aider results are checked against added lines before saving evidence. Only `docker` launches
+PR-Agent and Aider results are checked against added lines before saving evidence. Only `docker` launches
 containers and samples their resource use. `admission` locks one slot per running
 tool across processes and probes host load after acquiring the slot. Checks share
 these slots with CodeRabbit. Before starting a scanner, Fluffle records its
