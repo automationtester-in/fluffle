@@ -626,6 +626,17 @@ class BasePreflightTests(unittest.TestCase):
         for args in (["--uncommitted"], ["--base", "HEAD"]):
             self.assertEqual(review.changed_file_count(self.fx.repo, [*args, "--include-untracked"]), 1)
 
+    def test_file_count_is_not_confused_by_a_file_named_like_a_revision(self) -> None:
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+        for name in ("HEAD", "one.txt"):
+            (self.fx.repo / name).write_text("a\n", encoding="utf-8")
+            self.git("add", name)
+            self.git(*identity, "commit", "-qm", name)
+        for base in ("--base", "--base-commit"):
+            for scope in (["--committed"], []):
+                with self.subTest(base, scope=scope):
+                    self.assertEqual(review.changed_file_count(self.fx.repo, [base, "HEAD~", *scope]), 1)
+
     def test_file_count_takes_a_renamed_file_once(self) -> None:
         repo = self.fx.repo
         identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")

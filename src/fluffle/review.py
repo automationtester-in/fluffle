@@ -571,7 +571,8 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     inside = _path_inside(spelled_on_disk(selected.resolve(), repo.resolve()), checkout)
     if inside is None:
         return None
-    paths = [] if inside == "." else ["--", f":(literal){inside}"]
+    # The separator also keeps Git from taking a revision for a file of that name, such as HEAD.
+    paths = ["--"] if inside == "." else ["--", f":(literal){inside}"]
     # CodeRabbit leaves files that are not in Git out unless this flag is there.
     untracked = "--include-untracked" in review_args
     scope = _flag_value(review_args, "--type") or _flag_value(review_args, "-t")
@@ -1284,7 +1285,9 @@ def _run_review(
         built_image = None
     if count is not None and count > 0 and scope is not None and built_image:
         # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
-        settings = (count.bit_length(), scope, built_image, config.runner_limits, plan, worker_runtime)
+        # Run records name a repository by its path below the root folder, so the root tells two of them apart.
+        root = str(config.root)
+        settings = (root, count.bit_length(), scope, built_image, config.runner_limits, plan, worker_runtime)
         estimate_group = hashlib.sha256(repr(settings).encode("utf-8", "surrogatepass")).hexdigest()
         if estimate := policy.estimate(state, sel.rel, sel.profile, estimate_group):
             print(estimate, file=sys.stderr)

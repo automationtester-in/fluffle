@@ -81,7 +81,7 @@ clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, 
 ### Pre-run estimates
 
 Before a live review, Fluffle looks at the last 200 run records and uses those for the same
-repository and profile. It matches equivalent scope arguments, runner image
+root folder, repository and profile. It matches equivalent scope arguments, runner image
 ID after the build, limits, worker mode, optional check configuration and approximate change
 size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. If another build
 changes the runner image during a wait, the run does not count as a sample.

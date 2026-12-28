@@ -417,12 +417,11 @@ class PolicyTests(unittest.TestCase):
             self.conf.unlink(missing_ok=True)
             if checks:
                 self.conf.write_text(policies[checks])
-            arguments = {"review_args": [], "image": IMAGE, **options}
+            arguments = {"repo_arg": str(self.repo), "review_args": [], "image": IMAGE, **options}
             with patch.object(policy.CheckSet, "run", return_value={"ruff": {"status": status}}):
                 code = review.run_review(
                     config or self.ws.config(),
                     self.state,
-                    repo_arg=str(self.repo),
                     profile_override=None,
                     wait=False,
                     dry_run=False,
@@ -433,6 +432,13 @@ class PolicyTests(unittest.TestCase):
                 )
             self.assertEqual(code, 0)
             return self.state.read_evidence(self.state.read_runs()[-1]["request_id"]).get("estimate_group")
+
+        # The same relative path under another root folder is another repository.
+        config = self.ws.config()
+        elsewhere = self.ws.base / "elsewhere"
+        twin = elsewhere / self.repo.resolve().relative_to(config.root.resolve())
+        shutil.copytree(self.repo, twin)
+        moved = replace(config, root=elsewhere.resolve())
 
         with (
             patch.object(review, "changed_file_count", return_value=3) as count,
@@ -449,7 +455,9 @@ class PolicyTests(unittest.TestCase):
                 group(checks="ruff"),
                 group(checks="slow"),
                 group(worker_runtime=True),
+                group(moved, repo_arg=str(twin)),
             ]
+            self.assertEqual(len({run["repository"] for run in self.state.read_runs()}), 1)
             self.assertNotIn(None, groups)
             self.assertEqual(len(set(groups)), len(groups))
             self.assertEqual(group(), groups[0])
