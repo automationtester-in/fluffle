@@ -7622,9 +7622,11 @@ async function refresh() {}
     "run-1": {stop_requested: true, docker_confirmed: true, status: "stopped"},
     "run-2": {stop_requested: true, docker_confirmed: null, status: "stopped"},
     "run-3": {stop_requested: false, docker_confirmed: null, status: "failure"},
+    "run-4": {stop_requested: true, docker_confirmed: null, status: "running"},
   }), "Run run-1. Stop requested. Docker confirmed the stop. Current status is stopped. " +
     "Run run-2. Stop requested. The attempt stopped before Docker started. " +
-    "Run run-3. Current status is failure.");
+    "Run run-3. Current status is failure. " +
+    "Run run-4. Stop requested. The local review is stopping. Current status is running.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
         result = subprocess.run(

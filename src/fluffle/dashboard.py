@@ -3283,6 +3283,8 @@ function stopAttemptMessage(id, attempt) {
   if (attempt.docker_confirmed === false) {
     return run + "Stop requested. Docker has not confirmed the stop. " + current;
   }
+  // Only a local review has no container of its own to confirm.
+  if (attempt.status === "running") return run + "Stop requested. The local review is stopping. " + current;
   return run + "Stop requested. The attempt stopped before Docker started.";
 }
 function stopResultsMessage(results) {

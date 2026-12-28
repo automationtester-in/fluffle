@@ -1556,6 +1556,13 @@ class ReviewLifecycleTests(unittest.TestCase):
         self.assertEqual(stop.call_args_list, [mock.call(target, f"fluffle-{active_id}")] * 2)
         self.assertEqual(store.runs(request["id"])[0]["status"], "running")
 
+    def test_stop_of_a_local_review_does_not_wait_for_docker(self) -> None:
+        outcome = {"stop_requested": True, "docker_confirmed": None, "status": "running"}
+        with mock.patch.object(cli.grouped.GroupedReviews, "stop_run", return_value=outcome):
+            rc, cap = run([*self.ws.argv(), "stop", "run-local"])
+        self.assertEqual(rc, 0)
+        self.assertIn("The local review is stopping", cap.text)
+
     def test_stop_running_container(self) -> None:
         rid = "20261201T120000Z-2-2"
         self.running(rid)

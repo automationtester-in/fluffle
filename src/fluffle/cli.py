@@ -1774,6 +1774,8 @@ def cmd_stop(args: argparse.Namespace, config: Config, state: State, context: st
                 console.print("Stop requested. The attempt is stopped.")
             elif outcome["docker_confirmed"]:
                 console.print("Stop requested. Docker confirmed the stop. Check the attempt for its final status.")
+            elif outcome["docker_confirmed"] is None:
+                console.print("Stop requested. The local review is stopping. Check the attempt for its final status.")
             else:
                 console.print("Stop requested. Docker has not confirmed the stop.")
             return EXIT_OK
