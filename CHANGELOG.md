@@ -17,6 +17,8 @@
   that are not in Git only with `--include-untracked`.
 - An empty `--dir`, and a selected folder that disappears or is replaced by a link while a review is prepared,
   are refused.
+- An option after `--dir`, as in `--dir --agent`, is no longer taken for a folder. For a folder whose name starts
+  with a dash, use `--dir=NAME`. A folder that the system cannot look up is refused too.
 
 ### Local reviewer results
 
