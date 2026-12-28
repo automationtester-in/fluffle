@@ -1613,6 +1613,15 @@ class ReviewLifecycleTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("from docker", cap.text)
 
+    def test_logs_of_a_local_review_that_just_ended_do_not_use_docker(self) -> None:
+        rid = "20261201T120000Z-9-9"
+        self.ws.state.mark_running(rid, {"provider": "pr-agent"})
+        self.ws.state.logs_dir().mkdir(parents=True, exist_ok=True)
+        self.ws.state.retained_log(rid).write_bytes(b"kept\n")
+        with mock.patch.object(docker, "container_logs", side_effect=AssertionError("asked Docker")):
+            rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual((rc, cap.text), (0, "kept\n"))
+
     def test_logs_of_a_running_review_when_docker_has_nothing(self) -> None:
         rid = "20261201T120000Z-7-7"
         self.running(rid)

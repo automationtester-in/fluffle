@@ -1803,7 +1803,8 @@ def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: st
     if live.is_file():
         sys.stdout.write(live.read_text(encoding="utf-8", errors="replace"))
         return EXIT_OK
-    if state.running_info(request_id) is not None:
+    info = state.running_info(request_id)
+    if info is not None and info.get("provider") != "pr-agent":  # a local review has no container of this name
         data = docker.container_logs(context, f"fluffle-{request_id}")
         if data is not None:
             sys.stdout.write(data.decode("utf-8", errors="replace"))

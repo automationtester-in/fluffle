@@ -1143,6 +1143,7 @@ def run_pr_agent_attempt(
     started = utc_iso()
     stop = policy.StopSignal(state, run_id, cancel)
     info = {
+        "provider": "pr-agent",
         "profile": "pr-agent:local",
         "repository": request["repository"],
         "branch": current_branch(repo),

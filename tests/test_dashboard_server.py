@@ -3952,6 +3952,17 @@ class LogEndpointTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["text"], "one\ntwo\nthree\n")
         logs.assert_called_once_with("ctx", f"fluffle-{self.rid}")
 
+    def test_a_local_review_that_ends_while_its_log_is_asked_for_reads_the_kept_log(self) -> None:
+        """Its live entry was read before it went away. No container has its name on any Docker."""
+        self.entry(provider="pr-agent")
+        with mock.patch.object(docker, "container_logs", side_effect=AssertionError("asked Docker")):
+            status, body = self.srv.request("GET", f"/api/log/{self.rid}")
+            self.assertEqual((status, json.loads(body)["status"]), (409, "starting"))
+            self.ws.state.logs_dir().mkdir(parents=True, exist_ok=True)
+            self.ws.state.retained_log(self.rid).write_bytes(b"kept\n")
+            status, body = self.srv.request("GET", f"/api/log/{self.rid}")
+        self.assertEqual((status, json.loads(body)), (200, {"text": "kept\n", "offset": 5, "done": True}))
+
     def test_running_review_without_output_yet_is_starting(self) -> None:
         self.entry()
         with mock.patch.object(docker, "container_logs", return_value=None):

@@ -1204,7 +1204,7 @@ def make_handler(
                 live = state.running_log(request_id)
                 if live.is_file():
                     span = _file_span(live, offset)
-                elif info is not None:
+                elif info is not None and info.get("provider") != "pr-agent":
                     data = docker.container_logs(docker_context, f"fluffle-{request_id}")
                     span = _bytes_span(data, offset) if data is not None else None
                 else:

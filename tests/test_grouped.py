@@ -333,7 +333,7 @@ class GroupedTests(unittest.TestCase):
         found = []
 
         def marked(run_id, info):
-            found.append(state.running_log(run_id).is_file())
+            found.append((state.running_log(run_id).is_file(), info["provider"]))
             mark(run_id, info)
 
         with (
@@ -343,7 +343,7 @@ class GroupedTests(unittest.TestCase):
         ):
             added = self.coordinator.add(request["id"], "local", provider="pr-agent")
             self.assertEqual(self.coordinator.execute(request["id"], added), 0)
-        self.assertEqual(found, [True])
+        self.assertEqual(found, [(True, "pr-agent")])
 
     def test_a_local_attempt_that_fails_early_can_be_retried_at_once(self):
         self.pin_local_reviewer()
