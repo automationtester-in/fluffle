@@ -1393,6 +1393,7 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertIsNone(review.changed_file_count(Path("."), ["--base", "x"]))
             self.assertIsNone(review.changed_file_count(Path("."), ["--uncommitted"]))
         self.assertIsNone(review.changed_file_count(Path("."), ["--dir", "src"]))
+        self.assertIsNone(review.changed_file_count(Path("."), ["--dir", "gone", "--uncommitted"]))
 
     def test_git_helper_returns_none_on_failure_or_missing_git(self) -> None:
         with mock.patch.object(review.subprocess, "run", side_effect=FileNotFoundError):

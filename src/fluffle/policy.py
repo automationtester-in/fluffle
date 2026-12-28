@@ -536,12 +536,12 @@ def estimate(state: State, repository: str, profile: str, group: str) -> str | N
     seen = set()
     try:
         for run in reversed(state.read_runs(last=200)):
-            if (run.get("repository"), run.get("profile"), run.get("result")) != (repository, profile, "success"):
-                continue
             rid = run.get("request_id", "")
             if not rid or rid in seen:
                 continue
-            seen.add(rid)
+            seen.add(rid)  # Only the newest row can own the evidence currently stored for this ID.
+            if (run.get("repository"), run.get("profile"), run.get("result")) != (repository, profile, "success"):
+                continue
             record = state.read_evidence(rid)
             if not record or record.get("estimate_group") != group:
                 continue

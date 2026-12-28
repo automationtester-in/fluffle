@@ -302,6 +302,8 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("CPU 2% (0–4, n=5)", estimate())
         self.assertIn("RAM unknown", estimate())
         self.assertIn("cost 0 USD (0–0, n=5)", estimate())
+        add("last", result="failure", usage={})
+        self.assertIsNone(estimate())
         with patch.object(self.state, "read_runs", side_effect=OSError):
             self.assertIsNone(estimate())
 
@@ -348,19 +350,20 @@ class PolicyTests(unittest.TestCase):
 
         with (
             patch.object(review, "changed_file_count", return_value=3),
-            patch.object(docker, "build_image", return_value="first") as build,
-            patch.object(docker, "run_container", return_value=0),
+            patch.object(docker, "build_image", return_value=IMAGE) as build,
+            patch.object(docker, "run_container", return_value=0) as launch,
             patch.object(policy, "estimate", return_value="estimate preview") as estimate,
             patch("sys.stderr", new_callable=StringIO) as output,
         ):
             self.assertEqual(run(), 0)
             self.assertIn("estimate preview", output.getvalue())
+            self.assertIn(IMAGE, launch.call_args.args[0])
             evidence = self.state.read_evidence(self.state.read_runs()[-1]["request_id"])
             self.assertEqual(evidence["estimate_group"], estimate.call_args.args[-1])
-            build.return_value = "second"
+            build.return_value = "sha256:" + "b" * 64
             self.assertEqual(run(), 0)
             self.assertNotEqual(evidence["estimate_group"], estimate.call_args.args[-1])
-            build.return_value = "first"
+            build.return_value = IMAGE
             for fresh in (32, None):
                 with patch.object(review, "changed_file_count", side_effect=[3, fresh]):
                     self.assertEqual(run(), 0)

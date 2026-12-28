@@ -544,7 +544,8 @@ def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
     selected, problem = _review_directory(repo, review_args)
     if problem:
         return None
-    paths = [] if selected == repo else ["--", f":(literal){selected.relative_to(repo).as_posix()}"]
+    inside = selected.resolve().relative_to(repo.resolve()).as_posix()
+    paths = [] if inside == "." else ["--", f":(literal){inside}"]
     if "--uncommitted" in review_args:
         # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
         out = _git(
@@ -1224,6 +1225,11 @@ def _run_review(
         return _refuse_before_launch(state, request_id, cancellation, changed)
     estimate_group = None
     scope = _estimate_scope(original_review_args)
+    if isinstance(built_image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", built_image):
+        # A concurrent build may replace the tag while this review waits for capacity.
+        image = built_image
+    else:
+        built_image = None
     if count is not None and count > 0 and scope is not None and built_image:
         # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
         settings = (count.bit_length(), scope, built_image, config.runner_limits, plan, worker_runtime)
@@ -1478,8 +1484,10 @@ def _run_review(
         **metadata,
         **_provider_evidence(context, completion),
     }
-    if estimate_group and all(
-        row["status"] in {"clean", "findings", "skipped"} and not row.get("reused") for row in checks.values()
+    if (
+        result == "success"
+        and estimate_group
+        and all(row["status"] in {"clean", "findings", "skipped"} and not row.get("reused") for row in checks.values())
     ):
         evidence["estimate_group"] = estimate_group
     if replay_args is not None:

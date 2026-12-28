@@ -83,7 +83,9 @@ clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, 
 Before a live review, Fluffle looks at the last 200 run records for the same
 repository and profile. It matches equivalent scope arguments, runner image
 ID after the build, limits, worker mode, optional check configuration and approximate change
-size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. It needs a file count from Git and
+size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. Fluffle runs the built
+image by ID when available, so a later build cannot replace it during a wait.
+It needs a file count from Git and
 scope arguments that Fluffle can replay. Older records without a comparison key,
 unsuccessful reviews and runs with reused, failed or partial checks do not count.
 Fluffle checks the file count again before launch and omits the sample if the
