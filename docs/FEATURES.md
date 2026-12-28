@@ -119,7 +119,7 @@ It is neither a guarantee nor a spending limit. Dry runs do not contribute sampl
 | Add a reviewer | `fluffle request add REQ --profile C [--provider coderabbit] [--wait]` | Uses the saved input even after a branch switch. |
 | Add a local reviewer | `fluffle request add REQ --provider pr-agent --profile local` | Requires the pinned [local image](PR-AGENT.md#local-policy-adapter). No sign-in, hosted fallback or hourly slot. The wait flag affects CodeRabbit only. |
 | Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
-| Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running attempts record intent before contacting their saved Docker target. |
+| Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running CodeRabbit attempts record intent before contacting their saved Docker target. A running local attempt sees the request itself. |
 
 An explicit terminal attempt returns `stop_requested: false` and its current status. Bulk stop
 returns only attempts that accepted the request. `docker_confirmed` is null when stopping

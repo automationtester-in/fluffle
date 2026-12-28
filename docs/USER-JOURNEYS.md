@@ -103,7 +103,8 @@ attempt reviews the saved change, not the current checkout.
   If the worker of a CodeRabbit attempt died, Retry waits until Fluffle confirms the old container is gone.
   A local PR-Agent attempt can be retried at once.
 - Stop: `fluffle request stop REQ [RUN_ID]` for all attempts or one; `fluffle stop ID` for a
-  single review. The dashboard shows "Stop requested" until Docker confirms.
+  single review. For a CodeRabbit attempt the dashboard shows "Stop requested" until Docker confirms. A local
+  attempt has no such confirmation and shows its final status when it ends.
 
 ### 10. Review the latest checkout again
 

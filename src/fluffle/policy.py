@@ -213,9 +213,19 @@ def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str]
 
 
 def frozen_diff(
-    repo: Path, dest: Path, base: str | None, *, committed_head: str | None = None, omitted: list[str] | None = None
+    repo: Path,
+    dest: Path,
+    base: str | None,
+    *,
+    committed_head: str | None = None,
+    omitted: list[str] | None = None,
+    staged: bool = False,
 ) -> bytes:
-    """Use an isolated Git index, without the source repository's hooks or filter commands."""
+    """Use an isolated Git index, without the source repository's hooks or filter commands.
+
+    `staged` takes the whole change from the checkout's own index, as a restored request holds it. The copied files
+    in `dest` have no links and no file modes.
+    """
     if not base or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError("A resolved base commit is required")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -226,11 +236,14 @@ def frozen_diff(
             ["git", *args], cwd=cwd, env=env, input=stdin, capture_output=True, check=True, timeout=30
         ).stdout
 
-    objects = quoted_git_path(git_path(repo, "objects", env))
+    clean = dict(env)
+    objects = quoted_git_path(git_path(repo, "objects", clean))
     with tempfile.TemporaryDirectory() as directory:
         git(directory, "init", "--bare", "--template=", "--object-format=" + ("sha1" if len(base) == 40 else "sha256"))
         env.update(GIT_DIR=directory, GIT_WORK_TREE=str(dest), GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
-        if committed_head is not None:
+        if staged:
+            shutil.copyfile(git_path(repo, "index", clean), Path(directory) / "index")
+        elif committed_head is not None:
             if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", committed_head):
                 raise ValueError("A resolved head commit is required")
             git(dest, "read-tree", committed_head)
@@ -407,6 +420,7 @@ class CheckSet:
         base: str | None = None,
         *,
         committed_head: str | None = None,
+        staged: bool = False,
         docker_host: str = docker.DEFAULT_SCANNER_HOST,
         unchanged: Callable[[], bool] = lambda: True,
     ) -> dict:
@@ -439,7 +453,9 @@ class CheckSet:
                 patch = None
                 if PATCH_REVIEWERS.intersection(policy.images).difference(results):
                     try:
-                        patch = frozen_diff(repo, dest, base, committed_head=committed_head, omitted=omitted)
+                        patch = frozen_diff(
+                            repo, dest, base, committed_head=committed_head, omitted=omitted, staged=staged
+                        )
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
                 for file in files:

@@ -156,8 +156,9 @@ for that repository. Choose the scope and reviewers before starting it.
 **Stop run** applies to the selected attempt. The response separates whether Fluffle
 recorded the stop request, whether Docker confirmed the stop, and the attempt's saved
 status. A queued attempt is marked stopped without contacting Docker. For a running
-attempt, Fluffle records intent before contacting the Docker daemon saved for that
-attempt. The worker records the final outcome.
+CodeRabbit attempt, Fluffle records intent before contacting the Docker daemon saved for that
+attempt. A running local PR-Agent attempt sees the request itself, so there is no Docker
+confirmation. The worker records the final outcome.
 **Stop outstanding runs** targets the request's active and queued attempts. If
 the launch process exits before claiming an attempt, Fluffle marks it as failed.
 If a worker dies during a CodeRabbit review, Retry becomes available after Docker confirms the old container is

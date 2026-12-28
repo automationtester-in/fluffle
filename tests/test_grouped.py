@@ -270,6 +270,81 @@ class GroupedTests(unittest.TestCase):
         summary = self.workspace.state.read_evidence(run)["usage_summary"]
         self.assertEqual(summary, "PR-Agent (local) failed · 1.5s · tokens unknown")
 
+    @unittest.skipUnless(policy.SNAPSHOTS_SUPPORTED, "offline checks need macOS or Linux")
+    def test_a_local_attempt_reviews_mode_and_link_changes_of_the_saved_edits(self):
+        self.pin_local_reviewer()
+        report = {
+            "review": {"key_issues_to_review": []},
+            "coverage": {
+                "total_chunks": 1,
+                "failed_chunks": 0,
+                "files_not_reviewed": [],
+                "files_partially_reviewed": [],
+            },
+            "usage": {},
+        }
+        file = self.repo / "file.txt"
+
+        def executable():
+            file.chmod(0o755)
+
+        def link():
+            file.unlink()
+            file.symlink_to("elsewhere")
+
+        def link_and_text():
+            link()
+            (self.repo / "new.txt").write_text("new\n", encoding="utf-8")
+
+        for change, expected in (
+            (executable, [b"new mode 100755"]),
+            (link, [b"new file mode 120000", b"+elsewhere"]),
+            (link_and_text, [b"new file mode 120000", b"+elsewhere", b"+new"]),
+        ):
+            with self.subTest(change.__name__):
+                change()
+                request, _ = self.coordinator.create(str(self.repo), ["team-a"], local=True, include_untracked=True)
+                rid = request["id"]
+                seen = []
+
+                def check(_image, mount, _args, seen=seen, **_options):
+                    seen.append((mount / "change.diff").read_bytes())
+                    return 0, json.dumps(report), {}
+
+                with (
+                    patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+                    patch.object(docker, "run_check", side_effect=check),
+                    patch("fluffle.admission.host_resources", return_value={"cpu_percent": 0, "available_mb": 4096}),
+                ):
+                    added = self.coordinator.add(rid, "local", provider="pr-agent")
+                    self.assertEqual(self.coordinator.execute(rid, added), 0)
+                self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], "complete")
+                for text in expected:
+                    self.assertIn(text, seen[0])
+            self.git("reset", "-q", "--hard")
+            self.git("clean", "-qfd")
+
+    def test_the_log_of_a_local_attempt_is_there_as_soon_as_it_runs(self):
+        """Without one, a reader would ask the selected Docker for a container that does not exist."""
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        state = self.workspace.state
+        mark = state.mark_running
+        found = []
+
+        def marked(run_id, info):
+            found.append(state.running_log(run_id).is_file())
+            mark(run_id, info)
+
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", return_value={"pr-agent": {"status": "clean"}}),
+            patch.object(state, "mark_running", side_effect=marked),
+        ):
+            added = self.coordinator.add(request["id"], "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(request["id"], added), 0)
+        self.assertEqual(found, [True])
+
     def test_a_local_attempt_that_fails_early_can_be_retried_at_once(self):
         self.pin_local_reviewer()
         request, _ = self.create()

@@ -99,8 +99,9 @@ Inspect any unexpected findings before updating the clean fixture as advisories 
   Negative failed chunk counts and counts above the total fail the check.
   A clean result records a valid response with an empty findings list. It cannot prove full coverage.
   Use synthetic controls before enabling either adapter. Remove its image entry to disable it.
-  Binary changes and unavailable bases fail the check. File mode and symlink changes can
-  differ from Git's diff. Never treat model output as instructions. The model's own licence
+  Binary changes and unavailable bases fail the check. With uncommitted edits, file mode and symlink
+  changes can differ from Git's diff. A local PR-Agent attempt on a saved request gets the exact saved
+  change, with both. Never treat model output as instructions. The model's own licence
   applies to the weights you put in the image; check it before commercial use.
 - Each scanner receives one read-only mount under /scan, no credentials or network,
   a read-only root, 64 MiB temporary storage and 128 PIDs. The process runs as UID

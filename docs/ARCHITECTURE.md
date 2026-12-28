@@ -60,7 +60,7 @@ Only `--write-repo` makes the selected repository writable.
 | `config.py` | `config.toml` reader and writer, `profiles.conf` converter | Settings: `root`, `state`, `context`, `[runner-limits]`, `[profiles.NAME]` with `reviews-per-hour` and `repos`. Errors name the setting. Writes render a fixed, sorted order. The old line parser is used only to convert. |
 | `review.py` | one review from start to result | `select_repo` is the only place a repository is matched to a profile. `_wait_for_slot` only runs with `--wait`. |
 | `batch.py` | jobs file parser and per-profile concurrency | Bounds concurrent jobs within one batch, globally and per profile. Standalone reviews have no global cap. |
-| `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per profile. |
+| `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per provider and profile. |
 | `request_store.py` | saved inputs: Git packs, patches, request and attempt records | Captures and restores frozen input; refuses LFS, submodule edits, and replace refs. |
 | `setup.py` | `fluffle setup`: Git and Docker checks, install and start commands, image build | Runs fixed package-manager and runtime commands only after confirmation or `--yes`. |
 | `gitenv.py` | environment for Git commands in checkouts Fluffle does not own | Removes `GIT_DIR`, `GIT_WORK_TREE`, and similar variables, and pins Git settings that start programs (see [Security model](#security-model)). |

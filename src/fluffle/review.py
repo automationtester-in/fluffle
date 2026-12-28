@@ -1153,10 +1153,11 @@ def run_pr_agent_attempt(
     with state.transition():
         if stop.is_set():
             return EXIT_INTERRUPTED
-        state.mark_running(run_id, info)
-    try:
+        # The log comes first: for a running review without one, readers ask Docker for its container.
         log = state.running_log(run_id)
         log.write_text("PR-Agent is reviewing the saved diff locally.\n", encoding="utf-8")
+        state.mark_running(run_id, info)
+    try:
         base = request["head"] if request["local"] else request["base"]
         check = policy.CheckSet().run(
             plan,
@@ -1166,6 +1167,7 @@ def run_pr_agent_attempt(
             True,
             base,
             committed_head=None if request["local"] else request["head"],
+            staged=request["local"],
             docker_host=docker.scanner_host(context),
         )["pr-agent"]
         status = check["status"]
