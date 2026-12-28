@@ -568,7 +568,9 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     submodules = "--ignore-submodules=dirty"
     if "--uncommitted" in review_args or scope == "uncommitted":
         files = f"--untracked-files={'all' if untracked else 'no'}"
-        return _git_count(checkout, "status", "--porcelain=v1", "--no-renames", files, submodules, "-z", *paths)
+        rows = _git_names(checkout, "status", "--porcelain=v1", "--no-renames", files, submodules, "-z", *paths)
+        # Each row starts with two status letters and a space. A file can have two rows, deleted and not in Git.
+        return None if rows is None else len({row[3:] for row in rows})
     commit = _flag_value(review_args, "--base-commit")
     if commit is not None:
         commit = _resolve_base_commit(checkout, commit)
@@ -578,17 +580,16 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
         return None
     diff = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", submodules, "-z", commit]
     if "--committed" in review_args or scope == "committed":
-        return _git_count(checkout, *diff, "HEAD", *paths)
+        names = _git_names(checkout, *diff, "HEAD", *paths)
+        return None if names is None else len(names)
     # Without a scope, CodeRabbit reviews local edits together with the commits.
-    count = _git_count(checkout, *diff, *paths)
-    if count is None or not untracked:
-        return count
-    new = _git_count(checkout, "ls-files", "--others", "--exclude-standard", "-z", *paths)
-    return None if new is None else count + new
+    names = _git_names(checkout, *diff, *paths)
+    new = _git_names(checkout, "ls-files", "--others", "--exclude-standard", "-z", *paths) if untracked else set()
+    return None if names is None or new is None else len(names | new)
 
 
-def _git_count(repo: Path, *args: str) -> int | None:
-    """How many names a Git command that reads working files lists with -z. A name can hold any other character."""
+def _git_names(repo: Path, *args: str) -> set[bytes] | None:
+    """What a Git command that reads working files lists with -z. A name can hold any other character."""
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), *args],
@@ -599,7 +600,7 @@ def _git_count(repo: Path, *args: str) -> int | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return proc.stdout.count(b"\0")
+    return set(proc.stdout.split(b"\0")) - {b""}
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -1245,6 +1246,14 @@ def _run_review(
             and _selected_checkout(sel.repo, admission, original_review_args) == checkout
         )
 
+    def same_image() -> bool:
+        """False when another build has moved the tag since this review's build. A worker launches by ID.
+
+        Reviews launch by tag, because Docker may already have removed an earlier image. Asked before and after the
+        run, this keeps a run that may have used either image out of the estimates.
+        """
+        return worker_runtime or docker.image_id(docker_context, image) == built_image
+
     changed = (
         f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
         "by the runner. Start the review again. No review was started, so no quota was used."
@@ -1254,6 +1263,7 @@ def _run_review(
     if not worker_runtime and not unchanged():
         return _refuse_before_launch(state, request_id, cancellation, changed)
     estimate_group = None
+    estimate = None
     scope = _estimate_scope(original_review_args)
     if not (isinstance(built_image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", built_image)):
         built_image = None
@@ -1397,9 +1407,15 @@ def _run_review(
                         recount = changed_file_count(sel.repo, review_args, checkout) or 0
                         if recount.bit_length() != count.bit_length():
                             estimate_group = None
+                            if estimate:
+                                print(
+                                    "note: the change has another size now. Ignore the estimate above.", file=sys.stderr
+                                )
+                        elif not same_image():
+                            estimate_group = None
                         recounted = True
                     # Those waits and that count can outlast the original Git checks. This one comes last.
-                    if (plan or recounted) and (not unchanged() or base_problem(sel.repo, review_args)):
+                    if not unchanged() or ((plan or recounted) and base_problem(sel.repo, review_args)):
                         return _refuse_before_launch(
                             state,
                             request_id,
@@ -1515,9 +1531,7 @@ def _run_review(
         result == "success"
         and estimate_group
         and all(row["status"] in {"clean", "findings", "skipped"} and not row.get("reused") for row in checks.values())
-        # Reviews launch by tag, because Docker may already have removed an earlier image. If another build has moved
-        # the tag since this review's build, the run may have used either image. A worker launches by ID.
-        and (worker_runtime or docker.image_id(docker_context, image) == built_image)
+        and same_image()
     ):
         evidence["estimate_group"] = estimate_group
     if replay_args is not None:

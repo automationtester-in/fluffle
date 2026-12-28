@@ -352,7 +352,7 @@ class PolicyTests(unittest.TestCase):
         with (
             patch.object(review, "changed_file_count", return_value=3),
             patch.object(docker, "build_image", return_value=IMAGE) as build,
-            patch.object(docker, "image_id", side_effect=lambda *_args: build.return_value) as current,
+            patch.object(docker, "image_id", side_effect=lambda *_args: build.return_value),
             patch.object(docker, "run_container") as launch,
             patch.object(docker, "measure_container", return_value=nullcontext({})),
             patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
@@ -374,8 +374,10 @@ class PolicyTests(unittest.TestCase):
             self.assertNotEqual(evidence["estimate_group"], estimate.call_args.args[-1])
             build.return_value = IMAGE
             for fresh in (32, None):
+                output.truncate(0)
                 with patch.object(review, "changed_file_count", side_effect=[3, fresh]):
                     self.assertEqual(run(), 0)
+                self.assertIn("Ignore the estimate above", output.getvalue())
                 self.assertNotIn("estimate_group", self.state.read_evidence(self.state.read_runs()[-1]["request_id"]))
             with patch.object(review, "changed_file_count", side_effect=[3, 2]):
                 self.assertEqual(run(), 0)
@@ -383,9 +385,11 @@ class PolicyTests(unittest.TestCase):
                 self.state.read_evidence(self.state.read_runs()[-1]["request_id"])["estimate_group"],
                 evidence["estimate_group"],
             )
-            with patch.object(current, "side_effect", lambda *_args: "sha256:" + "c" * 64):  # another build
-                self.assertEqual(run(), 0)
-            self.assertNotIn("estimate_group", self.state.read_evidence(self.state.read_runs()[-1]["request_id"]))
+            other = "sha256:" + "c" * 64
+            for seen in ([other], [IMAGE, other]):  # another build moved the tag before launch, or during the run
+                with patch.object(docker, "image_id", side_effect=seen):
+                    self.assertEqual(run(), 0)
+                self.assertNotIn("estimate_group", self.state.read_evidence(self.state.read_runs()[-1]["request_id"]))
             self.conf.write_text(f'[images]\nruff="{IMAGE}"')
             with patch.object(policy.CheckSet, "run", return_value={"ruff": {"status": "clean", "reused": True}}):
                 self.assertEqual(run(), 0)

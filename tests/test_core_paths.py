@@ -1387,7 +1387,7 @@ class ReviewHelperTests(unittest.TestCase):
     def test_file_count_for_uncommitted_and_for_a_base(self) -> None:
         with (
             mock.patch.object(review, "_git", return_value="a" * 40),
-            mock.patch.object(review, "_git_count", return_value=2),
+            mock.patch.object(review, "_git_names", return_value={b" M a", b"?? b"}),
         ):
             self.assertEqual(review.changed_file_count(Path("."), ["--uncommitted"]), 2)
             self.assertEqual(review.changed_file_count(Path("."), ["--base", "main"]), 2)

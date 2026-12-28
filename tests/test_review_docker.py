@@ -610,13 +610,21 @@ class BasePreflightTests(unittest.TestCase):
         ):
             with self.subTest(args):
                 self.assertEqual(review.changed_file_count(repo, args), expected)
-        real = review._git_count
+        real = review._git_names
 
-        def failing(folder: Path, *args: str) -> int | None:
+        def failing(folder: Path, *args: str) -> set[bytes] | None:
             return None if args[0] == "ls-files" else real(folder, *args)
 
-        with mock.patch.object(review, "_git_count", side_effect=failing):
+        with mock.patch.object(review, "_git_names", side_effect=failing):
             self.assertIsNone(review.changed_file_count(repo, [*base, "--include-untracked"]))
+
+    def test_file_count_takes_a_file_deleted_from_git_but_still_there_once(self) -> None:
+        (self.fx.repo / "one.txt").write_text("a\n", encoding="utf-8")
+        self.git("add", "one.txt")
+        self.git("-c", "user.name=alice-example", "-c", "user.email=alice@example.com", "commit", "-qm", "one")
+        self.git("rm", "-q", "--cached", "one.txt")
+        for args in (["--uncommitted"], ["--base", "HEAD"]):
+            self.assertEqual(review.changed_file_count(self.fx.repo, [*args, "--include-untracked"]), 1)
 
     def test_file_count_reads_the_submodule_that_dir_selects(self) -> None:
         part = self.fx.repo / "part"
@@ -645,6 +653,18 @@ class BasePreflightTests(unittest.TestCase):
             with self.subTest(folder), self.assertRaisesRegex(ConfigError, "in another Git repository"):
                 self.call(dry_run=True, review_args=["--uncommitted", "--dir", folder])
         self.assertIsNone(review.changed_file_count(self.fx.repo, ["--uncommitted", "--dir", "."], part))
+
+    def test_a_selected_folder_that_disappears_last_is_refused_without_checks_or_estimates(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(self.fx.state, "mark_running", side_effect=lambda *_args: folder.rmdir()),
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--dir", "folder"])
+        run.assert_not_called()
 
     def test_a_selected_folder_that_disappears_during_the_last_count_is_refused(self) -> None:
         folder = self.fx.repo / "folder"
