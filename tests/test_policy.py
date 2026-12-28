@@ -281,6 +281,38 @@ class PolicyTests(unittest.TestCase):
                 execute()
             runner.assert_called_once()
 
+    def test_checks_read_the_nested_checkout_that_dir_selects(self):
+        self.conf.write_text(f'[images]\nruff="{IMAGE}"')
+        nested = self.repo / "nested"
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        subprocess.run(["git", "-C", str(nested), *identity, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        (nested / "src").mkdir()
+        head = review._git(nested, "rev-parse", "HEAD")
+        with (
+            patch.object(docker, "build_image"),
+            patch.object(docker, "run_container", return_value=0),
+            patch.object(docker, "measure_container", return_value=nullcontext({})),
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", return_value={}) as run,
+        ):
+            code = review.run_review(
+                self.ws.config(),
+                self.state,
+                repo_arg=str(self.repo),
+                profile_override=None,
+                wait=False,
+                dry_run=False,
+                max_files=100,
+                review_args=["--dir", "nested/src", "--committed", "--base", "HEAD"],
+                docker_context=None,
+                source_dir=Path("."),
+            )
+        self.assertEqual(code, 0)
+        self.assertTrue(run.call_args.args[2].samefile(nested))
+        self.assertEqual(run.call_args.args[5], head)
+        self.assertEqual(run.call_args.kwargs["committed_head"], head)
+
     def test_review_usage_onboarding(self):
         self.assertIn("No measurements", policy.onboarding(self.state))
         summary = policy.metrics(

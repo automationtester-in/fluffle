@@ -194,6 +194,9 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - On Windows, if you turned on case sensitivity for a folder, do not keep two root folders there
   whose names differ only by case: `fluffle unmap` can take a path in one for the same path in the
   other. Checkouts inside one root are told apart.
+- In a linked worktree with an initialized submodule, a live review of local edits fails: the submodule's
+  relative path to its Git directory does not lead there inside the runner. Use
+  `fluffle request start REPO --profile NAME --uncommitted`, or review commits with `--base`.
 
 ## Optional review checks
 

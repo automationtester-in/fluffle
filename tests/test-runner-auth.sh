@@ -187,6 +187,13 @@ done
 rc=0
 output=$(FLUFFLE_ADVISORY_LIMIT=1 FLUFFLE_PINNED_HEAD="$pinned_head" REQUEST_ID=pinned-nested-moved "$runner" review --dir nested 2>&1) || rc=$?
 test "$rc" -eq 77
+# Its own Git config is untrusted too, also when --dir names a folder inside it.
+mkdir /repo/nested/inner
+git -C /repo/nested config diff.external /bin/false
+rc=0
+output=$(REQUEST_ID=nested-external "$runner" review --dir nested/inner 2>&1) || rc=$?
+test "$rc" -eq 64
+grep -F "sets an external diff command (diff.external)" <<<"$output"
 rm -rf /repo/nested
 
 # Fluffle mounts the key as a read-only file; the runner hands it to CodeRabbit without a stored login.

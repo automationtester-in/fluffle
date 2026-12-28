@@ -70,7 +70,7 @@ populated_submodules() {
   rm -f "$listing"
 }
 harden_git() {
-  local folder key found entry known next=0
+  local folder key found entry known selected next=0
   # Plain indexed arrays only: the unit tests run this script with macOS's bash 3.2.
   local -a pending seen
   add_git_config safe.directory /repo
@@ -100,6 +100,16 @@ harden_git() {
   [[ "$(git -C /repo rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 0
   # Each submodule's own config applies inside it, at any depth. Each folder is read once, so a loop stops.
   pending=("/repo")
+  # The same holds for a separate checkout that --dir selects: the nearest folder with a .git, as on the host.
+  selected=$(cd /repo && realpath "${checkout_dir:-.}" 2>/dev/null) || selected=/repo
+  while [[ "$selected" == /repo/* ]]; do
+    if [[ -e "$selected/.git" ]]; then
+      add_git_config safe.directory "$selected"
+      pending+=("$selected")
+      break
+    fi
+    selected="${selected%/*}"
+  done
   # The empty first entry keeps "${seen[@]}" defined under set -u on bash 3.2; no real path is empty.
   seen=("")
   while (( next < ${#pending[@]} )); do
@@ -148,6 +158,16 @@ if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   exec coderabbit review --help
 fi
 
+# --dir can select a nested checkout, which has a HEAD and a Git config of its own.
+checkout_dir=.
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --dir) checkout_dir="${args[i+1]:-.}"; break ;;
+    --dir=*) checkout_dir="${args[i]#--dir=}"; break ;;
+  esac
+done
+
 # Before admission, so a refused checkout spends no slot.
 harden_git
 
@@ -186,15 +206,6 @@ if (( count >= limit )); then
 fi
 
 cd /repo
-# --dir can select a nested checkout, which has a HEAD of its own.
-checkout_dir=.
-args=("$@")
-for ((i=0; i<${#args[@]}; i++)); do
-  case "${args[i]}" in
-    --dir) checkout_dir="${args[i+1]:-.}"; break ;;
-    --dir=*) checkout_dir="${args[i]#--dir=}"; break ;;
-  esac
-done
 if [[ -n "${FLUFFLE_PINNED_HEAD:-}" ]]; then
   current_head=$(git -C "$checkout_dir" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
   if [[ "$current_head" != "$FLUFFLE_PINNED_HEAD" ]]; then

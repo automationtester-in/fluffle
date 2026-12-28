@@ -43,7 +43,8 @@
   submodule of another checkout is refused, also when saving a request. Linked worktrees work as before,
   but metadata outside the repository's own `worktrees` folder is refused.
 - The same checks cover every submodule that Git enters, and a nested checkout that `--dir` selects. A linked
-  worktree selected with `--dir` now has its Git directory mounted, and its own HEAD is the one checked for changes. They run again after an image build or a
+  worktree selected with `--dir` now has its Git directory mounted, and its own HEAD is the one checked for changes.
+  The runner also turns off the programs named in that checkout's Git config, and optional checks read its files. They run again after an image build or a
   wait, before Git reads the checkout.
 - Git metadata that can take its history or files from another place is refused, for an ordinary checkout,
   a linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`,

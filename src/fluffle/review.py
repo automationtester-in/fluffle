@@ -418,21 +418,28 @@ def _opens_same_repository(first: Path, second: Path) -> bool:
     return True
 
 
+def _selected_checkout(repo: Path, review_args: list[str]) -> Path:
+    """The checkout that holds the --dir folder: a nested one with a .git of its own, or `repo` itself."""
+    selected, _problem = _review_directory(repo, review_args)
+    folders = () if selected is None else (selected, *selected.parents)
+    inside = takewhile(lambda folder: folder != repo.resolve(), folders)
+    return next((folder for folder in inside if os.path.lexists(folder / ".git")), repo)
+
+
 def admit_scope(repo: Path, root: Path, review_args: list[str]) -> tuple[MetadataAdmission, ...]:
     """Admit the checkout and then the nested checkout that --dir selects, if any, before Git runs in either."""
     outer = admit_metadata(repo, root)
     selected, _problem = _review_directory(repo, review_args)
     if not outer.usable or selected is None:  # base_problem reports a wrong --dir
         return (outer,)
-    inside = takewhile(lambda folder: folder != repo.resolve(), (selected, *selected.parents))
-    checkout = next((folder for folder in inside if os.path.lexists(folder / ".git")), None)
-    nested = () if checkout is None else (admit_metadata(checkout, root, outer.admin),)
+    checkout = _selected_checkout(repo, review_args)
+    nested = () if checkout is repo else (admit_metadata(checkout, root, outer.admin),)
     if not all(found.usable for found in nested):
         return (outer, *nested)
     try:
         # Git also accepts a folder without any .git that has the parts of a repository, in more shapes than are worth
         # listing. So its own answer from the selected folder decides.
-        if selected == repo.resolve() or _opens_same_repository(selected, checkout or repo):
+        if selected == repo.resolve() or _opens_same_repository(selected, checkout):
             return (outer, *nested)
     except OSError:
         pass  # Git did not answer, for example because it waits for a named pipe
@@ -1285,12 +1292,14 @@ def _run_review(
                 stop = policy.StopSignal(state, request_id, cancellation)
                 options["cancellation"] = stop
                 scope = {}
+                # The base was resolved in the checkout that --dir selects, so the checks read the same one.
+                checked_repo = _selected_checkout(sel.repo, review_args)
                 if requested_scope.get("committed") or requested_scope.get("type") == "committed":
-                    scope["committed_head"] = _resolve_base_commit(sel.repo, "HEAD") or ""
+                    scope["committed_head"] = _resolve_base_commit(checked_repo, "HEAD") or ""
                 checks = (check_set if check_set is not None else policy.CheckSet()).run(
                     plan,
                     state,
-                    sel.repo,
+                    checked_repo,
                     stop,
                     selection is not None or "--include-untracked" in review_args,
                     base_commit,
