@@ -301,7 +301,9 @@ def _git_directories(repo: Path, dot_git: Path, *allowed: Path) -> tuple[Path, P
         gitdir = (repo / line.removeprefix("gitdir: ")).resolve()
         backlink = gitdir / "gitdir"
         if backlink.is_file():
-            if (gitdir / _pointer(backlink)).resolve() != dot_git.resolve():
+            # Ask the disk. Python on Windows takes App and app for one path, also where they are two folders.
+            named = gitdir / _pointer(backlink)
+            if not (named.is_file() and os.path.samefile(named, dot_git)):
                 return None
             # Git cannot use a linked worktree's admin directory without its own HEAD and its commondir file.
             commondir_file = gitdir / "commondir"
@@ -313,7 +315,7 @@ def _git_directories(repo: Path, dot_git: Path, *allowed: Path) -> tuple[Path, P
                 return None
             # Git keeps this metadata at worktrees/NAME inside the repository it belongs to. Anywhere else it is
             # written by hand, and its commondir could name any repository on the host.
-            if gitdir.parent != common / "worktrees" or _borrows_history(common):
+            if not _same_folder(gitdir.parent, common / "worktrees") or _borrows_history(common):
                 return None
             return common, gitdir
         if not _has_git_shape(gitdir):
@@ -434,7 +436,7 @@ def _selected_checkout(repo: Path, admission: MetadataAdmission, review_args: li
     repository, in more shapes than are worth listing.
     """
     selected, _problem = _review_directory(repo, review_args)
-    if selected is None or selected == repo.resolve():  # base_problem reports a wrong --dir
+    if selected is None or _same_folder(selected, repo):  # the caller reports a wrong --dir
         return repo
     try:
         for folder in (repo, *_submodule_folders(admission)):
@@ -1114,6 +1116,9 @@ def _run_review(
     admission = admit_metadata(sel.repo, config.root)
     if not admission.usable:
         raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
+    _selected, problem = _review_directory(sel.repo, review_args)
+    if problem is not None:
+        raise ConfigError(f"{problem} No review was started, so no quota was used.")
     checkout = _selected_checkout(sel.repo, admission, review_args)
     if checkout is None:
         raise ConfigError(

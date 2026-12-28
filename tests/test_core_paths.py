@@ -1140,6 +1140,32 @@ class ReviewHelperTests(unittest.TestCase):
                 review._pointer(pointer)
             self.assertFalse(review.admit_metadata(pointer.parent, Path(tmp)).usable)
 
+    def test_folders_that_differ_only_by_case_are_told_apart(self) -> None:
+        """Python on Windows takes App and app for one path, but a folder there can hold both."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args: object) -> None:
+                command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *map(str, args)]
+                subprocess.run(command, check=True, capture_output=True, env=env)
+
+            git("init", "-q", root / "main")
+            git("-C", root / "main", "commit", "-q", "--allow-empty", "-m", "x")
+            git("-C", root / "main", "worktree", "add", "-q", root / "tree")
+            git("init", "-q", root / "other")
+            (root / "other" / ".git").rename(root / "unused")
+            shutil.copy(root / "tree" / ".git", root / "other" / ".git")
+            outer = review.admit_metadata(root / "main", root)
+            with (
+                mock.patch.object(Path, "__eq__", return_value=True),
+                mock.patch.object(Path, "__ne__", return_value=False),
+            ):
+                self.assertFalse(review.admit_metadata(root / "other", root).usable)
+                with mock.patch.object(review, "_review_directory", return_value=(root / "tree", None)):
+                    self.assertIsNone(review._selected_checkout(root / "main", outer, ["--dir", "x"]))
+            self.assertTrue(review.admit_metadata(root / "tree", root).usable)
+
     def test_dir_may_not_select_another_repository(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -1874,6 +1900,10 @@ class RunReviewBranchTests(unittest.TestCase):
             outside = parent / "outside.txt"
             self.assertIsNone(review.changed_file_count(repo, ["--base", f"--output={outside}"]))
             self.assertFalse(outside.exists())
+
+    def test_a_directory_that_disappears_while_waiting_is_a_base_problem(self) -> None:
+        problem = review.base_problem(self.ws.root / "projects/app", ["--dir", "gone", "--base", "main"])
+        self.assertIn("Review directory 'gone' does not exist", problem)
 
     def test_requested_base_commit_uses_the_selected_nested_directory(self) -> None:
         repo = (self.ws.root / "projects/app").resolve()
