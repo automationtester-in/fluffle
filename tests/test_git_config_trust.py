@@ -475,9 +475,11 @@ class HostileSubmoduleTests(unittest.TestCase):
         tree = root / "tree"
         self.git(self.repo, "worktree", "add", "-q", str(tree))
         self.git(tree, "submodule", "update", "--init", "--recursive", "-q", "absorbed")
-        found = review.admit_scope(tree, root, ["--dir", "absorbed/deep"])
-        self.assertEqual([one.usable for one in found], [True, True])
-        self.assertEqual([len(one.submodules) for one in found[0].submodules], [1])
+        found = review.admit_metadata(tree, root)
+        self.assertTrue(found.usable)
+        self.assertEqual([len(one.submodules) for one in found.submodules], [1])
+        for name in ("absorbed", "absorbed/deep"):
+            self.assertEqual(review._selected_checkout(tree, found, ["--dir", name]), tree.resolve() / name)
         # Another repository's submodule store outside the root stays refused.
         (tree / "absorbed" / ".git").write_text(f"gitdir: {self.repo / '.git/modules/absorbed'}\n", encoding="utf-8")
         self.assertFalse(review.admit_metadata(tree, root).usable)

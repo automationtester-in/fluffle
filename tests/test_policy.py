@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from contextlib import nullcontext
@@ -281,7 +282,7 @@ class PolicyTests(unittest.TestCase):
                 execute()
             runner.assert_called_once()
 
-    def test_checks_read_the_nested_checkout_that_dir_selects(self):
+    def test_checks_read_the_submodule_that_dir_selects(self):
         self.conf.write_text(f'[images]\nruff="{IMAGE}"')
         nested = self.repo / "nested"
         identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
@@ -289,6 +290,10 @@ class PolicyTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(nested), *identity, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         (nested / "src").mkdir()
         head = review._git(nested, "rev-parse", "HEAD")
+        shutil.rmtree(self.repo / ".git")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        gitlink = f"160000,{head},nested"
+        subprocess.run(["git", "-C", str(self.repo), "update-index", "--add", "--cacheinfo", gitlink], check=True)
         with (
             patch.object(docker, "build_image"),
             patch.object(docker, "run_container", return_value=0),

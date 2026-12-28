@@ -13,7 +13,6 @@ import time
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from itertools import takewhile
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Any, NamedTuple, TextIO
@@ -341,7 +340,7 @@ class MetadataAdmission(NamedTuple):
     admin_identity: tuple[int, int] | None = None
     # Git enters these on its own, for example to record a submodule's commit in a patch.
     submodules: tuple[MetadataAdmission, ...] = ()
-    admin: Path | None = None  # the checkout's own Git directory, where Git keeps its submodules' directories
+    folder: Path | None = None  # the checkout this describes
 
 
 def _directory_identity(path: Path) -> tuple[int, int]:
@@ -396,7 +395,7 @@ def admit_metadata(repo: Path, root: Path, parent: Path | None = None) -> Metada
         submodules = tuple(admit_metadata(folder, root, admin) for folder in _entered_submodules(repo))
         if not all(submodule.usable for submodule in submodules):
             return refused
-        return MetadataAdmission(True, mount, identity, admin_identity, submodules, admin)
+        return MetadataAdmission(True, mount, identity, admin_identity, submodules, repo)
     except (
         OSError,
         RuntimeError,
@@ -418,32 +417,32 @@ def _opens_same_repository(first: Path, second: Path) -> bool:
     return True
 
 
-def _selected_checkout(repo: Path, review_args: list[str]) -> Path:
-    """The checkout that holds the --dir folder: a nested one with a .git of its own, or `repo` itself."""
-    selected, _problem = _review_directory(repo, review_args)
-    folders = () if selected is None else (selected, *selected.parents)
-    inside = takewhile(lambda folder: folder != repo.resolve(), folders)
-    return next((folder for folder in inside if os.path.lexists(folder / ".git")), repo)
+def _submodule_folders(admission: MetadataAdmission) -> list[Path]:
+    """Every admitted submodule's folder, at any depth."""
+    return [
+        folder
+        for submodule in admission.submodules
+        for folder in (submodule.folder, *_submodule_folders(submodule))
+        if folder is not None
+    ]
 
 
-def admit_scope(repo: Path, root: Path, review_args: list[str]) -> tuple[MetadataAdmission, ...]:
-    """Admit the checkout and then the nested checkout that --dir selects, if any, before Git runs in either."""
-    outer = admit_metadata(repo, root)
+def _selected_checkout(repo: Path, admission: MetadataAdmission, review_args: list[str]) -> Path | None:
+    """The admitted checkout that --dir selects: `repo`, or one of its submodules. None means another repository.
+
+    Git's own answer from the selected folder decides. It accepts folders without a .git that only have the parts of a
+    repository, in more shapes than are worth listing.
+    """
     selected, _problem = _review_directory(repo, review_args)
-    if not outer.usable or selected is None:  # base_problem reports a wrong --dir
-        return (outer,)
-    checkout = _selected_checkout(repo, review_args)
-    nested = () if checkout is repo else (admit_metadata(checkout, root, outer.admin),)
-    if not all(found.usable for found in nested):
-        return (outer, *nested)
+    if selected is None or selected == repo.resolve():  # base_problem reports a wrong --dir
+        return repo
     try:
-        # Git also accepts a folder without any .git that has the parts of a repository, in more shapes than are worth
-        # listing. So its own answer from the selected folder decides.
-        if selected == repo.resolve() or _opens_same_repository(selected, checkout):
-            return (outer, *nested)
+        for folder in (repo, *_submodule_folders(admission)):
+            if _opens_same_repository(selected, folder):
+                return folder
     except OSError:
         pass  # Git did not answer, for example because it waits for a named pipe
-    return (outer, MetadataAdmission(usable=False, mount=None))
+    return None
 
 
 def metadata_problem(name: str, root: Path) -> str:
@@ -474,9 +473,8 @@ def _refuse_before_launch(state: State, request_id: str, cancellation: object, m
     raise ConfigError(message)
 
 
-def _mounts_of(*admissions: MetadataAdmission) -> list[Path]:
-    """Each Git directory outside its checkout once. A nested worktree often shares one with the outer checkout."""
-    return list(dict.fromkeys(admission.mount for admission in admissions if admission.mount is not None))
+def _mounts_of(admission: MetadataAdmission) -> list[Path]:
+    return [] if admission.mount is None else [admission.mount]
 
 
 def _git_metadata_present(repo: Path) -> bool:
@@ -1111,19 +1109,24 @@ def _run_review(
     sel = selection or select_repo(config, repo_arg, profile_override)
     reject_state_inside_checkout(state, sel.repo)
     # Even a dry run inspects HEAD and may print it while choosing a base.
-    admission = admit_scope(sel.repo, config.root, review_args)
-    if not admission[-1].usable:
-        name = sel.rel if len(admission) == 1 else f"{sel.rel}: {_flag_value(review_args, '--dir')}"
-        raise ConfigError(f"{metadata_problem(name, config.root)} No review was started, so no quota was used.")
+    admission = admit_metadata(sel.repo, config.root)
+    if not admission.usable:
+        raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
+    checkout = _selected_checkout(sel.repo, admission, review_args)
+    if checkout is None:
+        raise ConfigError(
+            f"--dir {_flag_value(review_args, '--dir')} is in another Git repository inside '{sel.rel}', not in one "
+            "of its submodules. Review that repository by its own path. No review was started, so no quota was used."
+        )
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
-    admitted_mounts = _mounts_of(*admission)
+    admitted_mounts = _mounts_of(admission)
 
     review_args = pin_uncommitted_base(sel.repo, review_args)
     profile = config.profile(sel.profile)
     # CodeRabbit resolves the branch from HEAD. By default we still run the review: the attempt
     # is recorded like any other run, so a failure shows up in history and the dashboard.
     # --preflight turns this into a refusal that spends no quota.
-    no_commits = _git(sel.repo, "rev-parse", "--verify", "--quiet", "HEAD") is None
+    no_commits = _git(checkout, "rev-parse", "--verify", "--quiet", "HEAD") is None
     if no_commits:
         message = f"repository '{sel.rel}' has no commits, so CodeRabbit may fail to resolve HEAD."
         if preflight:
@@ -1174,7 +1177,10 @@ def _run_review(
     request_id = request_id or make_request_id()
 
     def unchanged() -> bool:
-        return admit_scope(sel.repo, config.root, original_review_args) == admission
+        return (
+            admit_metadata(sel.repo, config.root) == admission
+            and _selected_checkout(sel.repo, admission, original_review_args) == checkout
+        )
 
     changed = (
         f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
@@ -1293,13 +1299,12 @@ def _run_review(
                 options["cancellation"] = stop
                 scope = {}
                 # The base was resolved in the checkout that --dir selects, so the checks read the same one.
-                checked_repo = _selected_checkout(sel.repo, review_args)
                 if requested_scope.get("committed") or requested_scope.get("type") == "committed":
-                    scope["committed_head"] = _resolve_base_commit(checked_repo, "HEAD") or ""
+                    scope["committed_head"] = _resolve_base_commit(checkout, "HEAD") or ""
                 checks = (check_set if check_set is not None else policy.CheckSet()).run(
                     plan,
                     state,
-                    checked_repo,
+                    checkout,
                     stop,
                     selection is not None or "--include-untracked" in review_args,
                     base_commit,

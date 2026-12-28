@@ -176,7 +176,7 @@ grep -Fx 'The checkout moved after Fluffle pinned the local review base. No revi
 test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
 test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
 
-# A nested checkout selected with --dir is compared with its own HEAD.
+# A submodule selected with --dir is compared with its own HEAD.
 git init --quiet /repo/nested
 git -C /repo/nested -c user.name=synthetic -c user.email=synthetic@example.com commit --quiet --allow-empty -m nested
 nested_head=$(git -C /repo/nested rev-parse HEAD)
@@ -187,13 +187,6 @@ done
 rc=0
 output=$(FLUFFLE_ADVISORY_LIMIT=1 FLUFFLE_PINNED_HEAD="$pinned_head" REQUEST_ID=pinned-nested-moved "$runner" review --dir nested 2>&1) || rc=$?
 test "$rc" -eq 77
-# Its own Git config is untrusted too, also when --dir names a folder inside it.
-mkdir /repo/nested/inner
-git -C /repo/nested config diff.external /bin/false
-rc=0
-output=$(REQUEST_ID=nested-external "$runner" review --dir nested/inner 2>&1) || rc=$?
-test "$rc" -eq 64
-grep -F "sets an external diff command (diff.external)" <<<"$output"
 rm -rf /repo/nested
 
 # Fluffle mounts the key as a read-only file; the runner hands it to CodeRabbit without a stored login.

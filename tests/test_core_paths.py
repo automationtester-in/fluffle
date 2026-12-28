@@ -1140,7 +1140,7 @@ class ReviewHelperTests(unittest.TestCase):
                 review._pointer(pointer)
             self.assertFalse(review.admit_metadata(pointer.parent, Path(tmp)).usable)
 
-    def test_a_nested_checkout_selected_by_dir_is_admitted_too(self) -> None:
+    def test_dir_may_not_select_another_repository(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -1167,17 +1167,14 @@ class ReviewHelperTests(unittest.TestCase):
             if os.name != "nt":
                 (repo / "dangling" / "HEAD").symlink_to("refs/heads/main")
             outer = review.admit_metadata(repo, root)
-            own = review.admit_metadata(repo / "own", root)
-            self.assertTrue(own.usable)
             for args in ([], ["--dir", "."], ["--dir", "plain"], ["--dir", "missing"]):
-                self.assertEqual(review.admit_scope(repo, root, args), (outer,))
-            for args in (["--dir", "own"], ["--dir=/repo/own/deep"]):
-                self.assertEqual(review.admit_scope(repo, root, args), (outer, own))
-            for name in ("claims", "shape", "borrowed", *(["dangling"] if os.name != "nt" else [])):
+                self.assertEqual(review._selected_checkout(repo, outer, args), repo)
+            names = ["own", "/repo/own/deep", "claims", "shape", "borrowed"]
+            for name in (*names, *(["dangling"] if os.name != "nt" else [])):
                 with self.subTest(name):
-                    self.assertFalse(review.admit_scope(repo, root, ["--dir", name])[-1].usable)
+                    self.assertIsNone(review._selected_checkout(repo, outer, ["--dir", name]))
             with mock.patch.object(review, "_opens_same_repository", side_effect=OSError("Git did not answer")):
-                self.assertFalse(review.admit_scope(repo, root, ["--dir", "plain"])[-1].usable)
+                self.assertIsNone(review._selected_checkout(repo, outer, ["--dir", "plain"]))
             with mock.patch.object(review, "_git_exact", side_effect=[None, None, None, "/elsewhere"]):
                 self.assertFalse(review._opens_same_repository(repo, repo))
 
@@ -1204,25 +1201,6 @@ class ReviewHelperTests(unittest.TestCase):
                     if kept.exists():
                         kept.rename(path)
             self.assertTrue(review.admit_metadata(root / "app", root).usable)
-
-    def test_a_nested_linked_worktree_brings_its_mount(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp).resolve()
-            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-
-            def git(*args: object) -> None:
-                command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *map(str, args)]
-                subprocess.run(command, check=True, capture_output=True, env=env)
-
-            for name in ("app", "library"):
-                git("init", "-q", root / name)
-                git("-C", root / name, "commit", "-q", "--allow-empty", "-m", "x")
-                git("-C", root / name, "worktree", "add", "-q", root / "app" / f"{name}-tree")
-            for name in ("app", "library"):
-                found = review.admit_scope(root / "app", root, ["--dir", f"{name}-tree"])
-                self.assertTrue(found[-1].usable)
-                self.assertEqual(review._mounts_of(*found), [root / name / ".git"])
-                self.assertEqual(review._mounts_of(*found, *found), [root / name / ".git"])
 
     def test_a_folder_called_git_is_refused_in_every_spelling_the_disk_accepts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -560,13 +560,13 @@ class BasePreflightTests(unittest.TestCase):
                 inspect.assert_not_called()
                 command.assert_not_called()
 
-    def test_a_nested_checkout_with_foreign_metadata_is_refused_before_git_reads_it(self) -> None:
+    def test_dir_in_another_repository_is_refused_before_its_history_is_read(self) -> None:
         nested = self.fx.repo / "nested"
         nested.mkdir()
         (nested / ".git").write_text("gitdir: /elsewhere/private.git\n", encoding="utf-8")
         for dry_run in (True, False):
             with self.subTest(dry_run=dry_run), mock.patch.object(review, "_git") as inspect:
-                with self.assertRaisesRegex(ConfigError, "app: nested', or a submodule in it, has Git metadata"):
+                with self.assertRaisesRegex(ConfigError, "--dir nested is in another Git repository"):
                     self.call(dry_run=dry_run, review_args=["--uncommitted", "--dir", "nested"])
                 inspect.assert_not_called()
 
