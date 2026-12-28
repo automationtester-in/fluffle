@@ -1191,15 +1191,14 @@ def _run_review(
     admission = admit_metadata(sel.repo, config.root)
     if not admission.usable:
         raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
-    _selected, problem = _review_directory(sel.repo, review_args)
-    if problem is not None:
-        raise ConfigError(f"{problem} No review was started, so no quota was used.")
     checkout = _selected_checkout(sel.repo, admission, review_args)
     if checkout is None:
-        raise ConfigError(
+        _selected, problem = _review_directory(sel.repo, review_args)
+        problem = problem or (
             f"--dir {_flag_value(review_args, '--dir')} is in another Git repository inside '{sel.rel}', not in one "
-            "of its submodules. Review that repository by its own path. No review was started, so no quota was used."
+            "of its submodules. Review that repository by its own path."
         )
+        raise ConfigError(f"{problem} No review was started, so no quota was used.")
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
     admitted_mounts = _mounts_of(admission)
 

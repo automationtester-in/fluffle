@@ -569,6 +569,19 @@ class BasePreflightTests(unittest.TestCase):
                 ):
                     self.call(dry_run=dry_run, review_args=args)
 
+    def test_a_selected_folder_that_disappears_at_the_start_is_not_called_another_repository(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        lookup = review._selected_checkout
+
+        def select(*args: object) -> Path | None:
+            folder.rmdir()
+            return lookup(*args)
+
+        with mock.patch.object(review, "_selected_checkout", side_effect=select):
+            with self.assertRaisesRegex(ConfigError, "'folder' does not exist"):
+                self.call(review_args=["--dir", "folder"])
+
     def test_a_selected_folder_that_disappears_during_the_build_is_refused(self) -> None:
         folder = self.fx.repo / "folder"
         folder.mkdir()
