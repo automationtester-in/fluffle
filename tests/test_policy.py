@@ -305,6 +305,13 @@ class PolicyTests(unittest.TestCase):
         with patch.object(self.state, "read_runs", side_effect=OSError):
             self.assertIsNone(estimate())
 
+    def test_only_complete_canonical_scopes_share_estimates(self):
+        self.assertEqual(review._estimate_scope(["--base=main"]), review._estimate_scope(["--base", "main"]))
+        self.assertEqual(review._estimate_scope(["--base=main", "--dir=a=b"]), ["--base", "main", "--dir", "a=b"])
+        self.assertIsNone(review._estimate_scope(["--base=main", "--unknown"]))
+        self.assertIsNone(review._estimate_scope(["--base=--help"]))
+        self.assertIsNone(review._estimate_scope(["--agent"] * 33))
+
     def test_estimate_prints_before_dispatch_and_excludes_reused_checks(self):
         from io import StringIO
 
@@ -333,6 +340,16 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("estimate preview", output.getvalue())
             evidence = self.state.read_evidence(self.state.read_runs()[-1]["request_id"])
             self.assertEqual(evidence["estimate_group"], estimate.call_args.args[-1])
+            for fresh in (32, None):
+                with patch.object(review, "changed_file_count", side_effect=[3, fresh]):
+                    self.assertEqual(run(), 0)
+                self.assertNotIn("estimate_group", self.state.read_evidence(self.state.read_runs()[-1]["request_id"]))
+            with patch.object(review, "changed_file_count", side_effect=[3, 2]):
+                self.assertEqual(run(), 0)
+            self.assertEqual(
+                self.state.read_evidence(self.state.read_runs()[-1]["request_id"])["estimate_group"],
+                evidence["estimate_group"],
+            )
             self.conf.write_text(f'[images]\nruff="{IMAGE}"')
             with patch.object(policy.CheckSet, "run", return_value={"ruff": {"status": "clean", "reused": True}}):
                 self.assertEqual(run(), 0)

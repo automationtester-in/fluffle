@@ -269,13 +269,12 @@ local repository and incoming PR reviewed through Fluffle. Keep remote access op
 See [configuration and limitations](docs/SCANNERS.md) and the
 [research checklist](docs/REVIEWER-RESEARCH.md#review-every-15-days).
 Clean and defective synthetic controls exercised all nine static adapters in Docker.
-The [PR-Agent pilot](docs/PR-AGENT.md#pilot-status) verified parsing with simulated
-replies. Live detection was inconsistent and rate limits blocked the follow-up.
-The optional local PR-Agent and Aider adapters restrict findings to added lines.
-Tests simulate instructions in a patch and reject locations outside it. This checks
-the host response to untrusted output. Live model behavior remains part of 0.2. RoboRev, Kodus and
-Vercel OpenReview remain deferred for the reasons in the research checklist.
-Live model validation and prompt injection testing remain open.
+The [PR-Agent pilot](docs/PR-AGENT.md#pilot-status) covers simulated failures
+and live synthetic comparisons. The optional local PR-Agent and Aider adapters
+restrict findings to added lines. Tests simulate instructions in a patch and
+reject locations outside it. Model quality still depends on the chosen model.
+RoboRev, Kodus and Vercel OpenReview remain deferred for the reasons in the
+research checklist.
 
 - [x] **Review policy.** Configure once outside reviewed checkouts. Select checks by
   repository contents, run applicable checks automatically across CLI, batch, grouped
@@ -310,13 +309,13 @@ Live model validation and prompt injection testing remain open.
 Scrubbed reviewer pilots may run in parallel with 0.0.1 hardening. They do not change
 the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which-reviewers-can-run-for-free).
 
-1. **PR-Agent pilot** ([plan](docs/PR-AGENT.md)). With an approved model endpoint and a
+1. [x] **PR-Agent pilot** ([plan](docs/PR-AGENT.md)). With an approved model endpoint and a
    scrubbed patch, verify a completed result, malformed or missing output, model and
    credential failures, clipped coverage, outbound destinations, and reported usage.
    Compare known-defect and clean cases against CodeRabbit on the same saved change.
    AC: a written pilot report with pass or fail per criterion.
-   [Offline results](docs/PR-AGENT.md#pilot-status) cover simulated responses. Live
-   model verification and the same-change comparison remain open.
+   [Pilot results](docs/PR-AGENT.md#synthetic-comparison-december-2026) distinguish
+   simulated failures from live model reviews and the same-change comparison.
 2. **Provider in requests.** Add an explicit provider and profile to attempts. One request
    can hold a CodeRabbit and a PR-Agent attempt; evidence shows the context each received,
    whether it completed, coverage, and reuse. CodeRabbit-only requests keep working.

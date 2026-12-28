@@ -890,6 +890,19 @@ def replay_evidence(args: list[str]) -> list[str] | None:
     return replay if len(replay) <= 32 else None
 
 
+def _estimate_scope(args: list[str]) -> list[str] | None:
+    """Compare equivalent flag spellings, but never merge scopes that dropped arguments."""
+    canonical = replay_evidence(args)
+    expanded = []
+    for arg in args:
+        option, separator, value = arg.partition("=")
+        if separator and option in {"--base", "--base-commit", "--dir", "--type", "-t"} and not value.startswith("-"):
+            expanded.extend((option, value))
+        else:
+            expanded.append(arg)
+    return canonical if canonical == expanded else None
+
+
 def _provider_evidence(context: dict, completion: dict) -> dict:
     evidence = {}
     for key, field in (("reviewType", "review_type"), ("baseBranch", "reported_base_branch")):
@@ -1183,9 +1196,10 @@ def _run_review(
 
     plan = policy.load(state)
     estimate_group = None
-    if count is not None and count > 0 and replay_evidence(original_review_args) == original_review_args:
+    scope = _estimate_scope(original_review_args)
+    if count is not None and count > 0 and scope is not None:
         # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
-        settings = (count.bit_length(), original_review_args, image, config.runner_limits, plan, worker_runtime)
+        settings = (count.bit_length(), scope, image, config.runner_limits, plan, worker_runtime)
         estimate_group = hashlib.sha256(repr(settings).encode("utf-8", "surrogatepass")).hexdigest()
         if estimate := policy.estimate(state, sel.rel, sel.profile, estimate_group):
             print(estimate, file=sys.stderr)
@@ -1344,6 +1358,12 @@ def _run_review(
                             if ready:
                                 state.mark_running(request_id, {**live_info, "status": "running"})
                 if ready:
+                    # The checkout may have changed during image preparation, admission or a quota wait.
+                    if (
+                        estimate_group
+                        and (changed_file_count(sel.repo, review_args) or 0).bit_length() != count.bit_length()
+                    ):
+                        estimate_group = None
                     with (
                         docker.measure_container(docker_context, f"fluffle-{request_id}")
                         if plan

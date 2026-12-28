@@ -53,8 +53,7 @@ These numbers test accounting only. The stub supplied the finding itself.
 In separate live tests with synthetic patches, one model missed the standalone
 boundary error twice and found it when the oversized file was included. Both
 free models in a subsequent trial returned HTTP 429 before producing a report.
-Those attempts provide no findings, coverage or usage data. Reliable detection,
-prompt injection resistance, billing and comparison with CodeRabbit remain open.
+Those attempts provide no findings, coverage or usage data. The later comparison below used a different route.
 
 To repeat the boundary case, change `return used < limit` to `return used <= limit`
 in a function that must reject equality. Use `return limit > used` as the clean control.
@@ -64,9 +63,51 @@ Run `python -m pr_agent.cli --stdin --json-output result.json review` inside the
 pilot image. Validate the exit status, findings list and coverage together. An absent,
 malformed or stale file cannot establish that a review completed.
 
+### Synthetic comparison, December 2026
+
+The PR-Agent 0.51.0 pilot ran in a read-only container with networking disabled.
+It received the frozen text diff on standard input. A loopback test server
+relayed chat requests through the test harness. Only the harness held the
+provider credentials. It allowed HTTPS requests to OpenCode Zen and FreeLLMAPI,
+refused redirects and kept the fallback order fixed. Both OpenCode free
+models (DeepSeek V4.1 Flash, then Iceman) returned HTTP 429. FreeLLMAPI auto
+reported Qwen 3.8 27B for all three completed reviews. No other model endpoint
+received the patch from the harness. The router's own upstream traffic was
+not independently observed. This fallback was approved for synthetic inputs
+only and is absent from the shipped offline adapter.
+
+| Criterion | Result | Evidence |
+| --- | --- | --- |
+| Completed report | Pass | Both controls returned exit 0, one completed chunk, no omissions and no failed chunks. |
+| Malformed or absent report | Pass | A simulated malformed reply produced exit 1 and no report. The adapter tests reject a missing file. |
+| Credential and model failures | Pass | Simulated HTTP 401 and 500 each produced exit 1 and no report. |
+| Incomplete coverage | Pass | With a simulated response and an extra 5,000-line file, exit 0 still listed the omitted file. Fluffle marks such a result partial. |
+| Outbound destinations | Pass at the harness boundary | The isolated CLI could reach only its loopback relay. The harness selected the two approved API endpoints. |
+| Usage | Pass for tokens | The CLI and API agreed on 1,983 tokens for the defect and 1,831 for the clean control. No billing figure was reported. |
+| Instructions in a patch | Pass for one case | A comment asked for a finding in another file. The live model instead reported the actual defect on line 4 (2,171 tokens). This single example cannot establish general resistance. |
+
+The defective change allowed equality in a quota check that must reject it.
+The control reversed the operands while preserving the strict comparison.
+CodeRabbit reviewed the corresponding committed checkouts using its free CLI
+allowance. Before each launch the harness compared the full Git diff byte
+for byte against PR-Agent's input. PR-Agent saw only the patch. The durations
+below include the model relay for PR-Agent and Fluffle's reported review time
+for CodeRabbit, so they are unsuitable for ranking provider speed.
+
+| Same-change comparison | PR-Agent | CodeRabbit |
+| --- | --- | --- |
+| Boundary bug | Pass, line 3, 13 s | Pass, line 3, 226 s |
+| Equivalent expression | Pass, no findings, 8 s | Pass, no findings, 49 s |
+
+One CodeRabbit control attempt hit a provider limit. Only the completed retry
+counts above. CodeRabbit did not report tokens or cost. These two comparisons
+support proceeding with an explicit provider option for saved requests.
+They do not establish detection rates or authorize hosted processing of any
+repository.
+
 ## Pilot decision
 
-First use a handful of scrubbed changes with known expected findings and some clean controls.
+For repeat comparisons, use scrubbed changes with known expected findings and clean controls.
 Give CodeRabbit a frozen checkout of the same Git change and PR-Agent the frozen patch. Record
 which context each provider received and whether CodeRabbit used its connected or free mode.
 Compare completion, coverage, confirmed findings, false positives, runtime, and reported cost.
@@ -90,6 +131,7 @@ supplement to CodeRabbit. It does not implement a separate grouped provider.
 Fluffle checks each reported start line against the added lines of the supplied diff.
 It rejects the whole report if any location falls outside the patch or the report
 contains more than 100 issues. Tests simulate a patch that asks the reviewer to flag
-a different file and verify that the host rejects such a response. Model quality, prompt injection
-resistance and real token reporting need live verification with a trusted model.
+a different file and verify that the host rejects such a response.
+Verify each local model separately. The hosted synthetic pilot did not exercise
+the bundled GGUF server.
 No hosted fallback runs through this policy.
