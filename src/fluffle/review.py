@@ -447,15 +447,18 @@ def _path_inside(folder: Path, checkout: Path) -> str | None:
 
 
 def _selected_checkout(repo: Path, admission: MetadataAdmission, review_args: list[str]) -> Path | None:
-    """The admitted checkout that --dir selects: `repo`, or one of its submodules. None means another repository.
+    """The admitted checkout that --dir selects: `repo`, or one of its submodules. None means another
+    repository, or a folder that is wrong or gone.
 
     Git's own answer from the selected folder decides. It accepts folders without a .git that only have the parts of a
     repository, in more shapes than are worth listing.
     """
     selected, _problem = _review_directory(repo, review_args)
-    if selected is None or _same_folder(selected, repo):  # the caller reports a wrong --dir
-        return repo
+    if selected is None:  # never fall back to the whole checkout: the folder may have just disappeared
+        return None
     try:
+        if _same_folder(selected, repo):
+            return repo
         for folder in (repo, *_submodule_folders(admission)):
             # A submodule's Git directory opens the submodule too, but it is not one of its folders.
             if _opens_same_repository(selected, folder) and _path_inside(selected, folder) is not None:
@@ -1417,14 +1420,15 @@ def _run_review(
                     # The checkout may have changed during image preparation, admission or a quota wait.
                     if estimate_group:
                         recount = changed_file_count(sel.repo, review_args, checkout) or 0
+                        stale = None
                         if recount.bit_length() != count.bit_length():
+                            stale = "the change has another size now"
+                        elif not same_image():
+                            stale = "the runner image has changed"
+                        if stale:
                             estimate_group = None
                             if estimate:
-                                print(
-                                    "note: the change has another size now. Ignore the estimate above.", file=sys.stderr
-                                )
-                        elif not same_image():
-                            estimate_group = None
+                                print(f"note: {stale}. Ignore the estimate above.", file=sys.stderr)
                         recounted = True
                     # Those waits and that count can outlast the original Git checks. This one comes last.
                     if not unchanged() or ((plan or recounted) and base_problem(sel.repo, review_args)):

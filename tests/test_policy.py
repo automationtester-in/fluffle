@@ -398,8 +398,11 @@ class PolicyTests(unittest.TestCase):
             )
             other = "sha256:" + "c" * 64
             for seen in ([other], [IMAGE, other]):  # another build moved the tag before launch, or during the run
+                output.truncate(0)
                 with patch.object(docker, "image_id", side_effect=seen):
                     self.assertEqual(run(), 0)
+                # Only a move before launch can still be told before the review starts.
+                self.assertEqual("Ignore the estimate above" in output.getvalue(), seen == [other])
                 self.assertNotIn("estimate_group", self.state.read_evidence(self.state.read_runs()[-1]["request_id"]))
             self.conf.write_text(f'[images]\nruff="{IMAGE}"')
             with patch.object(policy.CheckSet, "run", return_value={"ruff": {"status": "clean", "reused": True}}):

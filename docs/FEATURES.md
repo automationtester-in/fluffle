@@ -90,7 +90,8 @@ scope arguments that Fluffle can replay. The count follows CodeRabbit's scope: l
 `--committed` is given, and files that are not in Git count only with `--include-untracked`. Older records without a comparison key,
 unsuccessful reviews and runs with reused, failed or partial checks do not count.
 Fluffle checks the file count again before launch and omits the sample if the
-size group has changed or the count is unavailable.
+size group has changed or the count is unavailable. If it already printed an estimate and
+the size group or the runner image has changed, it says to ignore that estimate.
 
 With at least five matching durations, Fluffle prints the median, observed
 minimum and maximum, and sample size to standard error before dispatch. CPU,

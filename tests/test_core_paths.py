@@ -1196,8 +1196,9 @@ class ReviewHelperTests(unittest.TestCase):
             if os.name != "nt":
                 (repo / "dangling" / "HEAD").symlink_to("refs/heads/main")
             outer = review.admit_metadata(repo, root)
-            for args in ([], ["--dir", "."], ["--dir", "plain"], ["--dir", "missing"]):
+            for args in ([], ["--dir", "."], ["--dir", "plain"]):
                 self.assertEqual(review._selected_checkout(repo, outer, args), repo)
+            self.assertIsNone(review._selected_checkout(repo, outer, ["--dir", "missing"]))
             names = ["own", "/repo/own/deep", "claims", "shape", "borrowed"]
             for name in (*names, *(["dangling"] if os.name != "nt" else [])):
                 with self.subTest(name):

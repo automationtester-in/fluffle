@@ -706,6 +706,27 @@ class BasePreflightTests(unittest.TestCase):
                 self.call(review_args=["--dir", "folder"])
         run.assert_not_called()
 
+    def test_a_selected_folder_that_disappears_between_the_last_two_lookups_is_refused(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        lookup = review._selected_checkout
+
+        def select(*args: object) -> Path | None:
+            if marked.called and folder.exists():
+                folder.rmdir()  # the check just before this one still found the folder
+            return lookup(*args)
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+            mock.patch.object(self.fx.state, "mark_running") as marked,
+            mock.patch.object(review, "_selected_checkout", side_effect=select),
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--dir", "folder"])
+        self.assertFalse(folder.exists())
+        run.assert_not_called()
+
     def test_a_selected_folder_that_disappears_during_the_last_count_is_refused(self) -> None:
         folder = self.fx.repo / "folder"
         folder.mkdir()
