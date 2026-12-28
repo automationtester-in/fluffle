@@ -606,13 +606,18 @@ class BasePreflightTests(unittest.TestCase):
         (repo / "target").mkdir()
         (repo / "chosen").mkdir()
         (repo / "one.txt").write_text("a\n", encoding="utf-8")
-        starts, ends = review._opens_same_repository, review.base_problem
+        admits, starts, ends = review._git_exact, review._opens_same_repository, review.base_problem
 
         def change() -> None:
             if (repo / "chosen").is_dir() and not (repo / "chosen").is_symlink():
                 (repo / "chosen").rmdir()
                 if link:
                     (repo / "chosen").symlink_to("target", target_is_directory=True)
+
+        def at_the_first_command(*args: object) -> str | None:
+            answer = admits(*args)
+            change()
+            return answer
 
         def at_the_start(*args: Path) -> bool:
             same = starts(*args)
@@ -626,6 +631,7 @@ class BasePreflightTests(unittest.TestCase):
             return problem
 
         for name, moment, link in (
+            ("_git_exact", at_the_first_command, True),
             ("_opens_same_repository", at_the_start, True),
             ("base_problem", before_launch, True),
             ("base_problem", before_launch, False),

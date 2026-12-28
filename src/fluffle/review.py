@@ -1189,12 +1189,12 @@ def _run_review(
     # Grouped requests supply their frozen checkout and keep the original repository in history.
     sel = selection or select_repo(config, repo_arg, profile_override)
     reject_state_inside_checkout(state, sel.repo)
+    # Recorded before Git runs, and compared last before the launch: a link may take the folder's place at any time.
+    selected_folder, _problem = _review_directory(sel.repo, review_args)
     # Even a dry run inspects HEAD and may print it while choosing a base.
     admission = admit_metadata(sel.repo, config.root)
     if not admission.usable:
         raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
-    # Recorded before Git runs, and compared last before the launch: a link may take the folder's place at any time.
-    selected_folder, _problem = _review_directory(sel.repo, review_args)
     checkout = _selected_checkout(sel.repo, admission, review_args)
     if checkout is None:
         _selected, problem = _review_directory(sel.repo, review_args)
