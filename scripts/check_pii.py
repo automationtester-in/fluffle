@@ -188,6 +188,9 @@ def forbidden_path(path: str) -> Finding | None:
         f"/{part}" in f"/{normalized}" for part in FORBIDDEN_PATH_PARTS
     ):
         return Finding(path, 0, "state-file", "local state must not be committed")
+    # Coverage data names the machine and the folders it ran in.
+    if name == ".coverage" or name.startswith(".coverage."):
+        return Finding(path, 0, "forbidden-file", "coverage data")
     if name in FORBIDDEN_NAMES or name.endswith(FORBIDDEN_SUFFIXES) or SETTINGS_BACKUP_RE.fullmatch(name):
         return Finding(path, 0, "forbidden-file", "credential, config, or data file name")
     return None

@@ -83,8 +83,8 @@ clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, 
 Before a live review, Fluffle looks at the last 200 run records for the same
 repository and profile. It matches equivalent scope arguments, runner image
 ID after the build, limits, worker mode, optional check configuration and approximate change
-size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. Fluffle runs the built
-image by ID when available, so a later build cannot replace it during a wait.
+size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. If another build
+changes the runner image during a wait, the run does not count as a sample.
 It needs a file count from Git and
 scope arguments that Fluffle can replay. The count follows CodeRabbit's scope: local edits count with `--base` unless
 `--committed` is given, and files that are not in Git count only with `--include-untracked`. Older records without a comparison key,

@@ -1244,10 +1244,7 @@ def _run_review(
         return _refuse_before_launch(state, request_id, cancellation, changed)
     estimate_group = None
     scope = _estimate_scope(original_review_args)
-    if isinstance(built_image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", built_image):
-        # A concurrent build may replace the tag while this review waits for capacity.
-        image = built_image
-    else:
+    if not (isinstance(built_image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", built_image)):
         built_image = None
     if count is not None and count > 0 and scope is not None and built_image:
         # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
@@ -1343,6 +1340,7 @@ def _run_review(
         rc = 1
         interrupted = False
         aborts.clear()
+        recounted = False
         checks = {}
         stats = {}
 
@@ -1377,25 +1375,26 @@ def _run_review(
                     **scope,
                 )
             with plan.slot(state, stop) if plan else nullcontext(True) as ready:
+                if ready and prelaunch_wait:
+                    with state.transition():
+                        ready = not stop.is_set()
+                        if ready:
+                            state.mark_running(request_id, {**live_info, "status": "running"})
                 if ready:
                     # The checkout may have changed during image preparation, admission or a quota wait.
-                    recount = changed_file_count(sel.repo, review_args, checkout) if estimate_group else None
-                    # Scanner and host-capacity waits, and that count, can outlast the original Git checks.
-                    if (plan or estimate_group) and (not unchanged() or base_problem(sel.repo, review_args)):
+                    if estimate_group:
+                        recount = changed_file_count(sel.repo, review_args, checkout) or 0
+                        if recount.bit_length() != count.bit_length():
+                            estimate_group = None
+                        recounted = True
+                    # Those waits and that count can outlast the original Git checks. This one comes last.
+                    if (plan or recounted) and (not unchanged() or base_problem(sel.repo, review_args)):
                         return _refuse_before_launch(
                             state,
                             request_id,
                             cancellation,
                             "The checkout or its base changed before launch. Retry. No quota was used.",
                         )
-                    if estimate_group and (recount or 0).bit_length() != count.bit_length():
-                        estimate_group = None
-                    if prelaunch_wait:
-                        with state.transition():
-                            ready = not stop.is_set()
-                            if ready:
-                                state.mark_running(request_id, {**live_info, "status": "running"})
-                if ready:
                     with (
                         docker.measure_container(docker_context, f"fluffle-{request_id}")
                         if plan
@@ -1505,6 +1504,9 @@ def _run_review(
         result == "success"
         and estimate_group
         and all(row["status"] in {"clean", "findings", "skipped"} and not row.get("reused") for row in checks.values())
+        # Reviews launch by tag, because Docker may already have removed an earlier image. If another build has moved
+        # the tag since this review's build, the run may have used either image. A worker launches by ID.
+        and (worker_runtime or docker.image_id(docker_context, image) == built_image)
     ):
         evidence["estimate_group"] = estimate_group
     if replay_args is not None:

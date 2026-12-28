@@ -285,8 +285,13 @@ def agent_result(rc: int, output: str, patch: bytes) -> dict:
     partial = bool(coverage["failed_chunks"] or coverage["files_not_reviewed"] or coverage["files_partially_reviewed"])
     findings = []
     for issue in issues:
-        row = scanners.finding(issue["relevant_file"], issue["start_line"], "pr-agent")
-        if not row or row["path"] != issue["relevant_file"]:
+        # PR-Agent asks its model for a YAML block, so a path normally ends with one line end.
+        path = issue["relevant_file"]
+        if not isinstance(path, str):
+            raise ValueError("Invalid finding")
+        path = path.removesuffix("\n")
+        row = scanners.finding(path, issue["start_line"], "pr-agent")
+        if not row or row["path"] != path:
             raise ValueError("Invalid finding")
         findings.append(row)
     _check_added_lines(findings, patch)
