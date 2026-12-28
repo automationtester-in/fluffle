@@ -22,7 +22,9 @@ from fluffle.review import (
     Selection,
     admit_metadata,
     aggregate_exit_codes,
+    local_agent_policy,
     metadata_problem,
+    run_pr_agent_attempt,
     run_review,
     stop_running,
 )
@@ -342,16 +344,30 @@ class GroupedReviews:
             still_admitted=lambda: admit_metadata(repo_path, current.root) == admission,
         )
 
-    def add(self, request_id: str, profile: str, *, config: Config | None = None) -> list[dict]:
-        (config or self.config).profile(profile)
+    def _check_provider(self, provider: str, profile: str) -> None:
+        if provider != "pr-agent" or profile != "local" or self.image:
+            raise ConfigError("Use --provider pr-agent --profile local on a local Docker host.")
+        local_agent_policy(self.state)
+
+    def add(
+        self, request_id: str, profile: str, *, config: Config | None = None, provider: str = "coderabbit"
+    ) -> list[dict]:
+        if provider == "coderabbit":
+            (config or self.config).profile(profile)
+        else:
+            self._check_provider(provider, profile)
         for previous in self.store.runs(request_id):
-            if previous["profile"] == profile and (abandoned_run(previous) or terminal_cleanup_pending(previous)):
+            if (
+                previous.get("provider", "coderabbit") == provider
+                and previous["profile"] == profile
+                and (abandoned_run(previous) or terminal_cleanup_pending(previous))
+            ):
                 previous = settle_abandoned(
                     self.state, self.store, request_id, previous, self.context, recovery_history(self.state)
                 )
                 if terminal_cleanup_pending(previous):
                     raise ConfigError(_CLEANUP_PENDING)
-        return self.store.add_runs(request_id, [profile])
+        return self.store.add_runs(request_id, [profile], provider=provider)
 
     def retry(self, request_id: str, run_id: str) -> list[dict]:
         previous = next((item for item in self.store.runs(request_id) if item["id"] == run_id), None)
@@ -365,7 +381,10 @@ class GroupedReviews:
                 raise ConfigError(_CLEANUP_PENDING)
         if previous["status"] in {"pending", "running"}:
             raise ConfigError(previous.get("reason") or "Wait for this attempt to finish or stop it before retrying.")
-        return self.store.add_runs(request_id, [previous["profile"]], retry_of=run_id)
+        provider = previous.get("provider", "coderabbit")
+        if provider != "coderabbit":
+            self._check_provider(provider, previous["profile"])
+        return self.store.add_runs(request_id, [previous["profile"]], retry_of=run_id, provider=provider)
 
     def execute(self, request_id: str, runs: list[dict], *, wait: bool = False) -> int:
         request = self.store.read(request_id)
@@ -491,31 +510,35 @@ class GroupedReviews:
                     yield not self.state.cancel_requested(run_id)
 
             try:
-                scope = ["--base-commit", base_commit, "--agent"]
-                scope.append("--uncommitted" if request["local"] else "--committed")
-                rc = run_review(
-                    self.config,
-                    self.state,
-                    repo_arg=str(repo_path),
-                    profile_override=item["profile"],
-                    wait=wait,
-                    dry_run=False,
-                    max_files=150,
-                    review_args=scope,
-                    docker_context=target or self.context,
-                    source_dir=self.source_dir,
-                    request_id=run_id,
-                    cancellation=cancel,
-                    selection=Selection(repo_path, request["repository"], item["profile"]),
-                    expected_head=request["head"],
-                    recoverable_container=True,
-                    check_set=checks,
-                    on_create_started=create_started,
-                    on_create_process=create_process,
-                    on_create_settled=create_settled,
-                    start_guard=start_guard,
-                    **({"image": self.image, "worker_runtime": True} if self.image else {}),
-                )
+                if item.get("provider", "coderabbit") != "coderabbit":
+                    self._check_provider(item["provider"], item["profile"])
+                    rc = run_pr_agent_attempt(self.state, run_id, request, repo_path, cancel, target or self.context)
+                else:
+                    scope = ["--base-commit", base_commit, "--agent"]
+                    scope.append("--uncommitted" if request["local"] else "--committed")
+                    rc = run_review(
+                        self.config,
+                        self.state,
+                        repo_arg=str(repo_path),
+                        profile_override=item["profile"],
+                        wait=wait,
+                        dry_run=False,
+                        max_files=150,
+                        review_args=scope,
+                        docker_context=target or self.context,
+                        source_dir=self.source_dir,
+                        request_id=run_id,
+                        cancellation=cancel,
+                        selection=Selection(repo_path, request["repository"], item["profile"]),
+                        expected_head=request["head"],
+                        recoverable_container=True,
+                        check_set=checks,
+                        on_create_started=create_started,
+                        on_create_process=create_process,
+                        on_create_settled=create_settled,
+                        start_guard=start_guard,
+                        **({"image": self.image, "worker_runtime": True} if self.image else {}),
+                    )
             except (ConfigError, docker.DockerError, OSError) as exc:
                 with self.state.transition():
                     if isinstance(exc, docker.CleanupPendingError):
@@ -586,7 +609,12 @@ class GroupedReviews:
                 else "failure"
             )
             if status == "skipped":
-                result = record(item, "skipped", "CodeRabbit skipped this review", cleanup_confirmed=True)
+                result = record(
+                    item,
+                    "skipped",
+                    "No patch to review" if item.get("provider") == "pr-agent" else "CodeRabbit skipped this review",
+                    cleanup_confirmed=True,
+                )
                 docker.release_target(target)
                 return result
             if status == "complete":
@@ -788,7 +816,9 @@ class GroupedReviews:
                     self.state.cancel_marker(item["id"]).unlink(missing_ok=True)
                     outcome["status"] = "stopped"
                 else:
-                    running.append((item["id"], latest))
+                    # Offline checks observe the marker directly and have no named CodeRabbit container to stop.
+                    if latest.get("provider") != "pr-agent":
+                        running.append((item["id"], latest))
         for target_id, latest in running:
             result[target_id]["docker_confirmed"] = self._confirm_stop(target_id, latest)
         return result

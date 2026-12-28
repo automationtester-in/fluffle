@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Saved requests
+
+- Add a local PR-Agent attempt with `fluffle request add ID --provider pr-agent --profile local`.
+  The dashboard shows the provider and evidence alongside CodeRabbit attempts.
+  Retries preserve the selected provider. Existing commands default to CodeRabbit.
+
 ### Review estimates
 
 - Before starting a live review, Fluffle can show the median and observed range of

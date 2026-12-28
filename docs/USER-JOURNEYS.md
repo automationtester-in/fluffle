@@ -163,19 +163,20 @@ If capacity is low, Fluffle explains
 the wait. Stop cancels it. Read the short summary and expand dashboard evidence to
 see findings or missing coverage. Remove an image entry to disable that check.
 
-## Planned: more than one provider
+### 18. Compare two providers on a saved change
+
+After a CodeRabbit request, configure the [offline PR-Agent adapter](PR-AGENT.md#local-policy-adapter).
+Run `fluffle request add REQ --provider pr-agent --profile local`. Open the request
+in the dashboard and compare the checkout and patch evidence. A retry uses the
+same provider and profile. Stop signals the running check.
+
+## Planned hosted providers
 
 ### Set up a provider profile
 
 You add a named profile for a provider and finish its setup. CodeRabbit uses its existing
 login, PR-Agent needs an approved model endpoint, and a hosted PR reviewer may need a GitHub
 App and repository enablement. Fluffle keeps every credential outside the checkout and reports.
-
-### One request, several providers
-
-You choose a CodeRabbit profile and a PR-Agent profile for one saved change. Each attempt shows
-its provider, the context it received, whether it completed, and its coverage. A full quota on
-one profile never moves its attempt to another account.
 
 ### Import an existing hosted review
 

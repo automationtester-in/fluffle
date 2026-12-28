@@ -668,13 +668,15 @@ class RequestStore:
                 raise ConfigError(f"could not restore request Git objects or patch: {exc}") from None
             yield target
 
-    def _new_runs(self, request_id: str, profiles: tuple[str, ...] | list[str], retry_of: str | None) -> list[dict]:
+    def _new_runs(
+        self, request_id: str, profiles: tuple[str, ...] | list[str], retry_of: str | None, provider: str = "coderabbit"
+    ) -> list[dict]:
         own_start = process_started(os.getpid())
         return [
             {
                 "id": "run-" + hashlib.sha256(os.urandom(32)).hexdigest()[:32],
                 "request_id": request_id,
-                "provider": "coderabbit",
+                "provider": provider,
                 "profile": profile,
                 "status": "pending",
                 "launch_pid": os.getpid(),
@@ -686,26 +688,31 @@ class RequestStore:
             for profile in profiles
         ]
 
-    def add_runs(self, request_id: str, profiles: list[str], *, retry_of: str | None = None) -> list[dict]:
+    def add_runs(
+        self, request_id: str, profiles: list[str], *, retry_of: str | None = None, provider: str = "coderabbit"
+    ) -> list[dict]:
         self.read(request_id)
         if len(set(profiles)) != len(profiles):
             raise ConfigError("Choose each profile only once.")
         if retry_of is not None:
             self._validate_id(retry_of)
-        added = self._new_runs(request_id, profiles, retry_of)
+        added = self._new_runs(request_id, profiles, retry_of, provider)
         with file_lock(self.lock):
             # Checked under the lock that `fluffle prune` holds while it removes saved input.
             if self._read(request_id).get("input_expired_at") is not None:
                 raise ConfigError(expired_input_message(request_id))
             rows = self.runs(request_id)
-            # One active attempt per profile: a second tab or a repeated click must not spend quota twice.
-            busy = sorted({row["profile"] for row in rows if row["status"] in {"pending", "running"}} & set(profiles))
+            same_provider = [row for row in rows if row.get("provider", "coderabbit") == provider]
+            # One active attempt per provider and profile: a second tab or a repeated click must not spend quota twice.
+            busy = sorted(
+                {row["profile"] for row in same_provider if row["status"] in {"pending", "running"}} & set(profiles)
+            )
             if busy:
                 raise ConfigError(f"Profile {', '.join(busy)} already has an attempt in progress for this request.")
             cleanup_blocked = sorted(
                 {
                     row["profile"]
-                    for row in rows
+                    for row in same_provider
                     if row["profile"] in profiles
                     and row["status"] in {"failure", "stopped", "refused"}
                     and row.get("docker_cleanup_confirmed") is not True

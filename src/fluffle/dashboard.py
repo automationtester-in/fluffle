@@ -2656,7 +2656,7 @@ function groupButton(label, request, action, run = "") {
   if (run) button.dataset.run = run;
   return button;
 }
-const PROVIDER_NAMES = new Map([["coderabbit", "CodeRabbit"]]);
+const PROVIDER_NAMES = new Map([["coderabbit", "CodeRabbit"], ["pr-agent", "PR-Agent"]]);
 function providerName(item) {
   return PROVIDER_NAMES.get(item.provider) || item.provider || "Unknown provider";
 }
@@ -2811,7 +2811,7 @@ function renderAttempt(request, run, busy, forUpdate = false) {
     actions.append(groupButton(label, request.id, "stop", run.id));
   }
   if (GROUPED_ACTIONS && !isOutstanding(run) && run.retryable) {
-    const inProgress = busy.has(run.profile);
+    const inProgress = busy.has(JSON.stringify([run.provider, run.profile]));
     const expired = Boolean(request.input_expired_at);
     const label = expired ? "Retry unavailable: input expired"
       : inProgress ? "Retry after active run" : "Retry saved attempt";
@@ -2975,7 +2975,7 @@ function renderSavedRequest(request, forUpdate = false) {
   }
   card.append(heading);
   const runs = request.runs;
-  const busy = new Set(runs.filter(isOutstanding).map((run) => run.profile));
+  const busy = new Set(runs.filter(isOutstanding).map((run) => JSON.stringify([run.provider, run.profile])));
   const attempts = node("ul", "attempt-list");
   attempts.setAttribute("aria-label", "Review attempts, newest first");
   for (const run of [...runs].reverse()) attempts.append(renderAttempt(request, run, busy, forUpdate));
@@ -2989,7 +2989,7 @@ function renderSavedRequest(request, forUpdate = false) {
     profiles.dataset.profileChooser = request.id;
     profiles.setAttribute("aria-label", "Choose an additional reviewer");
     profiles.add(new Option("Choose reviewer", ""));
-    const used = new Set(runs.filter(isOutstanding).map((run) => run.profile));
+    const used = new Set(runs.filter((run) => isOutstanding(run) && run.provider !== "pr-agent").map((run) => run.profile));
     for (const profile of DATA.profiles) {
       if (!used.has(profile.name)) profiles.add(new Option(providerName(profile) + " · " + profile.name, profile.name));
     }

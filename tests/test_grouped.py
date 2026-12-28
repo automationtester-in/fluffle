@@ -129,6 +129,99 @@ class GroupedTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "was not found"):
             self.coordinator.retry(request["id"], "missing")
 
+    def test_add_local_pr_agent_uses_saved_patch_and_retries_without_coderabbit(self):
+        state = self.workspace.state
+        (self.repo / "file.txt").write_text("change\n", encoding="utf-8")
+        request, original = self.create(local=True)
+        rid = request["id"]
+        with self.assertRaisesRegex(ConfigError, "local Docker"):
+            self.coordinator.add(rid, "team-a", provider="pr-agent")
+        with self.assertRaisesRegex(ConfigError, "Pin the local"):
+            self.coordinator.add(rid, "local", provider="pr-agent")
+        image = "sha256:" + "a" * 64
+        config = state.root / "reviewers.toml"
+        config.write_text(f'[images]\npr-agent="{image}"\nruff="{image}"\n')
+        added = self.coordinator.add(rid, "local", provider="pr-agent")
+        with self.assertRaisesRegex(ConfigError, "already has"):
+            self.coordinator.add(rid, "local", provider="pr-agent")
+        (self.repo / "file.txt").write_text("unsaved later edit\n", encoding="utf-8")
+
+        def check(image_id, mount, args, **options):
+            self.assertEqual(image_id, image)
+            self.assertEqual(args, ["/opt/fluffle/review"])
+            self.assertEqual([p.name for p in mount.iterdir()], ["change.diff"])
+            diff = (mount / "change.diff").read_text()
+            self.assertIn("+change", diff)
+            self.assertNotIn("unsaved later edit", diff)
+            report = {
+                "review": {"key_issues_to_review": [{"relevant_file": "file.txt", "start_line": 1}]},
+                "coverage": {
+                    "total_chunks": 1,
+                    "failed_chunks": 0,
+                    "files_not_reviewed": [],
+                    "files_partially_reviewed": [],
+                },
+                "usage": {"total_tokens": 4},
+            }
+            return 0, json.dumps(report), {}
+
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "run_check", side_effect=check) as scanner,
+            patch("fluffle.grouped.run_review") as primary,
+            patch("fluffle.admission.host_resources", return_value={"cpu_percent": 0, "available_mb": 4096}),
+        ):
+            self.assertEqual(self.coordinator.execute(rid, added), 0)
+            scanner.assert_called_once()
+            primary.assert_not_called()
+        run = added[0]["id"]
+        evidence = state.read_evidence(run)
+        self.assertEqual(evidence["provider"], "pr-agent")
+        self.assertEqual(evidence["checks"]["pr-agent"]["tokens"], 4)
+        self.assertEqual(len(evidence["review_input"]["patch_sha256"]), 64)
+        self.assertFalse(evidence["reused"])
+        self.assertIn("file.txt:1", state.retained_log(run).read_text())
+        self.assertEqual([r["provider"] for r in self.coordinator.store.runs(rid)], ["coderabbit", "pr-agent"])
+        self.assertEqual(original[0]["profile"], "team-a")
+        config.unlink()
+        with self.assertRaisesRegex(ConfigError, "Pin the local"):
+            self.coordinator.retry(rid, run)
+        config.write_text(f'[images]\npr-agent="{image}"')
+        retry = self.coordinator.retry(rid, run)[0]
+        self.assertEqual((retry["provider"], retry["retry_of"]), ("pr-agent", run))
+        self.coordinator.store.update_run(rid, retry["id"], status="running")
+        with patch.object(docker, "stop_container") as stop:
+            result = self.coordinator.stop(rid, retry["id"])
+            self.assertTrue(result[retry["id"]]["stop_requested"])
+            stop.assert_not_called()
+
+    def test_local_pr_agent_completion_and_cancellation(self):
+        from fluffle import policy, review
+
+        state = self.workspace.state
+        request, _ = self.create()
+        rid = request["id"]
+        image = "sha256:" + "b" * 64
+        (state.root / "reviewers.toml").write_text(f'[images]\npr-agent="{image}"')
+        for status, expected, code in (
+            ("skipped", "skipped", 0),
+            ("partial", "failure", 1),
+            ("failed", "failure", 1),
+            ("cancelled", "stopped", 130),
+        ):
+            with (
+                self.subTest(status=status),
+                patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+                patch.object(policy.CheckSet, "run", return_value={"pr-agent": {"status": status}}) as check,
+            ):
+                added = self.coordinator.add(rid, "local", provider="pr-agent")
+                self.assertEqual(self.coordinator.execute(rid, added), code)
+                self.assertEqual(check.call_args.kwargs["committed_head"], request["head"])
+                self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], expected)
+        cancel = threading.Event()
+        cancel.set()
+        self.assertEqual(review.run_pr_agent_attempt(state, "cancelled", request, self.repo, cancel, None), 130)
+
     def test_create_reports_unavailable_home_directory(self) -> None:
         with patch.object(Path, "expanduser", side_effect=RuntimeError("unknown home")):
             with self.assertRaisesRegex(ConfigError, "Could not expand the repository path"):

@@ -3,8 +3,8 @@
 PR-Agent is the first candidate for a second Fluffle reviewer. The pilot targets the
 MIT-licensed PyPI release `pr-agent==0.51.0`, which requires Python 3.12 or newer.
 The pilot runs the upstream CLI in a separate image. Fluffle can run it as an
-[experimental local check](#local-policy-adapter) alongside CodeRabbit. Selecting
-PR-Agent as an independent provider for a saved request remains planned.
+[experimental local check](#local-policy-adapter) alongside CodeRabbit. You can also add a local PR-Agent attempt
+to a saved request.
 [Release notes](https://github.com/The-PR-Agent/pr-agent/releases/tag/v0.51.0) · [PyPI package](https://pypi.org/project/pr-agent/0.51.0/)
 
 ## Review input and execution
@@ -127,7 +127,14 @@ and record which patch and context the provider received.
 
 The [local adapter](../tools/local-pr-agent/README.md) accepts a plain diff and
 uses a separately supplied GGUF model on container loopback. It is an experimental
-supplement to CodeRabbit. It does not implement a separate grouped provider.
+supplement to CodeRabbit. For an independent attempt, run
+`fluffle request add REQ --provider pr-agent --profile local` after configuring
+the image in [reviewers.toml](SCANNERS.md). The local profile uses the current
+pinned image on every retry. Only the PR-Agent check runs in this attempt.
+It receives the saved diff in a read-only mount with no network or credentials.
+No earlier advisory result is reused. The dashboard exposes the input digest
+and reported coverage under Evidence. Read locations with `fluffle logs RUN_ID`.
+The remote worker pilot remains CodeRabbit-only.
 Fluffle checks each reported start line against the added lines of the supplied diff.
 It rejects the whole report if any location falls outside the patch or the report
 contains more than 100 issues. Tests simulate a patch that asks the reviewer to flag

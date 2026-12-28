@@ -129,6 +129,11 @@ Waiting is off by default. The selection summary shows which profiles have reach
 the request still asks CodeRabbit to review and records the provider’s result. Fluffle uses
 the profiles you choose.
 
+Add a PR-Agent attempt from the CLI with
+`fluffle request add REQ --provider pr-agent --profile local`. The request page
+shows its provider and profile, local diff evidence, log and retry action.
+The reviewer picker starts CodeRabbit attempts.
+
 Search review requests by repository, request ID, revision, run ID, provider,
 profile, or result. Request and attempt links contain the private launch token and expire
 when the server stops. After a restart, open the new URL and search for the saved request

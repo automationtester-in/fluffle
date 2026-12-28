@@ -319,7 +319,12 @@ provider, profile, status, and reason when available. Reports and evidence use
 the same ID and storage as single-run reviews. Legacy history IDs continue to
 resolve their original reports.
 
-The CLI and dashboard use the same coordinator. CodeRabbit profiles keep
+The CLI and dashboard use the same coordinator. A local PR-Agent attempt
+uses a fresh one-image check set on a restored request. The check gets the
+patch alone. The attempt stores coverage, image and patch identity in evidence,
+and records `pr-agent:local` in run history to distinguish it from any
+CodeRabbit profile. Stop uses the check cancellation marker. A missing
+provider in an older record means CodeRabbit. CodeRabbit profiles keep
 separate authentication, quota checks, and results. One run can be refused,
 stopped, or retried while the others continue. A retry adds an attempt with its
 own run ID. Dashboard workers, and the worker that `request start --detach` leaves

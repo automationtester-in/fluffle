@@ -4417,7 +4417,7 @@ assert.equal(nodes["request-settings-error"].hidden, true);
         self.assertIn('"its review worker could not launch: "', html)
         self.assertIn("Earlier draft was saved, but", html)
         self.assertIn("Open earlier saved request ", html)
-        self.assertIn("runs.filter(isOutstanding).map((run) => run.profile)", html)
+        self.assertIn("runs.filter(isOutstanding).map((run) => JSON.stringify([run.provider, run.profile]))", html)
         self.assertIn('list.append(new Option(r, r.startsWith("~") ? "./" + r : r));', html)
         self.assertIn("const input = canonicalPath;", html)
         self.assertIn("reconcileRepositoryObservation(data);", html)
@@ -7894,6 +7894,12 @@ const fresh = walk(renderSavedRequest(request));
 assert(fresh.some((el) => el.textContent === "Retry saved attempt" && !el.disabled));
 assert(fresh.some((el) => el.textContent === "Add reviewer to saved change"));
 assert(!fresh.some((el) => String(el.textContent).startsWith("Input expired")));
+const local = {...run, provider: "pr-agent", profile: "local"};
+const active = {id: "run-2", provider: "coderabbit", profile: "local", status: "running"};
+const mixed = walk(renderSavedRequest({...request, runs: [local, active]}));
+assert(mixed.some((el) => el.textContent === "Retry saved attempt" && !el.disabled));
+const same = walk(renderSavedRequest({...request, runs: [local, {...active, provider: "pr-agent"}]}));
+assert(same.some((el) => el.textContent === "Retry after active run" && el.disabled));
 const expired = walk(renderSavedRequest({...request, input_expired_at: "2026-01-01T00:00:00Z"}));
 const retry = expired.find((el) => el.textContent === "Retry unavailable: input expired");
 assert(retry && retry.disabled, "Retry is disabled for expired input");
