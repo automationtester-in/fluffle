@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -18,7 +19,14 @@ from threading import Event
 from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
-from fluffle.config import Config, ConfigError, _escape_powershell_quotes, contained_path, settings_command
+from fluffle.config import (
+    Config,
+    ConfigError,
+    _escape_powershell_quotes,
+    contained_path,
+    settings_command,
+    spelled_on_disk,
+)
 from fluffle.gitenv import git_checkout_environment, populated_submodules
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, open_regular, utc_iso
 
@@ -430,18 +438,30 @@ def _submodule_folders(admission: MetadataAdmission) -> list[Path]:
     ]
 
 
+def _path_inside(folder: Path, checkout: Path) -> str | None:
+    """The path of a folder below a checkout, or None when it is elsewhere. The disk decides, not the letter case."""
+    for parent in (folder, *folder.parents):
+        if _same_folder(parent, checkout):
+            return folder.relative_to(parent).as_posix()
+    return None
+
+
 def _selected_checkout(repo: Path, admission: MetadataAdmission, review_args: list[str]) -> Path | None:
-    """The admitted checkout that --dir selects: `repo`, or one of its submodules. None means another repository.
+    """The admitted checkout that --dir selects: `repo`, or one of its submodules. None means another
+    repository, or a folder that is wrong or gone.
 
     Git's own answer from the selected folder decides. It accepts folders without a .git that only have the parts of a
     repository, in more shapes than are worth listing.
     """
     selected, _problem = _review_directory(repo, review_args)
-    if selected is None or _same_folder(selected, repo):  # the caller reports a wrong --dir
-        return repo
+    if selected is None:  # never fall back to the whole checkout: the folder may have just disappeared
+        return None
     try:
+        if _same_folder(selected, repo):
+            return repo
         for folder in (repo, *_submodule_folders(admission)):
-            if _opens_same_repository(selected, folder):
+            # A submodule's Git directory opens the submodule too, but it is not one of its folders.
+            if _opens_same_repository(selected, folder) and _path_inside(selected, folder) is not None:
                 return folder
     except OSError:
         pass  # Git did not answer, for example because it waits for a named pipe
@@ -538,29 +558,68 @@ def strip_separator(args: list[str]) -> list[str]:
     return args[1:] if args[:1] == ["--"] else args
 
 
-def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
-    """Best-effort count of files in the scope, used only for a warning."""
-    if "--uncommitted" in review_args:
-        # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
-        out = _git(
-            repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty", working_files=True
+def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None = None) -> int | None:
+    """Best-effort count of files in the scope, used for warnings and estimates.
+
+    `checkout` is the repository that --dir selects, when that is one of the submodules of `repo`.
+    """
+    selected, problem = _review_directory(repo, review_args)
+    if problem:
+        return None
+    checkout = checkout or repo
+    try:
+        # Git compares names letter by letter, also on a disk that does not.
+        inside = _path_inside(spelled_on_disk(selected.resolve(), repo.resolve()), checkout)
+    except (OSError, RuntimeError, ValueError):  # the folder has just disappeared, or a link has replaced it
+        return None
+    if inside is None:
+        return None
+    # The separator also keeps Git from taking a revision for a file of that name, such as HEAD.
+    paths = ["--"] if inside == "." else ["--", f":(literal){inside}"]
+    # CodeRabbit leaves files that are not in Git out unless this flag is there.
+    untracked = "--include-untracked" in review_args
+    scope = _flag_value(review_args, "--type") or _flag_value(review_args, "-t")
+    # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
+    submodules = "--ignore-submodules=dirty"
+    if "--uncommitted" in review_args or scope == "uncommitted":
+        files = f"--untracked-files={'all' if untracked else 'no'}"
+        rows = _git_names(checkout, "status", "--porcelain=v1", "--find-renames", files, submodules, "-z", *paths)
+        if rows is None:
+            return None
+        # Each row starts with two status letters and a space. The earlier name of a renamed or copied file follows as
+        # its own row. A file can have two rows, deleted and not in Git.
+        listed = iter(rows)
+        return len({(row[3:], next(listed) if set(row[:2]) & set(b"RC") else None)[0] for row in listed})
+    commit = _flag_value(review_args, "--base-commit")
+    if commit is not None:
+        commit = _resolve_base_commit(checkout, commit)
+    elif base := _flag_value(review_args, "--base"):
+        commit = _resolve_base_commit(checkout, base) or _resolve_base_commit(checkout, f"origin/{base}")
+    if commit is None:
+        return None
+    diff = ["diff", "--name-only", "--find-renames", "--no-ext-diff", "--no-textconv", submodules, "-z", commit]
+    if "--committed" in review_args or scope == "committed":
+        names = _git_names(checkout, *diff, "HEAD", *paths)
+        return None if names is None else len(names)
+    # Without a scope, CodeRabbit reviews local edits together with the commits.
+    names = _git_names(checkout, *diff, *paths)
+    new = _git_names(checkout, "ls-files", "--others", "--exclude-standard", "-z", *paths) if untracked else []
+    return None if names is None or new is None else len({*names, *new})
+
+
+def _git_names(repo: Path, *args: str) -> list[bytes] | None:
+    """What a Git command that reads working files lists with -z. A name can hold any other character."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True,
+            check=True,
+            timeout=60,
+            env=git_checkout_environment(repo),
         )
-        return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
-    for index, arg in enumerate(review_args):
-        base: str | None = None
-        if arg == "--base" and index + 1 < len(review_args):
-            base = review_args[index + 1]
-        elif arg.startswith("--base="):
-            base = arg.split("=", 1)[1]
-        if base:
-            commit = _resolve_base_commit(repo, base)
-            if commit is None:
-                commit = _resolve_base_commit(repo, f"origin/{base}")
-            if commit is None:
-                return None
-            out = _git(repo, "diff", "--name-only", "--no-ext-diff", "--no-textconv", commit, "HEAD")
-            return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
-    return None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.split(b"\0")[:-1]
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -585,8 +644,10 @@ def _resolve_base_commit(repo: Path, ref: str) -> str | None:
 def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, str | None]:
     """Resolve --dir using the same /repo-relative rules used by the runner."""
     directory = _flag_value(review_args, "--dir")
-    if directory is None:
+    if directory is None and "--dir" not in review_args:
         return repo, None
+    if not directory:
+        return None, "Pass a folder after --dir."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
     mount = PurePosixPath("/repo")
@@ -596,7 +657,9 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         selected.relative_to(repo.resolve())
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
-    if not selected.is_dir():
+    # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
+    steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
+    if not all(step.is_dir() for step in (*steps, selected)):
         return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
     return selected, None
 
@@ -889,6 +952,19 @@ def replay_evidence(args: list[str]) -> list[str] | None:
     return replay if len(replay) <= 32 else None
 
 
+def _estimate_scope(args: list[str]) -> list[str] | None:
+    """Compare equivalent flag spellings, but never merge scopes that dropped arguments."""
+    canonical = replay_evidence(args)
+    expanded = []
+    for arg in args:
+        option, separator, value = arg.partition("=")
+        if separator and option in {"--base", "--base-commit", "--dir", "--type", "-t"} and not value.startswith("-"):
+            expanded.extend((option, value))
+        else:
+            expanded.append(arg)
+    return canonical if canonical == expanded else None
+
+
 def _provider_evidence(context: dict, completion: dict) -> dict:
     evidence = {}
     for key, field in (("reviewType", "review_type"), ("baseBranch", "reported_base_branch")):
@@ -1113,19 +1189,20 @@ def _run_review(
     # Grouped requests supply their frozen checkout and keep the original repository in history.
     sel = selection or select_repo(config, repo_arg, profile_override)
     reject_state_inside_checkout(state, sel.repo)
+    # Recorded before Git runs, and compared last before the launch: a link may take the folder's place at any time.
+    selected_folder, _problem = _review_directory(sel.repo, review_args)
     # Even a dry run inspects HEAD and may print it while choosing a base.
     admission = admit_metadata(sel.repo, config.root)
     if not admission.usable:
         raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
-    _selected, problem = _review_directory(sel.repo, review_args)
-    if problem is not None:
-        raise ConfigError(f"{problem} No review was started, so no quota was used.")
     checkout = _selected_checkout(sel.repo, admission, review_args)
     if checkout is None:
-        raise ConfigError(
+        _selected, problem = _review_directory(sel.repo, review_args)
+        problem = problem or (
             f"--dir {_flag_value(review_args, '--dir')} is in another Git repository inside '{sel.rel}', not in one "
-            "of its submodules. Review that repository by its own path. No review was started, so no quota was used."
+            "of its submodules. Review that repository by its own path."
         )
+        raise ConfigError(f"{problem} No review was started, so no quota was used.")
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
     admitted_mounts = _mounts_of(admission)
 
@@ -1141,7 +1218,7 @@ def _run_review(
             raise ConfigError(f"{message} --preflight is set, so no review was started.")
         print(f"warning: {message} Running anyway; a failure is recorded.", file=sys.stderr)
 
-    count = changed_file_count(sel.repo, review_args)
+    count = changed_file_count(sel.repo, review_args, checkout)
     if count is not None and count > max_files:
         print(
             f"warning: this scope has {count} files; CodeRabbit rejects reviews over "
@@ -1188,17 +1265,39 @@ def _run_review(
         return (
             admit_metadata(sel.repo, config.root) == admission
             and _selected_checkout(sel.repo, admission, original_review_args) == checkout
+            # A link in its place can lead to another folder of the same checkout.
+            and _review_directory(sel.repo, original_review_args)[0] == selected_folder
         )
+
+    def same_image() -> bool:
+        """False when another build has moved the tag since this review's build. A worker launches by ID.
+
+        Reviews launch by tag, because Docker may already have removed an earlier image. Asked before and after the
+        run, this keeps a run that may have used either image out of the estimates.
+        """
+        return worker_runtime or docker.image_id(docker_context, image) == built_image
 
     changed = (
         f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
         "by the runner. Start the review again. No review was started, so no quota was used."
     )
-    if not worker_runtime:
-        docker.build_image(docker_context, image, source_dir)
-        # After every long wait, check the metadata again before Git reads the checkout.
-        if not unchanged():
-            return _refuse_before_launch(state, request_id, cancellation, changed)
+    built_image = image if worker_runtime else docker.build_image(docker_context, image, source_dir)
+    # After every long wait, check the metadata again before Git reads the checkout.
+    if not worker_runtime and not unchanged():
+        return _refuse_before_launch(state, request_id, cancellation, changed)
+    estimate_group = None
+    estimate = None
+    scope = _estimate_scope(original_review_args)
+    if not (isinstance(built_image, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", built_image)):
+        built_image = None
+    if count is not None and count > 0 and scope is not None and built_image:
+        # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
+        # Run records name a repository by its path below the root folder, so the root tells two of them apart.
+        root = str(config.root)
+        settings = (root, count.bit_length(), scope, built_image, config.runner_limits, plan, worker_runtime)
+        estimate_group = hashlib.sha256(repr(settings).encode("utf-8", "surrogatepass")).hexdigest()
+        if estimate := policy.estimate(state, sel.rel, sel.profile, estimate_group):
+            print(estimate, file=sys.stderr)
     if automatic_local_base:
         review_args = pin_uncommitted_base(sel.repo, original_review_args)
         problem = base_problem(sel.repo, review_args)
@@ -1287,6 +1386,7 @@ def _run_review(
         rc = 1
         interrupted = False
         aborts.clear()
+        recounted = False
         checks = {}
         stats = {}
 
@@ -1321,20 +1421,39 @@ def _run_review(
                     **scope,
                 )
             with plan.slot(state, stop) if plan else nullcontext(True) as ready:
+                if ready and prelaunch_wait:
+                    with state.transition():
+                        ready = not stop.is_set()
+                        if ready:
+                            state.mark_running(request_id, {**live_info, "status": "running"})
                 if ready:
-                    # Scanner and host-capacity waits can outlast the original Git checks.
-                    if plan and (not unchanged() or base_problem(sel.repo, review_args)):
+                    # The checkout may have changed during image preparation, admission or a quota wait.
+                    if estimate_group:
+                        # Git reads the checkout only while its metadata is still the admitted one.
+                        recount = (changed_file_count(sel.repo, review_args, checkout) or 0) if unchanged() else 0
+                        stale = None
+                        if recount.bit_length() != count.bit_length():
+                            stale = "the change has another size now"
+                        elif not same_image():
+                            stale = "the runner image has changed"
+                        if stale:
+                            estimate_group = None
+                            if estimate:
+                                print(f"note: {stale}. Ignore the estimate above.", file=sys.stderr)
+                        recounted = True
+                    # Those waits and that count can outlast the original Git checks. This one comes last.
+                    if not unchanged() or (
+                        (plan or recounted) and (base_problem(sel.repo, review_args) or not unchanged())
+                    ):
                         return _refuse_before_launch(
                             state,
                             request_id,
                             cancellation,
-                            "Git metadata or the base changed during offline checks. Retry. No quota was used.",
+                            "The checkout or its base changed before launch. Retry. No quota was used.",
                         )
-                    if prelaunch_wait:
-                        with state.transition():
-                            ready = not stop.is_set()
-                            if ready:
-                                state.mark_running(request_id, {**live_info, "status": "running"})
+                    # A Stop pressed during those Git calls found no container to stop.
+                    with state.transition():
+                        ready = not state.cancel_requested(request_id)
                 if ready:
                     with (
                         docker.measure_container(docker_context, f"fluffle-{request_id}")
@@ -1441,6 +1560,13 @@ def _run_review(
         **metadata,
         **_provider_evidence(context, completion),
     }
+    if (
+        result == "success"
+        and estimate_group
+        and all(row["status"] in {"clean", "findings", "skipped"} and not row.get("reused") for row in checks.values())
+        and same_image()
+    ):
+        evidence["estimate_group"] = estimate_group
     if replay_args is not None:
         evidence["replay_args"] = replay_args
     account = _review_account(account_path) if account_path is not None else None

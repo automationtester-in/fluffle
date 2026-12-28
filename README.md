@@ -68,8 +68,10 @@ offers `systemctl --user enable --now podman.socket`.
 with the same Fluffle state: Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep,
 Semgrep CE, Trivy and OSV-Scanner. Choose individual tools, cap concurrency and wait for
 available CPU and memory. Review summaries show actual time, resource use and any
-reported tokens and cost. The policy is optional. You can also try local PR-Agent
-and Aider checks on a frozen diff using your own model images. CodeRabbit remains the primary reviewer.
+reported tokens and cost. Before a live review, Fluffle prints an estimate when it
+has at least five similar successful runs. The policy is optional. You can also try local PR-Agent
+and Aider checks on a frozen diff using your own model images. Both accept findings
+only on added lines. CodeRabbit remains the primary reviewer.
 
 ## Everyday use
 

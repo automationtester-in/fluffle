@@ -99,6 +99,21 @@ def quoted_git_path(path: str) -> str:
     return '"' + re.sub(r"[\x00-\x1f\x7f]", lambda found: f"\\{ord(found[0]):03o}", escaped) + '"'
 
 
+_GIT_ESCAPES = {b"a": b"\a", b"b": b"\b", b"f": b"\f", b"n": b"\n", b"r": b"\r", b"t": b"\t", b"v": b"\v"}
+
+
+def unquoted_git_path(name: bytes) -> str:
+    """A path as Git prints it, which is in C-style quotes only when it holds a special character."""
+    if name.startswith(b'"'):
+
+        def plain(found: re.Match[bytes]) -> bytes:
+            code = found[1]
+            return bytes([int(code, 8) & 0xFF]) if len(code) == 3 else _GIT_ESCAPES.get(code, code)
+
+        name = re.sub(rb"\\([0-7]{3}|.)", plain, name[1:-1])
+    return name.decode("utf-8", "surrogateescape")
+
+
 def _filter_config(git: list[str], env: Mapping[str, str], *options: str) -> list[tuple[str, str]]:
     """Each filter setting Git sees from one repository, as (scope, entry)."""
     proc = subprocess.run(
@@ -149,8 +164,9 @@ def _populated_submodules(git: list[str], env: Mapping[str, str]) -> list[Path]:
     for entry in _run_git([*git, "ls-files", "--stage", "-z", "--full-name", "--", ":/"], env).split(b"\0"):
         if entry.startswith(b"160000 "):
             folder = top / os.fsdecode(entry.partition(b"\t")[2])
+            # Git finds the folder that a relative `gitdir:` starts from by the last "/", also on Windows.
             resolved = subprocess.run(
-                ["git", "rev-parse", "--resolve-git-dir", str(folder / ".git")],
+                ["git", "rev-parse", "--resolve-git-dir", (folder / ".git").as_posix()],
                 capture_output=True,
                 check=False,
                 timeout=60,

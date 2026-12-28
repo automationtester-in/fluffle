@@ -78,6 +78,27 @@ outside `refs/`, a `commondir` file in an ordinary checkout, a `core.worktree` o
 another folder, a named pipe or a device, a folder that cannot be read, and control characters in its path. A shared
 clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, then remove that file.
 
+### Pre-run estimates
+
+Before a live review, Fluffle looks at the last 200 run records and uses those for the same
+root folder, repository and profile. It matches equivalent scope arguments, runner image
+ID after the build, limits, worker mode, optional check configuration and approximate change
+size (1 file, 2–3, 4–7, 8–15 and so on). A directory filter limits the count to that directory. If another build
+changes the runner image during a wait, the run does not count as a sample.
+It needs a file count from Git and
+scope arguments that Fluffle can replay. The count follows CodeRabbit's scope: local edits count with `--base` unless
+`--committed` is given, and files that are not in Git count only with `--include-untracked`. Older records without a comparison key,
+unsuccessful reviews and runs with reused, failed or partial checks do not count.
+Fluffle checks the file count again before launch and omits the sample if the
+size group has changed or the count is unavailable. If it already printed an estimate and
+the size group or the runner image has changed, it says to ignore that estimate.
+
+With at least five matching durations, Fluffle prints the median, observed
+minimum and maximum, and sample size to standard error before dispatch. CPU,
+peak RAM and reported USD cost each need five measurements of their own.
+Unknown cost is distinct from a reported zero. The range describes past runs.
+It is neither a guarantee nor a spending limit. Dry runs do not contribute samples.
+
 ## Hourly target and provider limits
 
 - Each profile has a local hourly target (default 3 per rolling hour, CodeRabbit's Free-plan CLI
@@ -199,12 +220,16 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - In a linked worktree with an initialized submodule, a live review of local edits fails: the submodule's
   relative path to its Git directory does not lead there inside the runner. Use
   `fluffle request start REPO --profile NAME --uncommitted` instead.
+- A linked worktree made with `git worktree add --relative-paths` cannot be reviewed live, because its relative path
+  does not lead to the Git directory inside the runner. Run `git worktree repair --no-relative-paths` in it first.
 
 ## Optional review checks
 
 [Private review policy](SCANNERS.md) applies to CLI, batch and dashboard reviews.
 Choose Ruff, Bandit, ShellCheck, zizmor, Gitleaks, OpenGrep, Semgrep CE, Trivy or
-OSV-Scanner, with experimental local PR-Agent and Aider adapters. Scanners use the
+OSV-Scanner, with experimental local PR-Agent and Aider adapters. Both local adapters
+reject reports with more than 100 findings or a location outside the added lines of
+the frozen diff. Scanners use the
 local socket of the Docker selected for reviews, including Colima, and compatible file access. Review evidence distinguishes skipped,
 partial and failed checks and reports measured time, CPU, RAM, tokens and cost where
 available. Static checks are advisory. Hosted reviewer integrations remain planned.

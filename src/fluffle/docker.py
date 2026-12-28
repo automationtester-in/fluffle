@@ -266,9 +266,11 @@ STOP_TIMEOUT_SECONDS = 30
 _WORKER_PROBE_TIMEOUT_SECONDS = 30
 
 
-def _run_captured(args: list[str], timeout: float = 900) -> subprocess.CompletedProcess[str]:
+def _run_captured(
+    args: list[str], timeout: float = 900, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout)
+        return subprocess.run(args, capture_output=True, text=True, check=False, timeout=timeout, env=env)
     except FileNotFoundError:
         raise DockerError("The docker command was not found. Install Docker and start it.") from None
 
@@ -405,20 +407,34 @@ def verify_worker_runtime(context: DockerContext, image: str) -> None:
         raise DockerError("Worker Docker probe timed out. Check the Docker daemon and retry.") from exc
 
 
-def build_image(context: DockerContext, image: str, source_dir: Path) -> None:
+def image_id(context: DockerContext, image: str) -> str | None:
+    """The ID a tag names now, or None when Docker does not say."""
+    try:
+        found = _run_captured([*_base(context), "image", "inspect", "--format", "{{.Id}}", image], timeout=10)
+    except (subprocess.TimeoutExpired, DockerError):
+        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def build_image(context: DockerContext, image: str, source_dir: Path) -> str | None:
+    """Build the image and return its ID, which stays the same while nothing in the image changes."""
     with _BUILD_LOCK:
-        _build_image(context, image, source_dir)
+        return _build_image(context, image, source_dir)
 
 
-def _build_image(context: DockerContext, image: str, source_dir: Path) -> None:
+def _build_image(context: DockerContext, image: str, source_dir: Path) -> str | None:
     if not (source_dir / "Dockerfile").is_file():
         raise DockerError(
             f"Dockerfile not found in {source_dir}. The package is incomplete; reinstall it, or set FLUFFLE_SOURCE."
         )
-    proc = _run_captured([*_base(context), "build", "-q", "-t", image, str(source_dir)])
+    # A build record differs every time, and with Docker's containerd image store it is part of the ID.
+    env = {**os.environ, "BUILDX_NO_DEFAULT_ATTESTATIONS": "1"}
+    proc = _run_captured([*_base(context), "build", "-q", "-t", image, str(source_dir)], env=env)
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout).strip()[-2000:]
         raise DockerError(f"image build failed:\n{tail}")
+    # The build can print the ID of the image's configuration, while the tag names its manifest. Ask as a review will.
+    return image_id(context, image)
 
 
 def _stop_cancelled_container(

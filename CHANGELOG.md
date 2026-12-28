@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Review estimates
+
+- Before starting a live review, Fluffle can show the median and observed range of
+  elapsed time, CodeRabbit CPU, peak RAM and reported cost for similar runs. Each
+  metric needs at least five samples. Missing costs stay unknown.
+- The warning about large reviews counts the files CodeRabbit reviews: local edits with `--base`, and files
+  that are not in Git only with `--include-untracked`.
+- An empty `--dir`, and a selected folder that disappears or is replaced by a link while a review is prepared,
+  are refused.
+
+### Local reviewer results
+
+- PR-Agent now checks finding locations against the same frozen patch as Aider.
+  A report with an unrelated location, more than 100 issues or impossible chunk
+  counts fails the optional check. CodeRabbit still determines the review exit code.
+
 ### Repositories outside GitHub
 
 - `fluffle add` on a repository whose `origin` is on GitLab, Bitbucket or another host says where it is
@@ -35,6 +51,8 @@
 
 ### Checkouts and workers
 
+- On Windows, Fluffle now finds submodules whose `.git` file holds a relative path, which is how Git writes it.
+  Before, it checked neither their Git metadata nor their filter settings, and `--dir` could not select them.
 - Reviews and dry runs check Git metadata before reading HEAD to choose a base or counting changes.
 - Git calls in a reviewed checkout allow no transport at all, whatever the checkout's settings say.
 - A `.git` file that names a separate Git directory is accepted only when that directory is inside the root

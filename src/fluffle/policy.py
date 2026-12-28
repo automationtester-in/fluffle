@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import math
@@ -18,11 +19,12 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
+from statistics import median
 from threading import Event, Lock
 
 from fluffle import admission, docker, scanners
 from fluffle.config import ConfigError
-from fluffle.gitenv import git_checkout_environment, git_path, harden, quoted_git_path
+from fluffle.gitenv import git_checkout_environment, git_path, harden, quoted_git_path, unquoted_git_path
 from fluffle.state import State, ensure_private_dir, file_lock
 
 _LIMITS = {
@@ -263,7 +265,7 @@ def frozen_diff(
     return patch
 
 
-def agent_result(rc: int, output: str) -> dict:
+def agent_result(rc: int, output: str, patch: bytes) -> dict:
     result = json.loads(output)
     coverage = result["coverage"]
     issues = result["review"]["key_issues_to_review"]
@@ -271,20 +273,28 @@ def agent_result(rc: int, output: str) -> dict:
         rc
         or not isinstance(result.get("usage"), dict)
         or not isinstance(issues, list)
+        or len(issues) > 100
         or type(coverage["total_chunks"]) is not int
         or coverage["total_chunks"] < 1
         or type(coverage["failed_chunks"]) is not int
+        or not 0 <= coverage["failed_chunks"] <= coverage["total_chunks"]
         or not isinstance(coverage["files_not_reviewed"], list)
         or not isinstance(coverage["files_partially_reviewed"], list)
     ):
         raise ValueError("No valid review")
     partial = bool(coverage["failed_chunks"] or coverage["files_not_reviewed"] or coverage["files_partially_reviewed"])
     findings = []
-    for issue in issues[:100]:
-        row = scanners.finding(issue["relevant_file"].strip(), issue["start_line"], "pr-agent")
-        if not row:
+    for issue in issues:
+        # PR-Agent asks its model for a YAML block, so a path normally ends with one line end.
+        path = issue["relevant_file"]
+        if not isinstance(path, str):
+            raise ValueError("Invalid finding")
+        path = path.removesuffix("\n")
+        row = scanners.finding(path, issue["start_line"], "pr-agent")
+        if not row or row["path"] != path:
             raise ValueError("Invalid finding")
         findings.append(row)
+    _check_added_lines(findings, patch)
     return {
         "status": "partial" if partial else "findings" if issues else "clean",
         "count": len(issues),
@@ -312,6 +322,12 @@ def aider_result(rc: int, output: str, patch: bytes) -> dict:
             raise ValueError("Invalid Aider location")
         findings.append(row)
 
+    _check_added_lines(findings, patch)
+    return {"status": "findings" if findings else "clean", "count": len(findings), "findings": findings}
+
+
+def _check_added_lines(findings: list[dict], patch: bytes) -> None:
+    """Treat model locations as untrusted, even when the report has a valid schema."""
     pending = {(row["path"], row["line"]) for row in findings}
     path = None
     line = None
@@ -319,11 +335,8 @@ def aider_result(rc: int, output: str, patch: bytes) -> dict:
         if raw.startswith(b"diff --git "):
             path = line = None
         elif line is None and raw.startswith(b"+++ "):
-            header = raw[4:].removesuffix(b"\t").decode()
-            # Git still quotes literal double quotes with core.quotePath=false.
-            if header.startswith('"'):
-                header = json.loads(header)
-            path = header.removeprefix("b/")
+            # Git still quotes some names with core.quotePath=false, such as one with a double quote.
+            path = unquoted_git_path(raw[4:].removesuffix(b"\t")).removeprefix("b/")
         elif match := re.match(rb"@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@", raw):
             line = int(match[1])
         elif line is not None and raw.startswith((b"+", b" ")):
@@ -332,7 +345,6 @@ def aider_result(rc: int, output: str, patch: bytes) -> dict:
             line += 1
     if pending:
         raise ValueError("Finding outside added lines")
-    return {"status": "findings" if findings else "clean", "count": len(findings), "findings": findings}
 
 
 class StopSignal:
@@ -483,7 +495,7 @@ class CheckSet:
                                 if name == "aider":
                                     row = aider_result(rc, output, patch)
                                 elif name == "pr-agent":
-                                    row = agent_result(rc, output)
+                                    row = agent_result(rc, output, patch)
                                 else:
                                     row = scanners.parse(name, rc, output)
                                 if stats.get("output_truncated"):
@@ -520,14 +532,55 @@ class CheckSet:
             return {name: results[name] for name in policy.images}
 
 
+def estimate(state: State, repository: str, profile: str, group: str) -> str | None:
+    """Summarize independent successful runs. Missing measurements never stand for zero."""
+    samples = {"duration_seconds": [], "cpu_percent": [], "peak_memory_mb": [], "cost_usd": []}
+    seen = set()
+    try:
+        for run in reversed(state.read_runs(last=200)):
+            rid = run.get("request_id", "")
+            if not rid or rid in seen:
+                continue
+            seen.add(rid)  # Only the newest row can own the evidence currently stored for this ID.
+            if (run.get("repository"), run.get("profile"), run.get("result")) != (repository, profile, "success"):
+                continue
+            record = state.read_evidence(rid)
+            if not record or record.get("estimate_group") != group:
+                continue
+            usage = record.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            for key, values in samples.items():
+                value = record.get(key) if key == "duration_seconds" else usage.get(key)
+                if type(value) in (int, float) and 0 <= value < math.inf:
+                    values.append(float(value))
+    except (OSError, ValueError, OverflowError, RecursionError, csv.Error):
+        return None
+
+    def describe(key: str, unit: str) -> str:
+        values = samples[key]
+        if len(values) < 5:
+            return "unknown"
+        return f"{median(values):.3g}{unit} ({min(values):.3g}–{max(values):.3g}, n={len(values)})"
+
+    if len(samples["duration_seconds"]) < 5:
+        return None
+    return (
+        f"Estimate from similar reviews, median (range, sample size) · time {describe('duration_seconds', 's')} "
+        f"· CodeRabbit CPU {describe('cpu_percent', '%')} · peak RAM {describe('peak_memory_mb', ' MiB')} "
+        f"· cost {describe('cost_usd', ' USD')}"
+    )
+
+
 def metrics(stats: dict, completion: dict, seconds: float, checks: dict) -> dict:
     usage = completion.get("usage")
     usage = usage if isinstance(usage, dict) else {}
     tokens = usage.get("totalTokens", usage.get("total_tokens"))
     cost = usage.get("costUsd")
-    if type(tokens) is not int or tokens < 0:
+    # Larger numbers are no measurements, and some cannot be printed as a decimal.
+    if type(tokens) is not int or not 0 <= tokens < 2**63:
         tokens = None
-    if type(cost) not in (float, int) or not 0 <= cost < math.inf:
+    if type(cost) not in (float, int) or not 0 <= cost < 2**63:
         cost = None
     values = {"cpu_percent": None, "peak_memory_mb": None, **stats, "tokens": tokens, "cost_usd": cost}
 

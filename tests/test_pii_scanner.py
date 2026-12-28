@@ -92,6 +92,8 @@ class ScannerTests(unittest.TestCase):
             "backups/settings.20261222T093015Z",
             "keys/id.pem",
             "runs.csv",
+            ".coverage",
+            ".coverage.host.pid1.x",
         ]:
             with self.subTest(path=path):
                 self.assertIsNotNone(check_pii.forbidden_path(path))

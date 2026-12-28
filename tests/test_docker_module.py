@@ -296,10 +296,23 @@ class CommandRunningTests(unittest.TestCase):
     def test_build_image_runs_docker_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "Dockerfile").write_text("FROM scratch\n", encoding="utf-8", newline="\n")
-            with mock.patch.object(docker, "_run_captured", return_value=completed(0)) as run:
-                docker.build_image("ctx", "img:1", Path(tmp))
-        self.assertEqual(run.call_args.args[0][:3], ["docker", "--context", "ctx"])
-        self.assertIn("build", run.call_args.args[0])
+            answers = [completed(0, "configuration-id\n"), completed(0, "image-id\n")]
+            with mock.patch.object(docker, "_run_captured", side_effect=answers) as run:
+                self.assertEqual(docker.build_image("ctx", "img:1", Path(tmp)), "image-id")
+        build, inspect = run.call_args_list
+        self.assertEqual(build.args[0][:3], ["docker", "--context", "ctx"])
+        self.assertIn("build", build.args[0])
+        self.assertIn("inspect", inspect.args[0])
+        # Without this, Docker's containerd image store gives every build another ID.
+        self.assertEqual(build.kwargs["env"]["BUILDX_NO_DEFAULT_ATTESTATIONS"], "1")
+
+    def test_image_id_is_unknown_when_docker_does_not_say(self) -> None:
+        with mock.patch.object(docker, "_run_captured", return_value=completed(0, "sha256:abc\n")):
+            self.assertEqual(docker.image_id("ctx", "img:1"), "sha256:abc")
+        with mock.patch.object(docker, "_run_captured", return_value=completed(1)):
+            self.assertIsNone(docker.image_id("ctx", "img:1"))
+        with mock.patch.object(docker, "_run_captured", side_effect=docker.DockerError("missing")):
+            self.assertIsNone(docker.image_id("ctx", "img:1"))
 
     def test_build_image_failure_includes_the_tail_of_the_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

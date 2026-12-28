@@ -211,6 +211,47 @@ class GitConfigOverrideTests(unittest.TestCase):
                 request_store._working_file_environment(Path("."))
 
 
+class QuotedPathTests(unittest.TestCase):
+    def test_a_path_that_git_quotes_is_read_back(self) -> None:
+        for shown, path in (
+            (b"plain name", "plain name"),
+            ("Zo\u00eb".encode(), "Zo\u00eb"),
+            (b'"b/a\\"b\\\\c"', 'b/a"b\\c'),
+            (rb'"\001\a\v\t\303\253"', "\x01\a\v\t\u00eb"),
+            (b"\xff", "\udcff"),
+        ):
+            with self.subTest(shown):
+                self.assertEqual(gitenv.unquoted_git_path(shown), path)
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class SubmoduleListTests(unittest.TestCase):
+    def test_a_submodule_with_a_relative_pointer_is_found_on_every_system(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder).resolve() / "app"
+            part = repo / "part"
+            store = repo / ".git" / "modules" / "part"
+            identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+
+            def git(where: Path, *args: str) -> str:
+                result = _plain_git(where, *identity, *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.decode().strip()
+
+            part.mkdir(parents=True)
+            store.parent.mkdir(parents=True)
+            git(repo, "init", "-q")
+            git(part, "init", "-q", "--separate-git-dir", str(store))
+            git(part, "commit", "-q", "--allow-empty", "-m", "part")
+            # Git writes a submodule's pointer this way. Windows refuses to overwrite the hidden file that is there.
+            (part / ".git").unlink()
+            (part / ".git").write_text("gitdir: ../.git/modules/part\n", encoding="utf-8", newline="\n")
+            head = git(part, "rev-parse", "HEAD")
+            git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},part")
+            found = gitenv.populated_submodules(repo)
+            self.assertEqual([os.path.samefile(one, part) for one in found], [True])
+
+
 class HostGitCallsUseTheHardenedEnvironmentTests(unittest.TestCase):
     def test_every_host_git_subprocess_passes_an_environment(self) -> None:
         """A `git` subprocess without `env=` would inherit no overrides and read the checkout's programs."""

@@ -1196,8 +1196,9 @@ class ReviewHelperTests(unittest.TestCase):
             if os.name != "nt":
                 (repo / "dangling" / "HEAD").symlink_to("refs/heads/main")
             outer = review.admit_metadata(repo, root)
-            for args in ([], ["--dir", "."], ["--dir", "plain"], ["--dir", "missing"]):
+            for args in ([], ["--dir", "."], ["--dir", "plain"]):
                 self.assertEqual(review._selected_checkout(repo, outer, args), repo)
+            self.assertIsNone(review._selected_checkout(repo, outer, ["--dir", "missing"]))
             names = ["own", "/repo/own/deep", "claims", "shape", "borrowed"]
             for name in (*names, *(["dangling"] if os.name != "nt" else [])):
                 with self.subTest(name):
@@ -1385,14 +1386,19 @@ class ReviewHelperTests(unittest.TestCase):
             self.assertIsNone(review.git_common_dir(base, base))
 
     def test_file_count_for_uncommitted_and_for_a_base(self) -> None:
-        with mock.patch.object(review, "_git", return_value=" M a\n?? b\n"):
+        with (
+            mock.patch.object(review, "_git", return_value="a" * 40),
+            mock.patch.object(review, "_git_names", return_value=[b" M a", b"?? b"]),
+        ):
             self.assertEqual(review.changed_file_count(Path("."), ["--uncommitted"]), 2)
             self.assertEqual(review.changed_file_count(Path("."), ["--base", "main"]), 2)
             self.assertEqual(review.changed_file_count(Path("."), ["--base=main"]), 2)
         with mock.patch.object(review, "_git", return_value=None):
             self.assertIsNone(review.changed_file_count(Path("."), ["--base", "x"]))
+        with mock.patch.object(review.subprocess, "run", side_effect=FileNotFoundError):
             self.assertIsNone(review.changed_file_count(Path("."), ["--uncommitted"]))
         self.assertIsNone(review.changed_file_count(Path("."), ["--dir", "src"]))
+        self.assertIsNone(review.changed_file_count(Path("."), ["--dir", "gone", "--uncommitted"]))
 
     def test_git_helper_returns_none_on_failure_or_missing_git(self) -> None:
         with mock.patch.object(review.subprocess, "run", side_effect=FileNotFoundError):
@@ -1514,6 +1520,7 @@ class RunReviewBranchTests(unittest.TestCase):
         with (
             mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(True, None)),
             mock.patch.object(review, "_git", side_effect=git),
+            mock.patch.object(review, "changed_file_count", return_value=None),
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container", return_value=0),
             mock.patch.object(review, "_wait_for_slot"),

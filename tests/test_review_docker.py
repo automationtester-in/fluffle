@@ -437,6 +437,10 @@ class BasePreflightTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.fx = Fixture(self)
+        # A test that returns a build ID leads to this question, which must not reach the real Docker.
+        same = mock.patch.object(docker, "image_id", return_value="sha256:" + "a" * 64)
+        same.start()
+        self.addCleanup(same.stop)
 
     def git(self, *args: str) -> str:
         return subprocess.run(
@@ -559,6 +563,375 @@ class BasePreflightTests(unittest.TestCase):
                     self.call(dry_run=dry_run, review_args=["--uncommitted"])
                 inspect.assert_not_called()
                 command.assert_not_called()
+
+    def test_a_dir_without_a_folder_is_refused(self) -> None:
+        for args in (["--dir"], ["--dir="], ["--uncommitted", "--dir", ""]):
+            for dry_run in (True, False):
+                with (
+                    self.subTest(args, dry_run=dry_run),
+                    self.assertRaisesRegex(ConfigError, "Pass a folder"),
+                ):
+                    self.call(dry_run=dry_run, review_args=args)
+
+    def test_a_selected_folder_that_becomes_another_folder_is_refused(self) -> None:
+        repo = self.fx.repo
+        (repo / "target").mkdir()
+
+        def moved(*_args: object, **_kw: object) -> None:
+            (repo / "chosen").rmdir()
+            if link:
+                (repo / "chosen").symlink_to("target", target_is_directory=True)
+
+        for selected, link in (("chosen", True), ("chosen/../target", False)):
+            if link and os.name == "nt":
+                continue  # a link needs a privilege there
+            (repo / "chosen").mkdir()
+            with (
+                self.subTest(selected),
+                mock.patch.object(docker, "build_image", side_effect=moved),
+                mock.patch.object(docker, "run_container", return_value=0) as run,
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                    self.call(review_args=["--dir", selected])
+            run.assert_not_called()
+            self.assertEqual(self.fx.state.read_runs(), [])
+            if link:
+                (repo / "chosen").unlink()
+        with self.assertRaisesRegex(ConfigError, "'chosen/../target' does not exist"):
+            self.call(review_args=["--dir", "chosen/../target"])
+
+    def test_a_selected_folder_that_changes_while_git_runs_is_refused(self) -> None:
+        """At the start and right before the launch, Git commands take time in which the folder can change."""
+        repo = self.fx.repo
+        (repo / "target").mkdir()
+        (repo / "chosen").mkdir()
+        (repo / "one.txt").write_text("a\n", encoding="utf-8")
+        admits, starts, ends = review._git_exact, review._opens_same_repository, review.base_problem
+
+        def change() -> None:
+            if (repo / "chosen").is_dir() and not (repo / "chosen").is_symlink():
+                (repo / "chosen").rmdir()
+                if link:
+                    (repo / "chosen").symlink_to("target", target_is_directory=True)
+
+        def at_the_first_command(*args: object) -> str | None:
+            answer = admits(*args)
+            change()
+            return answer
+
+        def at_the_start(*args: Path) -> bool:
+            same = starts(*args)
+            change()
+            return same
+
+        def before_launch(*args: object) -> str | None:
+            problem = ends(*args)
+            if self.fx.state.running_info("moved"):
+                change()
+            return problem
+
+        for name, moment, link in (
+            ("_git_exact", at_the_first_command, True),
+            ("_opens_same_repository", at_the_start, True),
+            ("base_problem", before_launch, True),
+            ("base_problem", before_launch, False),
+        ):
+            if link and os.name == "nt":
+                continue  # a link needs a privilege there
+            with (
+                self.subTest(name, link=link),
+                mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+                mock.patch.object(docker, "run_container", return_value=0) as run,
+                mock.patch.object(review, "changed_file_count", return_value=1),
+                mock.patch.object(review, name, side_effect=moment),
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed"):
+                    self.call(review_args=["--dir", "chosen", "--base-commit", "HEAD"], request_id="moved")
+            run.assert_not_called()
+            self.assertEqual(self.fx.state.read_runs(), [])
+            self.assertIsNone(self.fx.state.running_info("moved"))
+            if link:
+                (repo / "chosen").unlink()
+            (repo / "chosen").mkdir()
+
+    def test_a_selected_folder_that_disappears_at_the_start_is_not_called_another_repository(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        lookup = review._selected_checkout
+
+        def select(*args: object) -> Path | None:
+            folder.rmdir()
+            return lookup(*args)
+
+        with mock.patch.object(review, "_selected_checkout", side_effect=select):
+            with self.assertRaisesRegex(ConfigError, "'folder' does not exist"):
+                self.call(review_args=["--dir", "folder"])
+
+    def test_a_selected_folder_that_disappears_during_the_build_is_refused(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        with (
+            mock.patch.object(docker, "build_image", side_effect=lambda *_args, **_kw: folder.rmdir()),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                self.call(review_args=["--dir", "folder", "--base-commit", "HEAD"])
+        run.assert_not_called()
+
+    def test_file_count_follows_the_scope_coderabbit_reviews(self) -> None:
+        repo = self.fx.repo
+        self.git("checkout", "-q", "-b", "start")
+        self.git("config", "user.name", "alice-example")
+        self.git("config", "user.email", "alice@example.com")
+        for name in ("one.txt", "two.txt"):
+            (repo / name).write_text("a\n", encoding="utf-8")
+        self.git("add", ".")
+        self.git("commit", "-qm", "files")
+        (repo / "one.txt").write_text("b\n", encoding="utf-8")
+        self.git("commit", "-qam", "change")
+        (repo / "two.txt").write_text("b\n", encoding="utf-8")
+        for name in ("new-0", "new-1", "   " if os.name != "nt" else "new-2"):
+            (repo / name).write_text("", encoding="utf-8")
+        base = ["--base", "start~1"]
+        for args, expected in (
+            (["--uncommitted"], 1),
+            (["-t", "uncommitted"], 1),
+            (["--uncommitted", "--include-untracked"], 4),
+            ([*base, "--committed"], 1),
+            ([*base, "--type=committed"], 1),
+            (["--base-commit", "start~1", "--committed", "--base", "missing"], 1),
+            (["--base-commit", "missing", "--base", "start"], None),
+            (base, 2),
+            ([*base, "--include-untracked"], 5),
+            (["--base", "missing"], None),
+            ([], None),
+        ):
+            with self.subTest(args):
+                self.assertEqual(review.changed_file_count(repo, args), expected)
+        real = review._git_names
+
+        def failing(folder: Path, *args: str) -> list[bytes] | None:
+            return None if args[0] == "ls-files" else real(folder, *args)
+
+        with mock.patch.object(review, "_git_names", side_effect=failing):
+            self.assertIsNone(review.changed_file_count(repo, [*base, "--include-untracked"]))
+
+    def test_file_count_takes_a_file_deleted_from_git_but_still_there_once(self) -> None:
+        (self.fx.repo / "one.txt").write_text("a\n", encoding="utf-8")
+        self.git("add", "one.txt")
+        self.git("-c", "user.name=alice-example", "-c", "user.email=alice@example.com", "commit", "-qm", "one")
+        self.git("rm", "-q", "--cached", "one.txt")
+        for args in (["--uncommitted"], ["--base", "HEAD"]):
+            self.assertEqual(review.changed_file_count(self.fx.repo, [*args, "--include-untracked"]), 1)
+
+    def test_file_count_is_not_confused_by_a_file_named_like_a_revision(self) -> None:
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+        for name in ("HEAD", "one.txt"):
+            (self.fx.repo / name).write_text("a\n", encoding="utf-8")
+            self.git("add", name)
+            self.git(*identity, "commit", "-qm", name)
+        for base in ("--base", "--base-commit"):
+            for scope in (["--committed"], []):
+                with self.subTest(base, scope=scope):
+                    self.assertEqual(review.changed_file_count(self.fx.repo, [base, "HEAD~", *scope]), 1)
+
+    def test_file_count_takes_a_renamed_file_once(self) -> None:
+        repo = self.fx.repo
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+        (repo / "src").mkdir()
+        for name in ("one", "two"):
+            (repo / "src" / name).write_text(f"{name}\n" * 20, encoding="utf-8")
+        self.git("add", ".")
+        self.git(*identity, "commit", "-qm", "files")
+        for name in ("one", "two"):
+            self.git("mv", f"src/{name}", f"src/new-{name}")
+        self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 2)
+        self.git(*identity, "commit", "-qm", "rename")
+        self.git("config", "status.renames", "copies")
+        for name in ("copy-1", "copy-2"):
+            (repo / name).write_text("one\n" * 20, encoding="utf-8")
+        (repo / "src/new-one").write_text("one\n" * 20 + "more\n", encoding="utf-8")
+        self.git("add", ".")
+        self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 3)
+        self.git("reset", "-q", "--hard")
+        for args in (["--base", "HEAD~1"], ["--base", "HEAD~1", "--committed"]):
+            self.assertEqual(review.changed_file_count(repo, args), 2)
+            if (repo / "SRC").is_dir():  # a disk that ignores letter case
+                self.assertEqual(review.changed_file_count(repo, [*args, "--dir", "SRC"]), 2)
+
+    def test_a_stop_during_the_last_checks_prevents_the_launch(self) -> None:
+        def count(*_args: object) -> int:
+            if counted.call_count == 2:
+                self.fx.state.request_cancel("stopped")
+            return 1
+
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "image_id", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "changed_file_count", side_effect=count) as counted,
+        ):
+            self.assertEqual(self.call(request_id="stopped"), review.EXIT_INTERRUPTED)
+        run.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs()[-1]["result"], "interrupted")
+
+    def test_file_count_reads_the_submodule_that_dir_selects(self) -> None:
+        part = self.fx.repo / "part"
+        _git_init(part, commit=True)
+        (part / "src").mkdir()
+        for name in ("one", "src/two"):
+            (part / name).write_text("", encoding="utf-8")
+        head = review._git(part, "rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},part")
+        for folder, expected in (("part", 2), ("part/src", 1)):
+            args = ["--uncommitted", "--include-untracked", "--dir", folder]
+            self.assertEqual(review.changed_file_count(self.fx.repo, args, part), expected)
+
+    def test_a_submodules_git_directory_is_not_one_of_its_folders(self) -> None:
+        part = self.fx.repo / "part"
+        _git_init(part, commit=True)
+        store = self.fx.repo / ".git" / "modules" / "part"
+        store.parent.mkdir()
+        (part / ".git").rename(store)
+        (part / ".git").write_text("gitdir: ../.git/modules/part\n", encoding="utf-8")
+        self.git("config", "--file", str(store / "config"), "core.worktree", "../../../part")
+        head = review._git(part, "rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{head},part")
+        self.assertEqual(self.call(dry_run=True, review_args=["--uncommitted", "--dir", "part"]), 0)
+        for folder in (".git/modules/part", ".git/modules/part/refs"):
+            with self.subTest(folder), self.assertRaisesRegex(ConfigError, "in another Git repository"):
+                self.call(dry_run=True, review_args=["--uncommitted", "--dir", folder])
+        self.assertIsNone(review.changed_file_count(self.fx.repo, ["--uncommitted", "--dir", "."], part))
+
+    def test_a_selected_folder_that_disappears_last_is_refused_without_checks_or_estimates(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(self.fx.state, "mark_running", side_effect=lambda *_args: folder.rmdir()),
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--dir", "folder"])
+        run.assert_not_called()
+
+    def test_a_selected_folder_that_disappears_between_the_last_two_lookups_is_refused(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+        lookup = review._selected_checkout
+
+        def select(*args: object) -> Path | None:
+            if marked.called and folder.exists():
+                folder.rmdir()  # the check just before this one still found the folder
+            return lookup(*args)
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+            mock.patch.object(self.fx.state, "mark_running") as marked,
+            mock.patch.object(review, "_selected_checkout", side_effect=select),
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--dir", "folder"])
+        self.assertFalse(folder.exists())
+        run.assert_not_called()
+
+    def test_a_selected_folder_that_disappears_during_the_last_count_is_refused(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
+
+        def count(*_args: object) -> int:
+            if counted.call_count == 2:
+                folder.rmdir()
+            return 1
+
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "changed_file_count", side_effect=count) as counted,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--dir", "folder", "--base-commit", "HEAD"])
+        run.assert_not_called()
+
+    def test_a_checkout_that_disappears_before_the_last_count_is_refused_and_not_a_failed_review(self) -> None:
+        repo = self.fx.repo
+        (repo / "one.txt").write_text("a\n", encoding="utf-8")
+        self.git("add", "one.txt")
+        self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 1)
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(
+                self.fx.state, "mark_running", side_effect=lambda *_args: repo.rename(repo.with_name("gone"))
+            ),
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--uncommitted"])
+        run.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs(), [])
+        self.assertIsNone(review.changed_file_count(repo, ["--uncommitted"]))
+
+    def test_a_folder_replaced_during_the_last_count_is_refused_and_leaves_nothing_running(self) -> None:
+        folder, gone = self.fx.repo / "folder", self.fx.repo / "gone"
+        folder.mkdir()
+        (folder / "one.txt").write_text("a\n", encoding="utf-8")
+        self.git("add", ".")
+        real = review.spelled_on_disk
+        # A link in its place leads outside the checkout or to itself, or its name no longer resolves.
+        for error in (ValueError, RuntimeError, OSError):
+
+            def spelled(*args: Path, error: type[Exception] = error) -> Path:
+                if not self.fx.state.running_info("swapped"):
+                    return real(*args)
+                folder.rename(gone)
+                raise error("replaced")
+
+            with (
+                self.subTest(error),
+                mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+                mock.patch.object(docker, "run_container") as run,
+                mock.patch.object(review, "spelled_on_disk", side_effect=spelled),
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                    self.call(review_args=["--uncommitted", "--dir", "folder"], request_id="swapped")
+            run.assert_not_called()
+            self.assertEqual(self.fx.state.read_runs(), [])
+            self.assertIsNone(self.fx.state.running_info("swapped"))
+            gone.rename(folder)
+
+    def test_metadata_that_changes_during_a_wait_is_refused_before_git_counts_again(self) -> None:
+        pointer = self.fx.repo / ".git" / "commondir"
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(
+                self.fx.state, "mark_running", side_effect=lambda *_args: pointer.write_text("/elsewhere\n")
+            ),
+            mock.patch.object(review, "changed_file_count", return_value=1) as counted,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--uncommitted"])
+        run.assert_not_called()
+        counted.assert_called_once()
+
+    def test_a_base_deleted_during_the_last_count_is_refused_without_checks(self) -> None:
+        self.git("branch", "short-lived")
+
+        def count(*_args: object) -> int:
+            if counted.call_count == 2:
+                self.git("branch", "-D", "short-lived")
+            return 1
+
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "image_id", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container", return_value=0) as run,
+            mock.patch.object(review, "changed_file_count", side_effect=count) as counted,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--base", "short-lived"])
+        run.assert_not_called()
 
     def test_a_second_dir_is_refused_before_any_container(self) -> None:
         for second in (["--dir", "nested"], ["--dir=nested"]):
