@@ -577,9 +577,10 @@ def metrics(stats: dict, completion: dict, seconds: float, checks: dict) -> dict
     usage = usage if isinstance(usage, dict) else {}
     tokens = usage.get("totalTokens", usage.get("total_tokens"))
     cost = usage.get("costUsd")
-    if type(tokens) is not int or tokens < 0:
+    # Larger numbers are no measurements, and some cannot be printed as a decimal.
+    if type(tokens) is not int or not 0 <= tokens < 2**63:
         tokens = None
-    if type(cost) not in (float, int) or not 0 <= cost < math.inf:
+    if type(cost) not in (float, int) or not 0 <= cost < 2**63:
         cost = None
     values = {"cpu_percent": None, "peak_memory_mb": None, **stats, "tokens": tokens, "cost_usd": cost}
 

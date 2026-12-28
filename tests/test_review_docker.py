@@ -573,6 +573,33 @@ class BasePreflightTests(unittest.TestCase):
                 ):
                     self.call(dry_run=dry_run, review_args=args)
 
+    def test_a_selected_folder_that_becomes_another_folder_is_refused(self) -> None:
+        repo = self.fx.repo
+        (repo / "target").mkdir()
+
+        def moved(*_args: object, **_kw: object) -> None:
+            (repo / "chosen").rmdir()
+            if link:
+                (repo / "chosen").symlink_to("target", target_is_directory=True)
+
+        for selected, link in (("chosen", True), ("chosen/../target", False)):
+            if link and os.name == "nt":
+                continue  # a link needs a privilege there
+            (repo / "chosen").mkdir()
+            with (
+                self.subTest(selected),
+                mock.patch.object(docker, "build_image", side_effect=moved),
+                mock.patch.object(docker, "run_container", return_value=0) as run,
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                    self.call(review_args=["--dir", selected])
+            run.assert_not_called()
+            self.assertEqual(self.fx.state.read_runs(), [])
+            if link:
+                (repo / "chosen").unlink()
+        with self.assertRaisesRegex(ConfigError, "'chosen/../target' does not exist"):
+            self.call(review_args=["--dir", "chosen/../target"])
+
     def test_a_selected_folder_that_disappears_at_the_start_is_not_called_another_repository(self) -> None:
         folder = self.fx.repo / "folder"
         folder.mkdir()

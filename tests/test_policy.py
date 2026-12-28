@@ -94,6 +94,8 @@ class PolicyTests(unittest.TestCase):
             "tokens unknown",
             policy.metrics({}, {"usage": {"totalTokens": -1, "costUsd": float("nan")}}, 1, {})["usage_summary"],
         )
+        huge = policy.metrics({}, {"usage": {"totalTokens": 10**400, "costUsd": 10**400}}, 1, {})
+        self.assertIn("tokens unknown · cost unknown", huge["usage_summary"])
         result = policy.metrics(
             {"cpu_percent": 0}, {"usage": {"totalTokens": 20, "costUsd": 0}}, 2, {"ruff": {"status": "clean"}}
         )
@@ -314,7 +316,9 @@ class PolicyTests(unittest.TestCase):
             for n in range(5):
                 row = {"request_id": f"{column}-{n}", "repository": "app", "profile": "team", "result": "success"}
                 self.state.append_run(row | {column: value})
-                self.state.write_evidence(f"{column}-{n}", {"estimate_group": "similar", "duration_seconds": 10})
+                self.state.write_evidence(
+                    f"{column}-{n}", {"estimate_group": "similar", "duration_seconds": 10, "usage": {}}
+                )
             self.assertIsNone(estimate())
         with patch.object(self.state, "read_runs", side_effect=OSError):
             self.assertIsNone(estimate())

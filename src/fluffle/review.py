@@ -657,7 +657,9 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         selected.relative_to(repo.resolve())
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
-    if not selected.is_dir():
+    # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
+    steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
+    if not all(step.is_dir() for step in (*steps, selected)):
         return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
     return selected, None
 
@@ -1199,6 +1201,7 @@ def _run_review(
             "of its submodules. Review that repository by its own path."
         )
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
+    selected_folder, _problem = _review_directory(sel.repo, review_args)
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
     admitted_mounts = _mounts_of(admission)
 
@@ -1261,6 +1264,8 @@ def _run_review(
         return (
             admit_metadata(sel.repo, config.root) == admission
             and _selected_checkout(sel.repo, admission, original_review_args) == checkout
+            # A link in its place can lead to another folder of the same checkout.
+            and _review_directory(sel.repo, original_review_args)[0] == selected_folder
         )
 
     def same_image() -> bool:
