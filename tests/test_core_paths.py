@@ -853,7 +853,7 @@ class ReviewHelperTests(unittest.TestCase):
             (store / "HEAD").rmdir()
             (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             # The runner receives exactly this directory, and docker mounts every extra path read-only.
-            self.assertEqual(review._extra_mounts(checkout, base), [store.resolve()])
+            self.assertEqual(review._mounts_of(review.admit_metadata(checkout, base)), [store.resolve()])
             # Git recognises a Git directory by HEAD, objects and refs alone, so a missing config is accepted too.
             (store / "config").unlink()
             self.assertEqual(review.git_common_dir(checkout, base), store.resolve())
@@ -965,7 +965,8 @@ class ReviewHelperTests(unittest.TestCase):
             climbing = checkout("head") / "HEAD"
             climbing.unlink()
             climbing.symlink_to("refs/../../../other/.git/HEAD")
-            names = "linked common objects refs packed branch pack settings dangling files"
+            os.mkfifo(checkout("fifo") / "refs" / "heads" / "main")
+            names = "linked common objects refs packed branch pack settings dangling files fifo"
             names += " steps pseudo shared climbs spelled huge shares stored newer logs named trunk head"
             for name in names.split():
                 with self.subTest(name):
@@ -1127,7 +1128,7 @@ class ReviewHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "index.lock"
             self.assertFalse(review._is_link(str(missing)))
-            self.assertFalse(review._leaves_refs(str(missing)))
+            self.assertFalse(review._leaves_refs(str(missing), in_refs=True))
             with mock.patch.object(os.path, "isfile", return_value=True):
                 self.assertFalse(review._leaves_refs(str(missing)))
             review._refuse_unreadable(FileNotFoundError())

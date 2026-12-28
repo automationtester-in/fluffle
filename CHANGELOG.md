@@ -35,6 +35,7 @@
 
 ### Checkouts and workers
 
+- Reviews and dry runs check Git metadata before reading HEAD to choose a base or counting changes.
 - Git calls in a reviewed checkout allow no transport at all, whatever the checkout's settings say.
 - A `.git` file that names a separate Git directory is accepted only when that directory is inside the
   root folder and belongs to the checkout. A `.git` file naming another repository, a bare repository or a

@@ -119,10 +119,11 @@ def _open_ref(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
 
 
-def _leaves_refs(path: str) -> bool:
-    """True for a symbolic ref that names something outside refs/, which Git would look up anywhere in its directory."""
+def _leaves_refs(path: str, *, in_refs: bool = False) -> bool:
+    """Refuse special files under refs/ and symbolic refs that lead outside it."""
     if not os.path.isfile(path):
-        return False  # a socket, such as the one of Git's file monitor, or a file that Git removed meanwhile
+        # A socket at the top level can belong to Git's file monitor. A FIFO under refs/ could block Git.
+        return in_refs and os.path.lexists(path)
     try:
         stream = open(path, "rb", opener=_open_ref)
     except FileNotFoundError:
@@ -188,7 +189,7 @@ def _borrows_history(gitdir: Path) -> bool:
             if linked_head and name == "HEAD":
                 continue
             text = not place and (name.endswith("MSG") or name in _FREE_TEXT)  # such as COMMIT_EDITMSG
-            if not text and _leaves_refs(os.path.join(folder, name)):
+            if not text and _leaves_refs(os.path.join(folder, name), in_refs=bool(place)):
                 return True
     return False
 
@@ -853,11 +854,6 @@ def _agent_result(completion: dict, exit_code: int) -> str:
     return "success" if completion.get("status") == "review_completed" else "incomplete"
 
 
-def _extra_mounts(repo: Path, root: Path) -> list[Path]:
-    common = git_common_dir(repo, root)
-    return [common] if common is not None else []
-
-
 WAIT_POLL_SECONDS = 15
 
 
@@ -1001,6 +997,13 @@ def _run_review(
     # Grouped requests supply their frozen checkout and keep the original repository in history.
     sel = selection or select_repo(config, repo_arg, profile_override)
     reject_state_inside_checkout(state, sel.repo)
+    # Even a dry run inspects HEAD and may print it while choosing a base.
+    admission = admit_metadata(sel.repo, config.root)
+    if not admission.usable:
+        raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
+    # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
+    admitted_mounts = _mounts_of(admission)
+
     review_args = pin_uncommitted_base(sel.repo, review_args)
     profile = config.profile(sel.profile)
     # CodeRabbit resolves the branch from HEAD. By default we still run the review: the attempt
@@ -1036,7 +1039,7 @@ def _run_review(
             wait=False,
             request_id=request_id,
             name=f"fluffle-{request_id}",
-            extra_mounts=_extra_mounts(sel.repo, config.root),
+            extra_mounts=admitted_mounts,
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
@@ -1045,14 +1048,6 @@ def _run_review(
         )
         print(format_command(cmd))
         return EXIT_OK
-
-    # Git must run inside the runner. A linked checkout whose metadata cannot be mounted would fail there
-    # after a slot was spent, so refuse it here.
-    admission = admit_metadata(sel.repo, config.root)
-    if not admission.usable:
-        raise ConfigError(f"{metadata_problem(sel.rel, config.root)} No review was started, so no quota was used.")
-    # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
-    admitted_mounts = _mounts_of(admission)
 
     # A base that cannot resolve is a guaranteed failure inside CodeRabbit, and that failure
     # would still spend a slot. Refuse here, before the image build or any container exists.

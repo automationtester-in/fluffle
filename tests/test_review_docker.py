@@ -546,6 +546,19 @@ class BasePreflightTests(unittest.TestCase):
         build.assert_not_called()
         run.assert_not_called()
 
+    def test_rejected_metadata_prevents_scope_inspection_even_for_dry_runs(self) -> None:
+        for dry_run in (True, False):
+            with (
+                self.subTest(dry_run=dry_run),
+                mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(False, None)),
+                mock.patch.object(review, "_git") as inspect,
+                mock.patch.object(docker, "review_command") as command,
+            ):
+                with self.assertRaisesRegex(ConfigError, "no quota was used"):
+                    self.call(dry_run=dry_run, review_args=["--uncommitted"])
+                inspect.assert_not_called()
+                command.assert_not_called()
+
     def test_a_checkout_that_becomes_broken_before_launch_is_refused(self) -> None:
         with (
             mock.patch.object(

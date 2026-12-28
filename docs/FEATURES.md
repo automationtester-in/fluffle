@@ -67,6 +67,7 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
 | Started inside a checkout | automatic | Programs and Python modules in the current folder do not run on the host. Limits: [SECURITY.md](../SECURITY.md). |
 
+Live reviews and dry runs check metadata before choosing a base or counting files.
 A review, an upstream command and a saved request use a checkout only when its Git metadata is its own. Ordinary
 checkouts, linked worktrees and submodules pass. A separate Git directory (`git init --separate-git-dir`) must be
 inside the root folder. Refused are a `.git` file that names another repository, a link inside the Git directory
