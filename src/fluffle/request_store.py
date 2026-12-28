@@ -491,6 +491,10 @@ class RequestStore:
                     input=input,
                 ).stdout
 
+            def gitlink_paths() -> set[bytes]:
+                entries = indexed("ls-files", "--stage", "-z").split(b"\0")
+                return {entry.partition(b"\t")[2] for entry in entries if entry.startswith(b"160000 ")}
+
             def staged_gitlinks() -> list[bytes]:
                 entries = {
                     entry.partition(b"\t")[2]: entry
@@ -522,30 +526,15 @@ class RequestStore:
                             "or assume-unchanged flags before saving local edits."
                         )
                 gitlinks = staged_gitlinks()
-                known = {
-                    entry.partition(b"\t")[2]
-                    for entry in indexed("ls-files", "--stage", "-z").split(b"\0")
-                    if entry.startswith(b"160000 ")
-                }
+                # Admission checked the submodules in this index. Any other repository that Git picks up from the
+                # working tree could be one from elsewhere on the host.
+                admitted = gitlink_paths()
                 indexed("add", "-A" if include_untracked else "-u", "--", ".")
-                if include_untracked:
-                    committed_paths = {
-                        entry.partition(b"\t")[2]
-                        for entry in indexed("ls-tree", "-r", "-z", head).split(b"\0")
-                        if entry.startswith(b"160000 ")
-                    }
-                    added_gitlinks = {
-                        entry.partition(b"\t")[2]
-                        for entry in staged_gitlinks()
-                        # Admission checked only the submodules in the index. One staged for deletion is not there,
-                        # and its folder could name another repository.
-                        if entry.partition(b"\t")[2] not in committed_paths & known
-                    }
-                    if added_gitlinks:
-                        raise ConfigError(
-                            "Cannot include an untracked nested Git repository in a review request. "
-                            "Commit it separately or add its contents as regular files."
-                        )
+                if gitlink_paths() - admitted:
+                    raise ConfigError(
+                        "Cannot include an untracked nested Git repository in a review request. "
+                        "Commit it separately or add its contents as regular files."
+                    )
                 if gitlinks:
                     indexed("update-index", "-z", "--index-info", input=b"\0".join(gitlinks) + b"\0")
                 return indexed(

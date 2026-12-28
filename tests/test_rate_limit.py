@@ -73,7 +73,23 @@ class RateLimitParsingTests(unittest.TestCase):
         ):
             state.record_provider_limit("team-a", None, None)
         self.assertIn("could not save CodeRabbit's limit for team-a", err.getvalue())
-        self.assertFalse(state.provider_limit_path("team-a").with_suffix(".tmp").exists())
+        self.assertEqual(list(state.review_dir("team-a").glob(".*.tmp")), [])
+
+    @unittest.skipIf(os.name == "nt", "links on Windows need extra rights")
+    def test_links_left_in_the_report_folder_reach_no_other_file(self) -> None:
+        state = self.ws.state
+        other = self.ws.base / "other.json"
+        other.write_text('{"included": 7}', encoding="utf-8")
+        path = state.provider_limit_path("team-a")
+        path.with_suffix(".tmp").symlink_to(other)
+        path.symlink_to(other)
+        self.assertIsNone(state.provider_limit("team-a"))
+        state.record_provider_limit("team-a", 1000.0, 3)
+        self.assertEqual(state.provider_limit("team-a")["included"], 3)
+        self.assertEqual(other.read_text(encoding="utf-8"), '{"included": 7}')
+        other.write_text("9999999999 run\n", encoding="utf-8")
+        (state.review_dir("team-a") / ".ledger").symlink_to(other)
+        self.assertEqual(state.ledger_stamps("team-a"), [])
 
 
 class RateLimitedReviewTests(unittest.TestCase):

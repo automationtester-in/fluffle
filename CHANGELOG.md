@@ -53,7 +53,10 @@
   or detects a change in the common or per-checkout Git directory's identity.
 - Local edits can be saved from a folder whose name has quotes, colons or letters outside the system's code page.
 - A remote worker returns only regular result files, never the target of a link. Review evidence follows the
-  same rule for reports and account details.
+  same rule for reports, account details, the hourly ledger and saved provider limits. A link left in a report
+  folder can no longer make Fluffle overwrite another file.
+- Saving local changes refuses any nested repository that is not a submodule in the index, also without
+  `--include-untracked`.
 
 ### Saved review requests
 

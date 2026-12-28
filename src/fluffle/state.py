@@ -367,10 +367,11 @@ class State:
     def record_provider_limit(self, profile: str, reset_at: float | None, included: int | None) -> None:
         """Remember CodeRabbit's own plan limit and when it resets, as CodeRabbit last reported them."""
         path = self.provider_limit_path(profile)
-        tmp = path.with_suffix(".tmp")
+        # A review's container can write this folder. A new file cannot be a link it left to another file.
+        tmp = path.with_suffix(f".{secrets.token_hex(8)}.tmp")
         try:
             ensure_private_dir(path.parent)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump({"reset_at": reset_at, "included": included, "seen_at": time.time()}, stream)
             os.replace(tmp, path)
@@ -380,7 +381,8 @@ class State:
 
     def provider_limit(self, profile: str) -> dict | None:
         try:
-            value = json.loads(self.provider_limit_path(profile).read_text(encoding="utf-8"))
+            with open_regular(self.provider_limit_path(profile)) as stream:
+                value = json.load(stream)
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) else None
@@ -405,7 +407,8 @@ class State:
 
     def ledger_stamps(self, profile: str) -> list[int]:
         try:
-            text = (self.review_dir(profile) / ".ledger").read_text(encoding="utf-8")
+            with open_regular(self.review_dir(profile) / ".ledger") as stream:
+                text = stream.read().decode("utf-8")
         except FileNotFoundError:
             return []
         stamps = []

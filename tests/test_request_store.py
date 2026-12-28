@@ -196,6 +196,18 @@ class RequestStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
             self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
 
+    def test_a_repository_in_the_place_of_a_tracked_file_is_not_saved(self) -> None:
+        (self.repo / "tracked.txt").unlink()
+        git(self.repo, "init", "-q", str(self.repo / "tracked.txt"))
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=user@example.com")
+        git(self.repo / "tracked.txt", *identity, "commit", "-q", "--allow-empty", "-m", "private")
+        for include_untracked in (False, True):
+            with self.subTest(include_untracked), self.assertRaisesRegex(ConfigError, "nested Git repository"):
+                self.store.create(
+                    self.repo, "example/repo", base="HEAD", local=True, include_untracked=include_untracked
+                )
+        self.assertEqual(self.store.list(), [])
+
     def test_a_repository_left_at_a_deleted_submodule_is_not_saved(self) -> None:
         nested = self.repo / "nested"
         git(self.repo, "init", "-q", str(nested))
