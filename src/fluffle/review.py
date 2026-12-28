@@ -579,10 +579,10 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
         rows = _git_names(checkout, "status", "--porcelain=v1", "--find-renames", files, submodules, "-z", *paths)
         if rows is None:
             return None
-        # Each row starts with two status letters and a space. The earlier name of a renamed file follows as its own
-        # row. A file can have two rows, deleted and not in Git.
+        # Each row starts with two status letters and a space. The earlier name of a renamed or copied file follows as
+        # its own row. A file can have two rows, deleted and not in Git.
         listed = iter(rows)
-        return len({(row[3:], next(listed) if b"R" in row[:2] else None)[0] for row in listed})
+        return len({(row[3:], next(listed) if set(row[:2]) & set(b"RC") else None)[0] for row in listed})
     commit = _flag_value(review_args, "--base-commit")
     if commit is not None:
         commit = _resolve_base_commit(checkout, commit)

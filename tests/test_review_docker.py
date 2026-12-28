@@ -638,6 +638,13 @@ class BasePreflightTests(unittest.TestCase):
             self.git("mv", f"src/{name}", f"src/new-{name}")
         self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 2)
         self.git(*identity, "commit", "-qm", "rename")
+        self.git("config", "status.renames", "copies")
+        for name in ("copy-1", "copy-2"):
+            (repo / name).write_text("one\n" * 20, encoding="utf-8")
+        (repo / "src/new-one").write_text("one\n" * 20 + "more\n", encoding="utf-8")
+        self.git("add", ".")
+        self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 3)
+        self.git("reset", "-q", "--hard")
         for args in (["--base", "HEAD~1"], ["--base", "HEAD~1", "--committed"]):
             self.assertEqual(review.changed_file_count(repo, args), 2)
             if (repo / "SRC").is_dir():  # a disk that ignores letter case

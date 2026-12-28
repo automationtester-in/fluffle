@@ -310,6 +310,12 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("RAM unknown", estimate())
         add("last", result="failure", usage={})
         self.assertIsNone(estimate())
+        for column, value in (("repository", "other"), ("profile", "other")):  # five good runs, but not of this one
+            for n in range(5):
+                row = {"request_id": f"{column}-{n}", "repository": "app", "profile": "team", "result": "success"}
+                self.state.append_run(row | {column: value})
+                self.state.write_evidence(f"{column}-{n}", {"estimate_group": "similar", "duration_seconds": 10})
+            self.assertIsNone(estimate())
         with patch.object(self.state, "read_runs", side_effect=OSError):
             self.assertIsNone(estimate())
 
