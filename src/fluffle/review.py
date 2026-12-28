@@ -541,10 +541,20 @@ def strip_separator(args: list[str]) -> list[str]:
 
 def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
     """Best-effort count of files in the scope, used for warnings and estimates."""
+    selected, problem = _review_directory(repo, review_args)
+    if problem:
+        return None
+    paths = [] if selected == repo else ["--", f":(literal){selected.relative_to(repo).as_posix()}"]
     if "--uncommitted" in review_args:
         # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
         out = _git(
-            repo, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=dirty", working_files=True
+            repo,
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+            *paths,
+            working_files=True,
         )
         return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
     for index, arg in enumerate(review_args):
@@ -559,7 +569,7 @@ def changed_file_count(repo: Path, review_args: list[str]) -> int | None:
                 commit = _resolve_base_commit(repo, f"origin/{base}")
             if commit is None:
                 return None
-            out = _git(repo, "diff", "--name-only", "--no-ext-diff", "--no-textconv", commit, "HEAD")
+            out = _git(repo, "diff", "--name-only", "--no-ext-diff", "--no-textconv", commit, "HEAD", *paths)
             return None if out is None else len([ln for ln in out.splitlines() if ln.strip()])
     return None
 
@@ -1195,14 +1205,6 @@ def _run_review(
         raise ConfigError(f"{problem} No review was started, so no quota was used.")
 
     plan = policy.load(state)
-    estimate_group = None
-    scope = _estimate_scope(original_review_args)
-    if count is not None and count > 0 and scope is not None:
-        # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
-        settings = (count.bit_length(), scope, image, config.runner_limits, plan, worker_runtime)
-        estimate_group = hashlib.sha256(repr(settings).encode("utf-8", "surrogatepass")).hexdigest()
-        if estimate := policy.estimate(state, sel.rel, sel.profile, estimate_group):
-            print(estimate, file=sys.stderr)
     state.ensure_profile(sel.profile)
     request_id = request_id or make_request_id()
 
@@ -1216,11 +1218,18 @@ def _run_review(
         f"'{sel.rel}' changed while this review was being prepared, so its Git metadata is no longer usable "
         "by the runner. Start the review again. No review was started, so no quota was used."
     )
-    if not worker_runtime:
-        docker.build_image(docker_context, image, source_dir)
-        # After every long wait, check the metadata again before Git reads the checkout.
-        if not unchanged():
-            return _refuse_before_launch(state, request_id, cancellation, changed)
+    built_image = image if worker_runtime else docker.build_image(docker_context, image, source_dir)
+    # After every long wait, check the metadata again before Git reads the checkout.
+    if not worker_runtime and not unchanged():
+        return _refuse_before_launch(state, request_id, cancellation, changed)
+    estimate_group = None
+    scope = _estimate_scope(original_review_args)
+    if count is not None and count > 0 and scope is not None and built_image:
+        # Keep potentially private arguments out of the group identifier. File bands are 1, 2-3, 4-7, ...
+        settings = (count.bit_length(), scope, built_image, config.runner_limits, plan, worker_runtime)
+        estimate_group = hashlib.sha256(repr(settings).encode("utf-8", "surrogatepass")).hexdigest()
+        if estimate := policy.estimate(state, sel.rel, sel.profile, estimate_group):
+            print(estimate, file=sys.stderr)
     if automatic_local_base:
         review_args = pin_uncommitted_base(sel.repo, original_review_args)
         problem = base_problem(sel.repo, review_args)

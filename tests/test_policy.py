@@ -305,6 +305,23 @@ class PolicyTests(unittest.TestCase):
         with patch.object(self.state, "read_runs", side_effect=OSError):
             self.assertIsNone(estimate())
 
+    def test_estimate_counts_only_the_selected_directory(self):
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+
+        git("init", "-q")
+        folder = self.repo / "sub[1]"
+        folder.mkdir()
+        (folder / "one").write_text("first")
+        git("add", ".")
+        git("-c", "user.name=alice-example", "-c", "user.email=alice@example.com", "commit", "-qm", "base")
+        (folder / "one").write_text("changed")
+        (self.repo / "outside").write_text("extra")
+        self.assertEqual(review.changed_file_count(self.repo, ["--uncommitted", "--dir", "sub[1]"]), 1)
+        git("add", ".")
+        git("-c", "user.name=alice-example", "-c", "user.email=alice@example.com", "commit", "-qm", "next")
+        self.assertEqual(review.changed_file_count(self.repo, ["--base=HEAD~", "--dir=sub[1]"]), 1)
+
     def test_only_complete_canonical_scopes_share_estimates(self):
         self.assertEqual(review._estimate_scope(["--base=main"]), review._estimate_scope(["--base", "main"]))
         self.assertEqual(review._estimate_scope(["--base=main", "--dir=a=b"]), ["--base", "main", "--dir", "a=b"])
@@ -331,7 +348,7 @@ class PolicyTests(unittest.TestCase):
 
         with (
             patch.object(review, "changed_file_count", return_value=3),
-            patch.object(docker, "build_image"),
+            patch.object(docker, "build_image", return_value="first") as build,
             patch.object(docker, "run_container", return_value=0),
             patch.object(policy, "estimate", return_value="estimate preview") as estimate,
             patch("sys.stderr", new_callable=StringIO) as output,
@@ -340,6 +357,10 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("estimate preview", output.getvalue())
             evidence = self.state.read_evidence(self.state.read_runs()[-1]["request_id"])
             self.assertEqual(evidence["estimate_group"], estimate.call_args.args[-1])
+            build.return_value = "second"
+            self.assertEqual(run(), 0)
+            self.assertNotEqual(evidence["estimate_group"], estimate.call_args.args[-1])
+            build.return_value = "first"
             for fresh in (32, None):
                 with patch.object(review, "changed_file_count", side_effect=[3, fresh]):
                     self.assertEqual(run(), 0)

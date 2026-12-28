@@ -296,8 +296,8 @@ class CommandRunningTests(unittest.TestCase):
     def test_build_image_runs_docker_build(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "Dockerfile").write_text("FROM scratch\n", encoding="utf-8", newline="\n")
-            with mock.patch.object(docker, "_run_captured", return_value=completed(0)) as run:
-                docker.build_image("ctx", "img:1", Path(tmp))
+            with mock.patch.object(docker, "_run_captured", return_value=completed(0, "image-id\n")) as run:
+                self.assertEqual(docker.build_image("ctx", "img:1", Path(tmp)), "image-id")
         self.assertEqual(run.call_args.args[0][:3], ["docker", "--context", "ctx"])
         self.assertIn("build", run.call_args.args[0])
 

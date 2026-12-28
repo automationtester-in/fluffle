@@ -405,12 +405,12 @@ def verify_worker_runtime(context: DockerContext, image: str) -> None:
         raise DockerError("Worker Docker probe timed out. Check the Docker daemon and retry.") from exc
 
 
-def build_image(context: DockerContext, image: str, source_dir: Path) -> None:
+def build_image(context: DockerContext, image: str, source_dir: Path) -> str:
     with _BUILD_LOCK:
-        _build_image(context, image, source_dir)
+        return _build_image(context, image, source_dir)
 
 
-def _build_image(context: DockerContext, image: str, source_dir: Path) -> None:
+def _build_image(context: DockerContext, image: str, source_dir: Path) -> str:
     if not (source_dir / "Dockerfile").is_file():
         raise DockerError(
             f"Dockerfile not found in {source_dir}. The package is incomplete; reinstall it, or set FLUFFLE_SOURCE."
@@ -419,6 +419,7 @@ def _build_image(context: DockerContext, image: str, source_dir: Path) -> None:
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout).strip()[-2000:]
         raise DockerError(f"image build failed:\n{tail}")
+    return proc.stdout.strip()
 
 
 def _stop_cancelled_container(
