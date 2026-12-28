@@ -522,6 +522,11 @@ class RequestStore:
                             "or assume-unchanged flags before saving local edits."
                         )
                 gitlinks = staged_gitlinks()
+                known = {
+                    entry.partition(b"\t")[2]
+                    for entry in indexed("ls-files", "--stage", "-z").split(b"\0")
+                    if entry.startswith(b"160000 ")
+                }
                 indexed("add", "-A" if include_untracked else "-u", "--", ".")
                 if include_untracked:
                     committed_paths = {
@@ -532,7 +537,9 @@ class RequestStore:
                     added_gitlinks = {
                         entry.partition(b"\t")[2]
                         for entry in staged_gitlinks()
-                        if entry.partition(b"\t")[2] not in committed_paths
+                        # Admission checked only the submodules in the index. One staged for deletion is not there,
+                        # and its folder could name another repository.
+                        if entry.partition(b"\t")[2] not in committed_paths & known
                     }
                     if added_gitlinks:
                         raise ConfigError(

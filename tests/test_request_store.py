@@ -196,6 +196,20 @@ class RequestStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
             self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
 
+    def test_a_repository_left_at_a_deleted_submodule_is_not_saved(self) -> None:
+        nested = self.repo / "nested"
+        git(self.repo, "init", "-q", str(nested))
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=user@example.com")
+        git(nested, *identity, "commit", "-q", "--allow-empty", "-m", "private")
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},nested")
+        git(self.repo, "commit", "-qm", "submodule")
+        git(self.repo, "update-index", "--force-remove", "nested")
+        with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+        self.assertEqual(self.store.list(), [])
+        # Without untracked files, the deletion itself is saved.
+        self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+
     def test_create_read_list_and_materialize_local_patch(self) -> None:
         (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8", newline="\n")
         (self.repo / "new.txt").write_text("new\n", encoding="utf-8", newline="\n")

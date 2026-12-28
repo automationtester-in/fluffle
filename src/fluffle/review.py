@@ -287,13 +287,13 @@ def _pointer(file: Path) -> str:
     return os.fsdecode(data)
 
 
-def _git_directories(repo: Path, dot_git: Path, root: Path) -> tuple[Path, Path] | None:
+def _git_directories(repo: Path, dot_git: Path, *allowed: Path) -> tuple[Path, Path] | None:
     """The common and per-checkout Git directories a .git file names, or None when it cannot be used.
 
     A linked worktree's metadata must name this checkout's .git file back and lie inside its common directory,
-    which is mounted. A separate Git directory is accepted only inside the configured root folder, when it has a Git
-    directory's shape and its own settings name this checkout. Anything else is refused, because a .git file can
-    name any directory on the host.
+    which is mounted. A separate Git directory is accepted only inside an allowed folder (the configured root, and for a
+    submodule also its parent's Git directory), when it has a Git directory's shape and its own settings name this
+    checkout. Anything else is refused, because a .git file can name any directory on the host.
     """
     try:
         line = _pointer(dot_git)
@@ -320,7 +320,7 @@ def _git_directories(repo: Path, dot_git: Path, root: Path) -> tuple[Path, Path]
         if not _has_git_shape(gitdir):
             return None
         if (
-            not any(_same_folder(parent, root) for parent in gitdir.parents)
+            not any(_same_folder(parent, folder) for parent in gitdir.parents for folder in allowed)
             or _borrows_history(gitdir)
             or _belongs_elsewhere(repo, gitdir)
         ):
@@ -341,6 +341,7 @@ class MetadataAdmission(NamedTuple):
     admin_identity: tuple[int, int] | None = None
     # Git enters these on its own, for example to record a submodule's commit in a patch.
     submodules: tuple[MetadataAdmission, ...] = ()
+    admin: Path | None = None  # the checkout's own Git directory, where Git keeps its submodules' directories
 
 
 def _directory_identity(path: Path) -> tuple[int, int]:
@@ -363,10 +364,12 @@ def _entered_submodules(repo: Path) -> list[Path]:
     return folders
 
 
-def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
+def admit_metadata(repo: Path, root: Path, parent: Path | None = None) -> MetadataAdmission:
     """Classify the Git metadata of a checkout, and of every submodule Git would enter from it, at any depth.
 
     One pass decides both usability and the mount. Each checkout is admitted before Git lists its submodules.
+    `parent` is the admitted Git directory of the checkout around this one. A linked worktree's main repository, and
+    so its submodules' Git directories, may lie outside the root.
     """
     refused = MetadataAdmission(usable=False, mount=None)
     dot_git = repo / ".git"
@@ -378,7 +381,7 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
         elif dot_git.is_symlink() or not dot_git.is_file():
             return refused
         else:
-            directories = _git_directories(repo, dot_git, root)
+            directories = _git_directories(repo, dot_git, root, *(() if parent is None else (parent,)))
             if directories is None:
                 return refused
             mount, admin = directories
@@ -390,10 +393,10 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
             return refused
         identity = _directory_identity(common)
         admin_identity = identity if admin == common else _directory_identity(admin)
-        submodules = tuple(admit_metadata(folder, root) for folder in _entered_submodules(repo))
+        submodules = tuple(admit_metadata(folder, root, admin) for folder in _entered_submodules(repo))
         if not all(submodule.usable for submodule in submodules):
             return refused
-        return MetadataAdmission(True, mount, identity, admin_identity, submodules)
+        return MetadataAdmission(True, mount, identity, admin_identity, submodules, admin)
     except (
         OSError,
         RuntimeError,
@@ -423,7 +426,7 @@ def admit_scope(repo: Path, root: Path, review_args: list[str]) -> tuple[Metadat
         return (outer,)
     inside = takewhile(lambda folder: folder != repo.resolve(), (selected, *selected.parents))
     checkout = next((folder for folder in inside if os.path.lexists(folder / ".git")), None)
-    nested = () if checkout is None else (admit_metadata(checkout, root),)
+    nested = () if checkout is None else (admit_metadata(checkout, root, outer.admin),)
     if not all(found.usable for found in nested):
         return (outer, *nested)
     try:

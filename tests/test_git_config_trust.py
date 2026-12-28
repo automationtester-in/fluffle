@@ -469,6 +469,19 @@ class HostileSubmoduleTests(unittest.TestCase):
         (self.repo / "embedded").symlink_to(self.ws.root / "moved", target_is_directory=True)
         self.assertFalse(admitted().usable)
 
+    def test_a_linked_worktree_keeps_its_submodules_when_the_main_checkout_is_outside_the_root(self) -> None:
+        root = self.ws.base / "only-worktrees"
+        root.mkdir()
+        tree = root / "tree"
+        self.git(self.repo, "worktree", "add", "-q", str(tree))
+        self.git(tree, "submodule", "update", "--init", "--recursive", "-q", "absorbed")
+        found = review.admit_scope(tree, root, ["--dir", "absorbed/deep"])
+        self.assertEqual([one.usable for one in found], [True, True])
+        self.assertEqual([len(one.submodules) for one in found[0].submodules], [1])
+        # Another repository's submodule store outside the root stays refused.
+        (tree / "absorbed" / ".git").write_text(f"gitdir: {self.repo / '.git/modules/absorbed'}\n", encoding="utf-8")
+        self.assertFalse(review.admit_metadata(tree, root).usable)
+
     def test_review_file_count_runs_nothing(self) -> None:
         self.assertIsNotNone(review.changed_file_count(self.repo, ["--uncommitted"]))
         self.assert_nothing_ran()
