@@ -243,7 +243,8 @@ class SubmoduleListTests(unittest.TestCase):
             git(repo, "init", "-q")
             git(part, "init", "-q", "--separate-git-dir", str(store))
             git(part, "commit", "-q", "--allow-empty", "-m", "part")
-            # Git writes a submodule's pointer this way.
+            # Git writes a submodule's pointer this way. Windows refuses to overwrite the hidden file that is there.
+            (part / ".git").unlink()
             (part / ".git").write_text("gitdir: ../.git/modules/part\n", encoding="utf-8", newline="\n")
             head = git(part, "rev-parse", "HEAD")
             git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},part")
