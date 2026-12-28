@@ -20,8 +20,8 @@ from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
 from fluffle.config import Config, ConfigError, _escape_powershell_quotes, contained_path, settings_command
-from fluffle.gitenv import git_checkout_environment
-from fluffle.state import REQUEST_ID_RE, State, make_request_id, utc_iso
+from fluffle.gitenv import git_checkout_environment, populated_submodules
+from fluffle.state import REQUEST_ID_RE, State, make_request_id, open_regular, utc_iso
 
 EXIT_OK = 0
 EXIT_QUOTA = 75  # EX_TEMPFAIL: the profile's hourly allowance is used up
@@ -338,6 +338,8 @@ class MetadataAdmission(NamedTuple):
     # The Git directory on disk (device and file number), so that another one put in its place is noticed.
     identity: tuple[int, int] | None = None
     admin_identity: tuple[int, int] | None = None
+    # Git enters these on its own, for example to record a submodule's commit in a patch.
+    submodules: tuple[MetadataAdmission, ...] = ()
 
 
 def _directory_identity(path: Path) -> tuple[int, int]:
@@ -345,8 +347,26 @@ def _directory_identity(path: Path) -> tuple[int, int]:
     return found.st_dev, found.st_ino
 
 
+def _entered_submodules(repo: Path) -> list[Path]:
+    """The submodule folders Git enters from an admitted checkout. One reached through a link raises."""
+    answer = _git_exact(repo, "rev-parse", "--show-toplevel")
+    if answer is None:
+        return []  # Git cannot open the checkout, so it enters nothing
+    folders = populated_submodules(repo)
+    for folder in folders:
+        path = Path(answer)
+        for part in folder.relative_to(path).parts:
+            path /= part
+            if _is_link(str(path)):
+                raise ValueError("a submodule folder is reached through a link")
+    return folders
+
+
 def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
-    """Classify a checkout's Git metadata in one pass, so usability and the mount come from the same reads."""
+    """Classify the Git metadata of a checkout, and of every submodule Git would enter from it, at any depth.
+
+    One pass decides both usability and the mount. Each checkout is admitted before Git lists its submodules.
+    """
     refused = MetadataAdmission(usable=False, mount=None)
     dot_git = repo / ".git"
     try:
@@ -369,8 +389,16 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
             return refused
         identity = _directory_identity(common)
         admin_identity = identity if admin == common else _directory_identity(admin)
-        return MetadataAdmission(True, mount, identity, admin_identity)
-    except (OSError, RuntimeError, ValueError):  # a loop of links, vanished metadata, or a name that is no text
+        submodules = tuple(admit_metadata(folder, root) for folder in _entered_submodules(repo))
+        if not all(submodule.usable for submodule in submodules):
+            return refused
+        return MetadataAdmission(True, mount, identity, admin_identity, submodules)
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        subprocess.SubprocessError,
+    ):  # a loop of links, vanished metadata, or a name that is no text
         return refused
 
 
@@ -394,7 +422,8 @@ def admit_scope(repo: Path, root: Path, review_args: list[str]) -> tuple[Metadat
 def metadata_problem(name: str, root: Path) -> str:
     """Why a checkout's Git metadata is refused, and what helps."""
     return (
-        f"'{name}' has Git metadata that does not link back to it, or that can read from another place. In a linked "
+        f"'{name}', or a submodule in it, has Git metadata that does not link back to it, or that can read from "
+        "another place. In a linked "
         "worktree, run `git worktree repair` or use its main checkout. A separate Git directory must be inside the "
         f"root folder {root} and name its checkout: in the checkout, run "
         '`git config fluffle.checkout "$PWD"`. '
@@ -418,8 +447,9 @@ def _refuse_before_launch(state: State, request_id: str, cancellation: object, m
     raise ConfigError(message)
 
 
-def _mounts_of(admission: MetadataAdmission) -> list[Path]:
-    return [] if admission.mount is None else [admission.mount]
+def _mounts_of(*admissions: MetadataAdmission) -> list[Path]:
+    """Each Git directory outside its checkout once. A nested worktree often shares one with the outer checkout."""
+    return list(dict.fromkeys(admission.mount for admission in admissions if admission.mount is not None))
 
 
 def _git_metadata_present(repo: Path) -> bool:
@@ -718,10 +748,15 @@ def _runner_metadata(log_path: Path) -> dict[str, str]:
     return metadata
 
 
+def _is_regular(path: Path) -> bool:
+    """True for a file itself. A review's container could leave a link in its report folder."""
+    return path.is_file() and not _is_link(str(path))
+
+
 def _review_account(path: Path) -> str | None:
     try:
-        with path.open(encoding="utf-8", errors="replace") as stream:
-            value = stream.read(520)
+        with open_regular(path) as stream:
+            value = stream.read(520).decode("utf-8", "replace")
         path.unlink()
     except OSError:
         return None
@@ -739,8 +774,9 @@ def _agent_events(log_path: Path) -> tuple[dict, dict]:
     """Read the last context and completion events from the mixed CLI stream."""
     events = {}
     try:
-        with log_path.open(encoding="utf-8", errors="replace") as log:
-            for line in log:
+        with open_regular(log_path) as log:
+            for raw in log:
+                line = raw.decode("utf-8", "replace")
                 if not line.lstrip().startswith("{"):
                     continue
                 try:
@@ -861,7 +897,8 @@ def _wait_seconds(text: str) -> int | None:
 def rate_limit_details(log_path: Path) -> tuple[int | None, int | None]:
     """The wait and the plan's included reviews from CodeRabbit's rate-limit output, when present."""
     try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
+        with open_regular(log_path) as log:
+            text = log.read().decode("utf-8", "replace")
     except OSError:
         return None, None
     wait = None
@@ -1052,7 +1089,7 @@ def _run_review(
         name = sel.rel if len(admission) == 1 else f"{sel.rel}: {_flag_value(review_args, '--dir')}"
         raise ConfigError(f"{metadata_problem(name, config.root)} No review was started, so no quota was used.")
     # Resolve the mount once, here, so a metadata change while the review waits for a slot cannot drop it.
-    admitted_mounts = _mounts_of(admission[0])
+    admitted_mounts = _mounts_of(*admission)
 
     review_args = pin_uncommitted_base(sel.repo, review_args)
     profile = config.profile(sel.profile)
@@ -1325,7 +1362,7 @@ def _run_review(
     finished = utc_iso()
 
     output = state.review_dir(sel.profile) / f"{request_id}.txt"
-    report_rel = output.relative_to(state.root).as_posix() if output.is_file() else ""
+    report_rel = output.relative_to(state.root).as_posix() if _is_regular(output) else ""
     agent = (
         "--agent" in review_args
         and review_args[:1] != ["findings"]

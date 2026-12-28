@@ -1190,6 +1190,25 @@ class ReviewHelperTests(unittest.TestCase):
                         kept.rename(path)
             self.assertTrue(review.admit_metadata(root / "app", root).usable)
 
+    def test_a_nested_linked_worktree_brings_its_mount(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args: object) -> None:
+                command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *map(str, args)]
+                subprocess.run(command, check=True, capture_output=True, env=env)
+
+            for name in ("app", "library"):
+                git("init", "-q", root / name)
+                git("-C", root / name, "commit", "-q", "--allow-empty", "-m", "x")
+                git("-C", root / name, "worktree", "add", "-q", root / "app" / f"{name}-tree")
+            for name in ("app", "library"):
+                found = review.admit_scope(root / "app", root, ["--dir", f"{name}-tree"])
+                self.assertTrue(found[-1].usable)
+                self.assertEqual(review._mounts_of(*found), [root / name / ".git"])
+                self.assertEqual(review._mounts_of(*found, *found), [root / name / ".git"])
+
     def test_a_folder_called_git_is_refused_in_every_spelling_the_disk_accepts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1774,6 +1793,31 @@ class RunReviewBranchTests(unittest.TestCase):
             account_path.mkdir()
             self.assertEqual(self.call(request_id="stale-account"), 0)
             self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("stale-account"))
+
+    @unittest.skipIf(os.name == "nt", "links on Windows need extra rights")
+    def test_evidence_never_comes_from_a_link_a_container_left(self) -> None:
+        other = self.ws.base / "other-account"
+        other.write_text("Account: private@example.com\n", encoding="utf-8")
+        events = self.ws.base / "other-report"
+        events.write_text('{"type": "complete", "status": "review_completed"}\n', encoding="utf-8")
+        reports = self.ws.state.review_dir("team-a")
+
+        def leave_links(*_args: object, **_kwargs: object) -> int:
+            (reports / ".linked.account").symlink_to(other)
+            (reports / "linked.txt").symlink_to(events)
+            return 0
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=leave_links),
+            mock.patch.object(review, "_agent_events", wraps=review._agent_events) as read,
+        ):
+            self.call(request_id="linked", review_args=["--agent"])
+        self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("linked"))
+        self.assertEqual(self.ws.state.read_runs()[-1]["output_path"], "")
+        self.assertEqual(read.call_args.args, (self.ws.state.retained_log("linked"),))
+        self.assertEqual(review._agent_events(reports / "linked.txt"), ({}, {}))
+        self.assertEqual(review.rate_limit_details(reports / "linked.txt"), (None, None))
 
     def test_ignores_an_invalid_account_sidecar(self) -> None:
         sidecar = self.ws.state.review_dir("team-a") / ".example.account"

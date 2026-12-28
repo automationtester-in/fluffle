@@ -33,6 +33,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 WINDOW_SECONDS = 3600
 RUNS_HEADER = [
@@ -207,6 +208,32 @@ def _lock_file_descriptor(fd: int) -> None:
         import fcntl
 
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _open_without_links(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+
+def open_regular(path: Path) -> BinaryIO:
+    """Open a file that a review's container could have written. Anything but a regular file counts as missing.
+
+    A container can write its profile's report folder, so a link there must not reach another file on the host.
+    """
+    missing = FileNotFoundError(errno.ENOENT, "not a regular file", str(path))
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise missing
+    try:
+        stream = open(path, "rb", opener=_open_without_links)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):  # it turned into a link after lstat
+            raise missing from exc
+        raise
+    opened = os.fstat(stream.fileno())
+    if stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened):
+        return stream
+    stream.close()
+    raise missing
 
 
 @contextmanager

@@ -423,6 +423,37 @@ class HostileSubmoduleTests(unittest.TestCase):
         drivers = gitenv.untrusted_filter_drivers(self.repo, gitenv.git_checkout_environment())
         self.assertEqual(sorted(drivers), sorted(self.NAMES))
 
+    def test_every_submodule_must_own_its_metadata(self) -> None:
+        def admitted() -> review.MetadataAdmission:
+            return review.admit_metadata(self.repo, self.ws.root)
+
+        first = admitted()
+        self.assertTrue(first.usable)
+        self.assertEqual([len(found.submodules) for found in first.submodules], [1, 0])  # absorbed/deep, embedded
+        self.assertEqual(admitted(), first)
+        private = self.ws.root / "private"
+        private.mkdir()
+        self.git(private, "init", "-q")
+        self.git(private, "commit", "-q", "--allow-empty", "-m", "private")
+        for folder in ("embedded", "absorbed/deep"):
+            with self.subTest(folder):
+                dot_git, kept = self.repo / folder / ".git", self.ws.base / "kept"
+                dot_git.rename(kept)
+                dot_git.write_text(f"gitdir: {private / '.git'}\n", encoding="utf-8")
+                self.assertFalse(admitted().usable)
+                dot_git.unlink()
+                kept.rename(dot_git)
+        # The same repository in another folder is a change that a launch must notice.
+        shutil.copytree(self.repo / "embedded" / ".git", self.ws.base / "twin")
+        (self.repo / "embedded" / ".git").rename(self.ws.base / "first")
+        (self.ws.base / "twin").rename(self.repo / "embedded" / ".git")
+        self.assertTrue(admitted().usable)
+        self.assertNotEqual(admitted(), first)
+        # A submodule folder reached through a link could be any folder on the host.
+        (self.repo / "embedded").rename(self.ws.root / "moved")
+        (self.repo / "embedded").symlink_to(self.ws.root / "moved", target_is_directory=True)
+        self.assertFalse(admitted().usable)
+
     def test_review_file_count_runs_nothing(self) -> None:
         self.assertIsNotNone(review.changed_file_count(self.repo, ["--uncommitted"]))
         self.assert_nothing_ran()

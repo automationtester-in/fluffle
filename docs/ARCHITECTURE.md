@@ -177,7 +177,7 @@ Removal records are written even when a later prune stage fails.
   in the Git directory outside a few folders that hold no history, no objects or refs kept in another place, no
   symbolic ref outside `refs/`, and a separate Git directory only inside the root folder and when its own
   `fluffle.checkout` or `core.worktree` setting names the checkout. What it cannot read, it refuses.
-  `review.admit_scope` adds the nested checkout that `--dir` selects, and runs again after every wait, before Git
+  It repeats this for every populated submodule, at any depth. `review.admit_scope` adds the nested checkout that `--dir` selects, and runs again after every wait, before Git
   reads the checkout. Fluffle compares Git's common and per-checkout directories with the checked directories
   using `samefile`. If neither Git query returns a path, the filesystem checks still apply. A single
   missing answer, a timeout or a failure to start Git causes refusal. Before launch and before saving

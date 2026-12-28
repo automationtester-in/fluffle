@@ -566,7 +566,7 @@ class BasePreflightTests(unittest.TestCase):
         (nested / ".git").write_text("gitdir: /elsewhere/private.git\n", encoding="utf-8")
         for dry_run in (True, False):
             with self.subTest(dry_run=dry_run), mock.patch.object(review, "_git") as inspect:
-                with self.assertRaisesRegex(ConfigError, "app: nested' has Git metadata"):
+                with self.assertRaisesRegex(ConfigError, "app: nested', or a submodule in it, has Git metadata"):
                     self.call(dry_run=dry_run, review_args=["--uncommitted", "--dir", "nested"])
                 inspect.assert_not_called()
 

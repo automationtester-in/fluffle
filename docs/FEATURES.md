@@ -71,7 +71,7 @@ Live reviews and dry runs check metadata before choosing a base or counting file
 A review, an upstream command and a saved request use a checkout only when its Git metadata is its own. Ordinary
 checkouts, linked worktrees and submodules pass. A separate Git directory (`git init --separate-git-dir`) must be
 inside the root folder and name its checkout, because Git does not record it: run `git config fluffle.checkout "$PWD"`
-in the checkout, and again if you move it. A nested checkout selected with `--dir` must pass the same checks. Refused are a `.git` file that names another repository, a link inside the Git directory
+in the checkout, and again if you move it. Every submodule that Git enters, and a nested checkout selected with `--dir`, must pass the same checks. Refused are a `.git` file that names another repository, a link inside the Git directory
 (except `hooks`, `info`, `lfs` and `modules`), a symbolic ref outside `refs/`, a `commondir` file in an
 ordinary checkout, a `core.worktree` or `extensions.refStorage` that names another folder, a named pipe or a device, a folder that cannot be
 read, and control characters in its path. A shared clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, then remove that file.

@@ -245,3 +245,8 @@ def git_checkout_environment(repo: Path | None = None) -> dict[str, str]:
     return with_git_config(
         env, [setting for driver, keys in drivers.items() for setting in _filter_overrides(driver, keys, trusted)]
     )
+
+
+def populated_submodules(repo: Path) -> list[Path]:
+    """Working folders of the submodules Git would enter from this checkout, read with the hardened environment."""
+    return _populated_submodules(["git", "-C", str(repo)], env=git_checkout_environment())

@@ -8,14 +8,12 @@ chooses a command, mount, credential path, or Docker argument.
 from __future__ import annotations
 
 import base64
-import errno
 import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
-import stat
 import tempfile
 import time
 from dataclasses import dataclass
@@ -25,7 +23,16 @@ from typing import Any
 from fluffle import docker
 from fluffle.config import ConfigError, check_profile_name
 from fluffle.request_store import RequestStore, valid_branch, validate_request_id
-from fluffle.state import State, ensure_private_dir, file_lock, pid_alive, process_started, restrict, utc_iso
+from fluffle.state import (
+    State,
+    ensure_private_dir,
+    file_lock,
+    open_regular,
+    pid_alive,
+    process_started,
+    restrict,
+    utc_iso,
+)
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -68,10 +75,6 @@ def input_digest(profile: str, metadata: dict[str, Any], pack: bytes, patch: byt
         {"profile": profile, "metadata": metadata}, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     return hashlib.sha256(prefix.encode("utf-8") + b"\0" + pack + b"\0" + patch).hexdigest()
-
-
-def _open_without_links(path: str, flags: int) -> int:
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 
 
 def _sync_directory(path: Path) -> None:
@@ -535,21 +538,11 @@ class WorkerService:
         }
         total = 0
         for name, path in artifact_paths.items():
-            # A review's container can write its report folder, so a link there must not reach another file.
             try:
-                before = path.lstat()
-                if not stat.S_ISREG(before.st_mode):
-                    continue
-                with open(path, "rb", opener=_open_without_links) as artifact:
-                    opened = os.fstat(artifact.fileno())
-                    if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
-                        continue
+                with open_regular(path) as artifact:
                     content = artifact.read(_MAX_FETCH_BYTES - total + 1)
-            except OSError as exc:
-                # A report may disappear or turn into a link between lstat and the no-follow open.
-                if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-                    continue
-                raise
+            except FileNotFoundError:
+                continue
             if len(content) > _MAX_FETCH_BYTES - total:
                 raise ConfigError("A worker artifact exceeds the safe transfer limit; retrieve it from worker storage.")
             total += len(content)

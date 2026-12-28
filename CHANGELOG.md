@@ -42,7 +42,8 @@
   `git config fluffle.checkout "$PWD"`. Submodules need nothing. A `.git` file naming another repository, a bare repository or a
   submodule of another checkout is refused, also when saving a request. Linked worktrees work as before,
   but metadata outside the repository's own `worktrees` folder is refused.
-- The same checks cover a nested checkout that `--dir` selects. They run again after an image build or a
+- The same checks cover every submodule that Git enters, and a nested checkout that `--dir` selects. A linked
+  worktree selected with `--dir` now has its Git directory mounted. They run again after an image build or a
   wait, before Git reads the checkout.
 - Git metadata that can take its history or files from another place is refused, for an ordinary checkout,
   a linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`,
@@ -51,7 +52,8 @@
   message says what is allowed. A named pipe or a device there is refused too, because it could hold Git up. Fluffle refuses to save a request if the final check rejects the metadata
   or detects a change in the common or per-checkout Git directory's identity.
 - Local edits can be saved from a folder whose name has quotes, colons or letters outside the system's code page.
-- A remote worker returns only regular result files, never the target of a link.
+- A remote worker returns only regular result files, never the target of a link. Review evidence follows the
+  same rule for reports and account details.
 
 ### Saved review requests
 

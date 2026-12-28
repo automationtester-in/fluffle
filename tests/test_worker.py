@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fluffle import docker, worker
+from fluffle import state as state_module
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
 from fluffle.state import State, process_started
@@ -416,16 +417,16 @@ class WorkerServiceTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(fetched["artifacts"]["report.txt"]), b"report")
         # The review's container can write its report folder. A link there must not hand out another file.
         report = profile_reports / f"{attempt_id}.txt"
-        opener = worker._open_without_links
+        opener = state_module._open_without_links
 
         def replaced(path: str, flags: int) -> int:
             if Path(path) == report:
                 raise OSError(errno.ELOOP, "link")
             return opener(path, flags)
 
-        with patch.object(worker, "_open_without_links", side_effect=replaced):
+        with patch.object(state_module, "_open_without_links", side_effect=replaced):
             self.assertEqual(set(self.service.handle(fetch)["artifacts"]), {"run.log", "evidence.json"})
-        with patch.object(worker, "_open_without_links", side_effect=PermissionError):
+        with patch.object(state_module, "_open_without_links", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 self.service.handle(fetch)
         for opened in (SimpleNamespace(st_mode=stat.S_IFIFO), (profile_reports / "run-001.txt").stat()):
@@ -439,7 +440,7 @@ class WorkerServiceTests(unittest.TestCase):
             report.symlink_to(profile_reports / "run-001.txt")
             self.assertEqual(set(self.service.handle(fetch)["artifacts"]), {"run.log", "evidence.json"})
             with self.assertRaises(OSError):  # also when the link appears after the check
-                worker._open_without_links(str(report), os.O_RDONLY)
+                state_module._open_without_links(str(report), os.O_RDONLY)
             report.unlink()
             report.write_text("report", encoding="utf-8")
         with patch("fluffle.worker._MAX_FETCH_BYTES", 5):
