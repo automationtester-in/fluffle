@@ -584,6 +584,8 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
     directory = _flag_value(review_args, "--dir")
     if directory is None:
         return repo, None
+    if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
+        return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
     mount = PurePosixPath("/repo")
     try:
         relative = (mount / directory).relative_to(mount)

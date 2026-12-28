@@ -560,6 +560,13 @@ class BasePreflightTests(unittest.TestCase):
                 inspect.assert_not_called()
                 command.assert_not_called()
 
+    def test_a_second_dir_is_refused_before_any_container(self) -> None:
+        for second in (["--dir", "nested"], ["--dir=nested"]):
+            with self.subTest(second), mock.patch.object(docker, "build_image") as build:
+                with self.assertRaisesRegex(ConfigError, "Pass --dir only once"):
+                    self.call(review_args=["--dir", ".", *second])
+                build.assert_not_called()
+
     def test_dir_in_another_repository_is_refused_before_its_history_is_read(self) -> None:
         nested = self.fx.repo / "nested"
         nested.mkdir()
