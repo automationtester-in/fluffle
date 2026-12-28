@@ -204,6 +204,7 @@ def _borrows_history(gitdir: Path) -> bool:
             if not text and _leaves_refs(os.path.join(folder, name), in_refs=bool(place)):
                 return True
     # Links are allowed in these two, but Git still reads files there, such as info/exclude and a submodule's HEAD.
+    # A linked folder is not entered here. If a submodule uses it, that submodule's own admission checks it.
     if any(
         _can_block(os.path.join(folder, name))
         for top in ("info", "modules")
@@ -402,21 +403,37 @@ def admit_metadata(repo: Path, root: Path) -> MetadataAdmission:
         return refused
 
 
-def _nested_checkout(repo: Path, review_args: list[str]) -> Path | None:
-    """The folder whose Git metadata applies to --dir when that is not the checkout's own, such as a submodule."""
-    selected, _problem = _review_directory(repo, review_args)
-    if selected is None:
-        return None  # base_problem reports it
-    inside = takewhile(lambda folder: folder != repo.resolve(), (selected, *selected.parents))
-    # Git also uses a folder that has the shape of a bare repository, without any .git in it.
-    return next((f for f in inside if os.path.lexists(f / ".git") or _has_git_shape(f)), None)
+def _opens_same_repository(first: Path, second: Path) -> bool:
+    """True when Git started in either folder uses the same Git directories, or cannot open a repository in both."""
+    for which in ("--git-dir", "--git-common-dir"):
+        one, two = (_git_exact(folder, "rev-parse", "--path-format=absolute", which) for folder in (first, second))
+        if one is None or two is None:
+            if one is not two:
+                return False
+        elif not _same_folder(Path(one), Path(two)):
+            return False
+    return True
 
 
 def admit_scope(repo: Path, root: Path, review_args: list[str]) -> tuple[MetadataAdmission, ...]:
     """Admit the checkout and then the nested checkout that --dir selects, if any, before Git runs in either."""
     outer = admit_metadata(repo, root)
-    nested = _nested_checkout(repo, review_args) if outer.usable else None
-    return (outer,) if nested is None else (outer, admit_metadata(nested, root))
+    selected, _problem = _review_directory(repo, review_args)
+    if not outer.usable or selected is None:  # base_problem reports a wrong --dir
+        return (outer,)
+    inside = takewhile(lambda folder: folder != repo.resolve(), (selected, *selected.parents))
+    checkout = next((folder for folder in inside if os.path.lexists(folder / ".git")), None)
+    nested = () if checkout is None else (admit_metadata(checkout, root),)
+    if not all(found.usable for found in nested):
+        return (outer, *nested)
+    try:
+        # Git also accepts a folder without any .git that has the parts of a repository, in more shapes than are worth
+        # listing. So its own answer from the selected folder decides.
+        if selected == repo.resolve() or _opens_same_repository(selected, checkout or repo):
+            return (outer, *nested)
+    except OSError:
+        pass  # Git did not answer, for example because it waits for a named pipe
+    return (outer, MetadataAdmission(usable=False, mount=None))
 
 
 def metadata_problem(name: str, root: Path) -> str:

@@ -1156,6 +1156,16 @@ class ReviewHelperTests(unittest.TestCase):
             (repo / "claims").mkdir()
             (repo / "claims" / ".git").write_text(f"gitdir: {root / 'private' / '.git'}\n", encoding="utf-8")
             git("init", "-q", "--bare", repo / "shape")
+            # Git also accepts these as repositories: objects and refs from a commondir, or an unborn linked HEAD.
+            (repo / "borrowed").mkdir()
+            (repo / "borrowed" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (repo / "borrowed" / "commondir").write_text(f"{root / 'private' / '.git'}\n", encoding="utf-8")
+            (repo / "dangling" / "objects" / "info").mkdir(parents=True)
+            (repo / "dangling" / "refs").mkdir()
+            alternates = repo / "dangling" / "objects" / "info" / "alternates"
+            alternates.write_text(f"{root / 'private' / '.git' / 'objects'}\n", encoding="utf-8")
+            if os.name != "nt":
+                (repo / "dangling" / "HEAD").symlink_to("refs/heads/main")
             outer = review.admit_metadata(repo, root)
             own = review.admit_metadata(repo / "own", root)
             self.assertTrue(own.usable)
@@ -1163,8 +1173,13 @@ class ReviewHelperTests(unittest.TestCase):
                 self.assertEqual(review.admit_scope(repo, root, args), (outer,))
             for args in (["--dir", "own"], ["--dir=/repo/own/deep"]):
                 self.assertEqual(review.admit_scope(repo, root, args), (outer, own))
-            for name in ("claims", "shape"):
-                self.assertFalse(review.admit_scope(repo, root, ["--dir", name])[-1].usable)
+            for name in ("claims", "shape", "borrowed", *(["dangling"] if os.name != "nt" else [])):
+                with self.subTest(name):
+                    self.assertFalse(review.admit_scope(repo, root, ["--dir", name])[-1].usable)
+            with mock.patch.object(review, "_opens_same_repository", side_effect=OSError("Git did not answer")):
+                self.assertFalse(review.admit_scope(repo, root, ["--dir", "plain"])[-1].usable)
+            with mock.patch.object(review, "_git_exact", side_effect=[None, None, None, "/elsewhere"]):
+                self.assertFalse(review._opens_same_repository(repo, repo))
 
     @unittest.skipIf(os.name == "nt", "named pipes in a folder are a POSIX feature")
     def test_a_named_pipe_anywhere_git_reads_is_refused_without_waiting(self) -> None:

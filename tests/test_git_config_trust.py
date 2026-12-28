@@ -443,6 +443,21 @@ class HostileSubmoduleTests(unittest.TestCase):
                 self.assertFalse(admitted().usable)
                 dot_git.unlink()
                 kept.rename(dot_git)
+        # A linked Git directory of a submodule is checked where it is, and a pipe there cannot hold Fluffle up.
+        store = self.repo / ".git" / "modules" / "absorbed"
+        store.rename(self.ws.base / "linked-store")
+        store.symlink_to(self.ws.base / "linked-store", target_is_directory=True)
+        head = self.ws.base / "linked-store" / "HEAD"
+        head.rename(self.ws.base / "kept")
+        os.mkfifo(head)
+        run = subprocess.run
+        with mock.patch.object(subprocess, "run", side_effect=lambda *args, **kw: run(*args, **{**kw, "timeout": 2})):
+            self.assertFalse(admitted().usable)
+        head.unlink()
+        (self.ws.base / "kept").rename(head)
+        store.unlink()
+        (self.ws.base / "linked-store").rename(store)
+        self.assertEqual(admitted(), first)
         # The same repository in another folder is a change that a launch must notice.
         shutil.copytree(self.repo / "embedded" / ".git", self.ws.base / "twin")
         (self.repo / "embedded" / ".git").rename(self.ws.base / "first")
