@@ -1423,7 +1423,8 @@ def _run_review(
                 if ready:
                     # The checkout may have changed during image preparation, admission or a quota wait.
                     if estimate_group:
-                        recount = changed_file_count(sel.repo, review_args, checkout) or 0
+                        # Git reads the checkout only while its metadata is still the admitted one.
+                        recount = (changed_file_count(sel.repo, review_args, checkout) or 0) if unchanged() else 0
                         stale = None
                         if recount.bit_length() != count.bit_length():
                             stale = "the change has another size now"

@@ -437,6 +437,10 @@ class BasePreflightTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.fx = Fixture(self)
+        # A test that returns a build ID leads to this question, which must not reach the real Docker.
+        same = mock.patch.object(docker, "image_id", return_value="sha256:" + "a" * 64)
+        same.start()
+        self.addCleanup(same.stop)
 
     def git(self, *args: str) -> str:
         return subprocess.run(
@@ -814,6 +818,21 @@ class BasePreflightTests(unittest.TestCase):
             self.assertEqual(self.fx.state.read_runs(), [])
             self.assertIsNone(self.fx.state.running_info("swapped"))
             gone.rename(folder)
+
+    def test_metadata_that_changes_during_a_wait_is_refused_before_git_counts_again(self) -> None:
+        pointer = self.fx.repo / ".git" / "commondir"
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(
+                self.fx.state, "mark_running", side_effect=lambda *_args: pointer.write_text("/elsewhere\n")
+            ),
+            mock.patch.object(review, "changed_file_count", return_value=1) as counted,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed before launch"):
+                self.call(review_args=["--uncommitted"])
+        run.assert_not_called()
+        counted.assert_called_once()
 
     def test_a_base_deleted_during_the_last_count_is_refused_without_checks(self) -> None:
         self.git("branch", "short-lived")
