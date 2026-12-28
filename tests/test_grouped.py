@@ -24,6 +24,7 @@ from fluffle.grouped import (
     recovered_run,
     remove_attempt_container,
     settle_abandoned,
+    terminal_cleanup_pending,
 )
 from fluffle.review import EXIT_INTERRUPTED, EXIT_OK, EXIT_QUOTA, EXIT_RATE_LIMITED
 from fluffle.state import process_started
@@ -268,6 +269,17 @@ class GroupedTests(unittest.TestCase):
         self.assertEqual(self.coordinator.store.runs(rid)[-1]["reason"], "cannot capture review diff")
         summary = self.workspace.state.read_evidence(run)["usage_summary"]
         self.assertEqual(summary, "PR-Agent (local) failed · 1.5s · tokens unknown")
+
+    def test_a_local_attempt_that_fails_early_can_be_retried_at_once(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        added = self.coordinator.add(rid, "local", provider="pr-agent")
+        with patch("fluffle.grouped.run_pr_agent_attempt", side_effect=OSError("disk full")):
+            self.assertEqual(self.coordinator.execute(rid, added), 1)
+        row = self.coordinator.store.runs(rid)[-1]
+        self.assertEqual((row["status"], row["reason"]), ("failure", "disk full"))
+        self.assertFalse(terminal_cleanup_pending(row))
 
     def test_a_local_attempt_leaves_the_docker_server_of_coderabbit_alone(self):
         """That server can be another machine, or be down, while the offline check runs here."""

@@ -426,7 +426,7 @@ class GroupedReviews:
                     status=status,
                     reason=reason,
                     execution_claim=claim,
-                    docker_cleanup_confirmed=cleanup_confirmed,
+                    docker_cleanup_confirmed=cleanup_confirmed or is_local(item),
                 )
                 self.state.cancel_marker(item["id"]).unlink(missing_ok=True)
             code = (
