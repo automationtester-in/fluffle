@@ -612,7 +612,7 @@ class BasePreflightTests(unittest.TestCase):
                 self.assertEqual(review.changed_file_count(repo, args), expected)
         real = review._git_names
 
-        def failing(folder: Path, *args: str) -> set[bytes] | None:
+        def failing(folder: Path, *args: str) -> list[bytes] | None:
             return None if args[0] == "ls-files" else real(folder, *args)
 
         with mock.patch.object(review, "_git_names", side_effect=failing):
@@ -625,6 +625,39 @@ class BasePreflightTests(unittest.TestCase):
         self.git("rm", "-q", "--cached", "one.txt")
         for args in (["--uncommitted"], ["--base", "HEAD"]):
             self.assertEqual(review.changed_file_count(self.fx.repo, [*args, "--include-untracked"]), 1)
+
+    def test_file_count_takes_a_renamed_file_once(self) -> None:
+        repo = self.fx.repo
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+        (repo / "src").mkdir()
+        for name in ("one", "two"):
+            (repo / "src" / name).write_text(f"{name}\n" * 20, encoding="utf-8")
+        self.git("add", ".")
+        self.git(*identity, "commit", "-qm", "files")
+        for name in ("one", "two"):
+            self.git("mv", f"src/{name}", f"src/new-{name}")
+        self.assertEqual(review.changed_file_count(repo, ["--uncommitted"]), 2)
+        self.git(*identity, "commit", "-qm", "rename")
+        for args in (["--base", "HEAD~1"], ["--base", "HEAD~1", "--committed"]):
+            self.assertEqual(review.changed_file_count(repo, args), 2)
+            if (repo / "SRC").is_dir():  # a disk that ignores letter case
+                self.assertEqual(review.changed_file_count(repo, [*args, "--dir", "SRC"]), 2)
+
+    def test_a_stop_during_the_last_checks_prevents_the_launch(self) -> None:
+        def count(*_args: object) -> int:
+            if counted.call_count == 2:
+                self.fx.state.request_cancel("stopped")
+            return 1
+
+        with (
+            mock.patch.object(docker, "build_image", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "image_id", return_value="sha256:" + "a" * 64),
+            mock.patch.object(docker, "run_container") as run,
+            mock.patch.object(review, "changed_file_count", side_effect=count) as counted,
+        ):
+            self.assertEqual(self.call(request_id="stopped"), review.EXIT_INTERRUPTED)
+        run.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs()[-1]["result"], "interrupted")
 
     def test_file_count_reads_the_submodule_that_dir_selects(self) -> None:
         part = self.fx.repo / "part"

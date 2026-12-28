@@ -303,6 +303,11 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("CPU 2% (0–4, n=5)", estimate())
         self.assertIn("RAM unknown", estimate())
         self.assertIn("cost 0 USD (0–0, n=5)", estimate())
+        for n in range(4):  # one short of the five that a metric needs
+            add(f"run-{n}", usage={"cpu_percent": n, "cost_usd": 0, "peak_memory_mb": 100})
+        self.assertIn("RAM unknown", estimate())
+        add("last", usage={"cost_usd": 0, "cpu_percent": 4, "peak_memory_mb": 100})
+        self.assertNotIn("RAM unknown", estimate())
         add("last", result="failure", usage={})
         self.assertIsNone(estimate())
         with patch.object(self.state, "read_runs", side_effect=OSError):
@@ -443,6 +448,8 @@ class PolicyTests(unittest.TestCase):
                 self.assertIsNone(group(checks="ruff", status=status))
             count.return_value = 8
             self.assertNotEqual(group(), groups[0])
+            count.side_effect = [3, 8]  # grew before launch, and no estimate was shown
+            self.assertIsNone(group())
 
     def test_checks_read_the_submodule_that_dir_selects(self):
         self.conf.write_text(f'[images]\nruff="{IMAGE}"')

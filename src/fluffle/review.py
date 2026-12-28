@@ -19,7 +19,14 @@ from threading import Event
 from typing import Any, NamedTuple, TextIO
 
 from fluffle import __version__, docker, onboard, policy
-from fluffle.config import Config, ConfigError, _escape_powershell_quotes, contained_path, settings_command
+from fluffle.config import (
+    Config,
+    ConfigError,
+    _escape_powershell_quotes,
+    contained_path,
+    settings_command,
+    spelled_on_disk,
+)
 from fluffle.gitenv import git_checkout_environment, populated_submodules
 from fluffle.state import REQUEST_ID_RE, State, make_request_id, open_regular, utc_iso
 
@@ -557,7 +564,8 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     if problem:
         return None
     checkout = checkout or repo
-    inside = _path_inside(selected.resolve(), checkout)
+    # Git compares names letter by letter, also on a disk that does not.
+    inside = _path_inside(spelled_on_disk(selected.resolve(), repo.resolve()), checkout)
     if inside is None:
         return None
     paths = [] if inside == "." else ["--", f":(literal){inside}"]
@@ -568,9 +576,13 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     submodules = "--ignore-submodules=dirty"
     if "--uncommitted" in review_args or scope == "uncommitted":
         files = f"--untracked-files={'all' if untracked else 'no'}"
-        rows = _git_names(checkout, "status", "--porcelain=v1", "--no-renames", files, submodules, "-z", *paths)
-        # Each row starts with two status letters and a space. A file can have two rows, deleted and not in Git.
-        return None if rows is None else len({row[3:] for row in rows})
+        rows = _git_names(checkout, "status", "--porcelain=v1", "--find-renames", files, submodules, "-z", *paths)
+        if rows is None:
+            return None
+        # Each row starts with two status letters and a space. The earlier name of a renamed file follows as its own
+        # row. A file can have two rows, deleted and not in Git.
+        listed = iter(rows)
+        return len({(row[3:], next(listed) if b"R" in row[:2] else None)[0] for row in listed})
     commit = _flag_value(review_args, "--base-commit")
     if commit is not None:
         commit = _resolve_base_commit(checkout, commit)
@@ -578,17 +590,17 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
         commit = _resolve_base_commit(checkout, base) or _resolve_base_commit(checkout, f"origin/{base}")
     if commit is None:
         return None
-    diff = ["diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", submodules, "-z", commit]
+    diff = ["diff", "--name-only", "--find-renames", "--no-ext-diff", "--no-textconv", submodules, "-z", commit]
     if "--committed" in review_args or scope == "committed":
         names = _git_names(checkout, *diff, "HEAD", *paths)
         return None if names is None else len(names)
     # Without a scope, CodeRabbit reviews local edits together with the commits.
     names = _git_names(checkout, *diff, *paths)
-    new = _git_names(checkout, "ls-files", "--others", "--exclude-standard", "-z", *paths) if untracked else set()
-    return None if names is None or new is None else len(names | new)
+    new = _git_names(checkout, "ls-files", "--others", "--exclude-standard", "-z", *paths) if untracked else []
+    return None if names is None or new is None else len({*names, *new})
 
 
-def _git_names(repo: Path, *args: str) -> set[bytes] | None:
+def _git_names(repo: Path, *args: str) -> list[bytes] | None:
     """What a Git command that reads working files lists with -z. A name can hold any other character."""
     try:
         proc = subprocess.run(
@@ -600,7 +612,7 @@ def _git_names(repo: Path, *args: str) -> set[bytes] | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    return set(proc.stdout.split(b"\0")) - {b""}
+    return proc.stdout.split(b"\0")[:-1]
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
@@ -1422,6 +1434,10 @@ def _run_review(
                             cancellation,
                             "The checkout or its base changed before launch. Retry. No quota was used.",
                         )
+                    # A Stop pressed during those Git calls found no container to stop.
+                    with state.transition():
+                        ready = not state.cancel_requested(request_id)
+                if ready:
                     with (
                         docker.measure_container(docker_context, f"fluffle-{request_id}")
                         if plan
