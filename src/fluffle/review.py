@@ -646,8 +646,8 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
     directory = _flag_value(review_args, "--dir")
     if directory is None and "--dir" not in review_args:
         return repo, None
-    if not directory:
-        return None, "Pass a folder after --dir."
+    if not directory or (directory.startswith("-") and f"--dir={directory}" not in review_args):
+        return None, "Pass a folder after --dir. If its name starts with a dash, use --dir=NAME."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
     mount = PurePosixPath("/repo")
@@ -655,11 +655,12 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         relative = (mount / directory).relative_to(mount)
         selected = repo.joinpath(*relative.parts).resolve()
         selected.relative_to(repo.resolve())
+        # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
+        steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
+        exists = all(step.is_dir() for step in (*steps, selected))
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
-    # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
-    steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
-    if not all(step.is_dir() for step in (*steps, selected)):
+    if not exists:
         return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
     return selected, None
 
