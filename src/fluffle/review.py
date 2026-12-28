@@ -114,15 +114,22 @@ def _is_link(path: str) -> bool:
     return stat.S_ISLNK(found.st_mode) or getattr(found, "st_reparse_tag", 0) == _WINDOWS_JUNCTION
 
 
+def _open_ref(path: str, flags: int) -> int:
+    # A file can become a FIFO or a link between the directory walk and open.
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+
+
 def _leaves_refs(path: str) -> bool:
     """True for a symbolic ref that names something outside refs/, which Git would look up anywhere in its directory."""
     if not os.path.isfile(path):
         return False  # a socket, such as the one of Git's file monitor, or a file that Git removed meanwhile
     try:
-        stream = open(path, "rb")
+        stream = open(path, "rb", opener=_open_ref)
     except FileNotFoundError:
         return False  # Git removed it between the file check and open.
     with stream as ref:
+        if not stat.S_ISREG(os.fstat(ref.fileno()).st_mode):
+            return True
         if ref.read(4) != b"ref:":
             return False
         target = ref.read(_LONGEST_REF + 1)
@@ -164,10 +171,13 @@ def _borrows_history(gitdir: Path) -> bool:
             folders[:] = [name for name in folders if name not in _LINKS_ALLOWED]
             files = [name for name in files if name not in _LINKS_ALLOWED]
         inside = Path(folder).relative_to(gitdir).parts
+        linked_head = False
         for name in (*folders, *files):
             path = os.path.join(folder, name)
-            if _is_link(path) and not (top and name == "HEAD" and _names_a_branch(os.readlink(path))):
-                return True
+            if _is_link(path):
+                if not (top and name == "HEAD" and _names_a_branch(os.readlink(path))):
+                    return True
+                linked_head = True  # Its target is checked under refs/. Do not follow the link when reading files.
         # A linked worktree keeps refs of its own in worktrees/NAME. Other folders hold data, such as saved conflict
         # resolutions, that no ref can name, because every symbolic ref must stay in refs/. Some disks ignore case.
         inside = tuple(part.casefold() for part in inside)
@@ -175,6 +185,8 @@ def _borrows_history(gitdir: Path) -> bool:
         if place and place[0] != "refs":
             continue
         for name in files:
+            if linked_head and name == "HEAD":
+                continue
             text = not place and (name.endswith("MSG") or name in _FREE_TEXT)  # such as COMMIT_EDITMSG
             if not text and _leaves_refs(os.path.join(folder, name)):
                 return True

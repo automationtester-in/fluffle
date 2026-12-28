@@ -1134,6 +1134,26 @@ class ReviewHelperTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 review._refuse_unreadable(PermissionError())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX FIFOs and no-follow opens")
+    def test_ref_replaced_by_fifo_or_symlink_is_refused_before_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scratch"
+            os.mkfifo(path)
+            real_open = os.open
+
+            def checked_open(name, flags):
+                self.assertTrue(flags & os.O_NONBLOCK)  # never let a regression hang this test
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                return real_open(name, flags)
+
+            with mock.patch.object(os.path, "isfile", return_value=True), mock.patch.object(os, "open", checked_open):
+                self.assertTrue(review._leaves_refs(str(path)))
+                path.unlink()
+                path.symlink_to("missing")
+                with self.assertRaises(OSError) as error:
+                    review._leaves_refs(str(path))
+                self.assertEqual(error.exception.errno, errno.ELOOP)
+
     def test_a_windows_junction_counts_as_a_link(self) -> None:
         for tag, expected in ((0xA0000003, True), (0, False)):
             found = mock.Mock(st_mode=stat.S_IFDIR, st_reparse_tag=tag)
