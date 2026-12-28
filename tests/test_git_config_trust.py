@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import os
+import shlex
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -43,6 +45,95 @@ class GitConfigOverrideTests(unittest.TestCase):
         self.assertEqual(env["GIT_CONFIG_COUNT"], "2")
         self.assertEqual(env["GIT_CONFIG_KEY_0"], "safe.directory")
         self.assertEqual((env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]), ("core.fsmonitor", "false"))
+
+    @unittest.skipIf(os.name == "nt", "the test transport is a shell script")
+    def test_a_checkout_cannot_open_a_transport_by_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, marker = Path(tmp) / "repo", Path(tmp) / "ran"
+            environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, env=environment)
+            script = Path(tmp) / "transport"
+            script.write_text(f"#!/bin/sh\n: > {shlex.quote(str(marker))}\n", encoding="utf-8")
+            script.chmod(0o700)
+            with (repo / ".git" / "config").open("a", encoding="utf-8") as config:
+                config.write('[protocol "ext"]\n\tallow = always\n')
+            command = ["git", "-C", str(repo), "ls-remote", f"ext::{str(script).replace('%', '%%').replace(' ', '% ')}"]
+            open_again = {k: v for k, v in environment.items() if k != "GIT_ALLOW_PROTOCOL"}
+            subprocess.run(command, capture_output=True, env=open_again, timeout=30)
+            self.assertTrue(marker.exists())  # what the checkout could do without the closed list
+            marker.unlink()
+            refused = subprocess.run(command, capture_output=True, text=True, env=environment, timeout=30)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertFalse(marker.exists())
+
+    def test_a_pack_index_cannot_name_a_pack_of_another_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+            for part in ("AUTHOR", "COMMITTER"):
+                environment |= {f"GIT_{part}_NAME": "A", f"GIT_{part}_EMAIL": "a@example.com"}
+
+            def git(repo: Path, *args: str, env: dict[str, str] = environment) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+
+            other, repo = Path(tmp) / "v", Path(tmp) / "repo"
+            for folder in (other, repo):
+                folder.mkdir()
+                git(folder, "init", "-q")
+            git(other, "commit", "-q", "--allow-empty", "-m", "private")
+            secret = git(other, "rev-parse", "HEAD").stdout.strip()
+            git(other, "repack", "-q", "-a", "-d")
+            theirs, ours = (folder / ".git" / "objects" / "pack" for folder in (other, repo))
+            pack = next(theirs.glob("*.pack"))
+            for suffix in (".pack", ".idx"):
+                shutil.copyfile(pack.with_suffix(suffix), ours / f"{pack.stem}{suffix}")
+            git(repo, "multi-pack-index", "write")
+            # Replace the pack's name in the index by a path of the same length that leads to the other repository.
+            name = f"{pack.stem}.idx"
+            path = "../../../../v/.git/objects/pack/"
+            short = "p" * (len(name) - len(path) - len(".idx"))
+            index = ours / "multi-pack-index"
+            index.chmod(0o600)
+            index.write_bytes(index.read_bytes().replace(name.encode(), f"{path}{short}.idx".encode()))
+            for suffix in (".pack", ".idx"):
+                (ours / f"{pack.stem}{suffix}").unlink()
+                pack.with_suffix(suffix).rename(theirs / f"{short}{suffix}")
+            weaker = gitenv.with_git_config(environment, [("core.multiPackIndex", "true")])
+            self.assertIn("private", git(repo, "cat-file", "-p", secret, env=weaker).stdout)  # what Git would do
+            self.assertNotEqual(git(repo, "cat-file", "-p", secret).returncode, 0)
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow these names")
+    def test_a_path_in_a_list_for_git_stays_one_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            environment = gitenv.harden({k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+
+            def git(repo: Path, *args: str, env: dict[str, str] = environment) -> subprocess.CompletedProcess:
+                return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+
+            def blob(repo: Path, text: str) -> str:
+                repo.mkdir(parents=True)
+                git(repo, "init", "-q")
+                (repo / "file").write_text(text, encoding="utf-8")
+                return git(repo, "hash-object", "-w", "file").stdout.strip()
+
+            secret = blob(root / "other", "private")
+            reader = root / "reader"
+            blob(reader, "nothing")
+            other = root / "other" / ".git" / "objects"
+            # Read as a list, each name also gives the other repository's folder as an entry of its own.
+            for number, name in enumerate((f"a\n{other}\n", f"b:{other}:", 'say "hi" \\ Zoë \r')):
+                with self.subTest(name):
+                    repo = root / f"{number}{name}" / "repo"
+                    own = blob(repo, f"own {number}")
+                    objects = gitenv.git_path(repo, "objects", environment)
+                    self.assertTrue(os.path.samefile(objects, repo / ".git" / "objects"))
+                    quoted = gitenv.quoted_git_path(objects)
+                    listed = {**environment, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoted}
+                    alternates = reader / ".git" / "objects" / "info" / "alternates"
+                    for env, content in ((listed, b""), (environment, os.fsencode(quoted) + b"\n")):
+                        alternates.write_bytes(content)
+                        self.assertEqual(git(reader, "cat-file", "-p", own, env=env).stdout, f"own {number}")
+                        self.assertNotEqual(git(reader, "cat-file", "-p", secret, env=env).returncode, 0)
 
     def test_an_unusable_inherited_count_starts_over(self) -> None:
         for count in ("bogus", "-3", ""):
@@ -331,6 +422,67 @@ class HostileSubmoduleTests(unittest.TestCase):
     def test_drivers_come_from_every_submodule(self) -> None:
         drivers = gitenv.untrusted_filter_drivers(self.repo, gitenv.git_checkout_environment())
         self.assertEqual(sorted(drivers), sorted(self.NAMES))
+
+    def test_every_submodule_must_own_its_metadata(self) -> None:
+        def admitted() -> review.MetadataAdmission:
+            return review.admit_metadata(self.repo, self.ws.root)
+
+        first = admitted()
+        self.assertTrue(first.usable)
+        self.assertEqual([len(found.submodules) for found in first.submodules], [1, 0])  # absorbed/deep, embedded
+        self.assertEqual(admitted(), first)
+        private = self.ws.root / "private"
+        private.mkdir()
+        self.git(private, "init", "-q")
+        self.git(private, "commit", "-q", "--allow-empty", "-m", "private")
+        for folder in ("embedded", "absorbed/deep"):
+            with self.subTest(folder):
+                dot_git, kept = self.repo / folder / ".git", self.ws.base / "kept"
+                dot_git.rename(kept)
+                dot_git.write_text(f"gitdir: {private / '.git'}\n", encoding="utf-8")
+                self.assertFalse(admitted().usable)
+                dot_git.unlink()
+                kept.rename(dot_git)
+        # A linked Git directory of a submodule is checked where it is, and a pipe there cannot hold Fluffle up.
+        store = self.repo / ".git" / "modules" / "absorbed"
+        store.rename(self.ws.base / "linked-store")
+        store.symlink_to(self.ws.base / "linked-store", target_is_directory=True)
+        head = self.ws.base / "linked-store" / "HEAD"
+        head.rename(self.ws.base / "kept")
+        os.mkfifo(head)
+        run = subprocess.run
+        with mock.patch.object(subprocess, "run", side_effect=lambda *args, **kw: run(*args, **{**kw, "timeout": 2})):
+            self.assertFalse(admitted().usable)
+        head.unlink()
+        (self.ws.base / "kept").rename(head)
+        store.unlink()
+        (self.ws.base / "linked-store").rename(store)
+        self.assertEqual(admitted(), first)
+        # The same repository in another folder is a change that a launch must notice.
+        shutil.copytree(self.repo / "embedded" / ".git", self.ws.base / "twin")
+        (self.repo / "embedded" / ".git").rename(self.ws.base / "first")
+        (self.ws.base / "twin").rename(self.repo / "embedded" / ".git")
+        self.assertTrue(admitted().usable)
+        self.assertNotEqual(admitted(), first)
+        # A submodule folder reached through a link could be any folder on the host.
+        (self.repo / "embedded").rename(self.ws.root / "moved")
+        (self.repo / "embedded").symlink_to(self.ws.root / "moved", target_is_directory=True)
+        self.assertFalse(admitted().usable)
+
+    def test_a_linked_worktree_keeps_its_submodules_when_the_main_checkout_is_outside_the_root(self) -> None:
+        root = self.ws.base / "only-worktrees"
+        root.mkdir()
+        tree = root / "tree"
+        self.git(self.repo, "worktree", "add", "-q", str(tree))
+        self.git(tree, "submodule", "update", "--init", "--recursive", "-q", "absorbed")
+        found = review.admit_metadata(tree, root)
+        self.assertTrue(found.usable)
+        self.assertEqual([len(one.submodules) for one in found.submodules], [1])
+        for name in ("absorbed", "absorbed/deep"):
+            self.assertEqual(review._selected_checkout(tree, found, ["--dir", name]), tree.resolve() / name)
+        # Another repository's submodule store outside the root stays refused.
+        (tree / "absorbed" / ".git").write_text(f"gitdir: {self.repo / '.git/modules/absorbed'}\n", encoding="utf-8")
+        self.assertFalse(review.admit_metadata(tree, root).usable)
 
     def test_review_file_count_runs_nothing(self) -> None:
         self.assertIsNotNone(review.changed_file_count(self.repo, ["--uncommitted"]))

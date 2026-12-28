@@ -28,10 +28,13 @@ HARDENED_GIT_CONFIG: tuple[tuple[str, str], ...] = (
     ("core.pager", "cat"),
     ("core.askPass", ""),
     ("credential.helper", ""),
-    # Host Git calls never contact a remote, so no transport, proxy, or SSH command can start.
+    # Host Git calls never contact a remote, so no transport, proxy, or SSH command can start. A more specific
+    # protocol.<name>.allow would win over this one, so GIT_ALLOW_PROTOCOL below closes every protocol by name.
     ("protocol.allow", "never"),
     ("gc.auto", "0"),
     ("maintenance.auto", "false"),
+    # Git does not check the pack names in this index, so it could name a pack of another repository.
+    ("core.multiPackIndex", "false"),
     # Fluffle never signs or checks signatures, so `log.showSignature` and signing settings start no program.
     ("log.showSignature", "false"),
     ("gpg.program", "false"),
@@ -42,7 +45,8 @@ HARDENED_GIT_CONFIG: tuple[tuple[str, str], ...] = (
     # Commands that honour this never enter submodules. `status` and `add` still do; see untrusted_filter_drivers.
     ("submodule.recurse", "false"),
 )
-HARDENED_GIT_ENVIRONMENT = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
+# An empty GIT_ALLOW_PROTOCOL allows no transport and makes Git ignore every protocol setting.
+HARDENED_GIT_ENVIRONMENT = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 # Configuration scopes that come from the checkout rather than from the person running Fluffle.
 UNTRUSTED_SCOPES = frozenset({"local", "worktree"})
 
@@ -81,6 +85,18 @@ def git_version() -> tuple[int, int] | None:
 
 def _run_git(args: list[str], env: Mapping[str, str]) -> bytes:
     return subprocess.run(args, capture_output=True, check=True, timeout=60, env=dict(env)).stdout
+
+
+def git_path(repo: Path, name: str, env: Mapping[str, str]) -> str:
+    """Where Git keeps this file or folder of a repository, exactly: a path can hold spaces and any character."""
+    command = ["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-path", name]
+    return os.fsdecode(_run_git(command, env).removesuffix(b"\n"))
+
+
+def quoted_git_path(path: str) -> str:
+    """A path as one entry of a list that Git reads, where a line end or a separator would start another entry."""
+    escaped = path.replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + re.sub(r"[\x00-\x1f\x7f]", lambda found: f"\\{ord(found[0]):03o}", escaped) + '"'
 
 
 def _filter_config(git: list[str], env: Mapping[str, str], *options: str) -> list[tuple[str, str]]:
@@ -229,3 +245,8 @@ def git_checkout_environment(repo: Path | None = None) -> dict[str, str]:
     return with_git_config(
         env, [setting for driver, keys in drivers.items() for setting in _filter_overrides(driver, keys, trusted)]
     )
+
+
+def populated_submodules(repo: Path) -> list[Path]:
+    """Working folders of the submodules Git would enter from this checkout, read with the hardened environment."""
+    return _populated_submodules(["git", "-C", str(repo)], env=git_checkout_environment())

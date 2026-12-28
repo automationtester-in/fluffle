@@ -21,7 +21,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fluffle import onboard
 from fluffle.config import ConfigError
-from fluffle.gitenv import MINIMUM_GIT_TEXT, git_checkout_environment, harden
+from fluffle.gitenv import MINIMUM_GIT_TEXT, git_checkout_environment, git_path, harden, quoted_git_path
 from fluffle.state import State, ensure_private_dir, file_lock, process_started, restrict, utc_iso
 
 T = TypeVar("T")
@@ -81,6 +81,13 @@ def _git(repo: Path, *args: str, check: bool = True, environment: dict[str, str]
             detail = detail.decode(errors="replace")
         raise ConfigError(f"could not read repository for review request: {(detail or '').strip() or exc}") from None
     return result.stdout
+
+
+def _git_path(repo: Path, name: str) -> str:
+    try:
+        return git_path(repo, name, git_checkout_environment())
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ConfigError(f"could not read repository for review request: {exc}") from None
 
 
 def _working_file_environment(repo: Path) -> dict[str, str]:
@@ -159,7 +166,7 @@ def _resolve_commit(repo: Path, ref: str) -> str:
 def _shallow_boundary(repo: Path) -> str:
     if _git(repo, "rev-parse", "--is-shallow-repository").strip() != "true":
         return ""
-    shallow_path = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "shallow").strip()
+    shallow_path = _git_path(repo, "shallow")
     try:
         return Path(shallow_path).read_bytes().decode("ascii")
     except OSError as exc:
@@ -168,7 +175,7 @@ def _shallow_boundary(repo: Path) -> str:
 
 def _index_stamp(repo: Path) -> tuple[int, int, int]:
     """Detect a Git index replacement, including a checkout that returns to its original HEAD."""
-    path = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").rstrip("\r\n")
+    path = _git_path(repo, "index")
     try:
         info = Path(path).stat()
     except OSError as exc:
@@ -307,8 +314,12 @@ class RequestStore:
         include_untracked: bool = False,
         profiles: tuple[str, ...] | list[str] = (),
         github_account: str | None = None,
+        still_admitted: Callable[[], bool] = lambda: True,
     ) -> tuple[dict, list[dict]]:
-        """Save a request and return it with the attempt rows it was saved with."""
+        """Save a request and return it with the attempt rows it was saved with.
+
+        `still_admitted` is asked after the last read: if the checkout's Git metadata was swapped, nothing is saved.
+        """
         if len(set(profiles)) != len(profiles):
             raise ConfigError("Choose each profile only once.")
         repo = Path(repo).resolve()
@@ -391,6 +402,8 @@ class RequestStore:
                 raise ConfigError("Local changes moved while saving the request. Start the request again.")
             if _shallow_boundary(repo) != shallow:
                 raise ConfigError("The shallow checkout changed while saving the request. Start the request again.")
+            if not still_admitted():
+                raise ConfigError("The checkout's Git metadata changed while saving, so no request was saved.")
             target.rename(self.records / request_id)
         return _public(row), runs
 
@@ -454,13 +467,13 @@ class RequestStore:
 
     def _capture_patch(self, repo: Path, head: str, include_untracked: bool) -> bytes:
         with tempfile.TemporaryDirectory(prefix="fluffle-index-") as index_dir:
-            source = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
+            source = _git_path(repo, "index")
             index = Path(index_dir) / "index"
             objects = Path(index_dir) / "objects"
             info = objects / "info"
             info.mkdir(parents=True)
-            source_objects = _git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip("\r\n")
-            (info / "alternates").write_bytes(f"{source_objects}\n".encode())
+            source_objects = quoted_git_path(_git_path(repo, "objects"))
+            (info / "alternates").write_bytes(os.fsencode(source_objects) + b"\n")
             env = {
                 # `add` rereads working files; disable the checkout's own filter commands.
                 **_working_file_environment(repo),
@@ -477,6 +490,10 @@ class RequestStore:
                     timeout=120,
                     input=input,
                 ).stdout
+
+            def gitlink_paths() -> set[bytes]:
+                entries = indexed("ls-files", "--stage", "-z").split(b"\0")
+                return {entry.partition(b"\t")[2] for entry in entries if entry.startswith(b"160000 ")}
 
             def staged_gitlinks() -> list[bytes]:
                 entries = {
@@ -509,23 +526,15 @@ class RequestStore:
                             "or assume-unchanged flags before saving local edits."
                         )
                 gitlinks = staged_gitlinks()
+                # Admission checked the submodules in this index. Any other repository that Git picks up from the
+                # working tree could be one from elsewhere on the host.
+                admitted = gitlink_paths()
                 indexed("add", "-A" if include_untracked else "-u", "--", ".")
-                if include_untracked:
-                    committed_paths = {
-                        entry.partition(b"\t")[2]
-                        for entry in indexed("ls-tree", "-r", "-z", head).split(b"\0")
-                        if entry.startswith(b"160000 ")
-                    }
-                    added_gitlinks = {
-                        entry.partition(b"\t")[2]
-                        for entry in staged_gitlinks()
-                        if entry.partition(b"\t")[2] not in committed_paths
-                    }
-                    if added_gitlinks:
-                        raise ConfigError(
-                            "Cannot include an untracked nested Git repository in a review request. "
-                            "Commit it separately or add its contents as regular files."
-                        )
+                if gitlink_paths() - admitted:
+                    raise ConfigError(
+                        "Cannot include an untracked nested Git repository in a review request. "
+                        "Commit it separately or add its contents as regular files."
+                    )
                 if gitlinks:
                     indexed("update-index", "-z", "--index-info", input=b"\0".join(gitlinks) + b"\0")
                 return indexed(

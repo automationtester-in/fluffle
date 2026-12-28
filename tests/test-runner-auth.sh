@@ -29,6 +29,8 @@ case "$1" in
       printf 'review\n' >> "$TEST_REVIEW_LOG"
     fi
     if [[ "${TEST_GIT_PROBE:-0}" == 1 ]]; then
+      [[ "$GIT_NO_LAZY_FETCH" == 1 && "$GIT_ALLOW_PROTOCOL" == "" ]]
+      [[ "$(git -C /repo config protocol.allow)" == never ]]
       # Stand in for the Git commands CodeRabbit runs in the checkout.
       git -C /repo status --porcelain >/dev/null </dev/null
       git -C /repo diff >/dev/null </dev/null
@@ -38,6 +40,9 @@ case "$1" in
     shift
     case "$*" in
       "--api-key synthetic-value"|"--api-key=synthetic-value") echo "inline key received" ;;
+      "--dir nested"|"--dir /repo/nested")
+        [[ "${TEST_NESTED_DIR:-0}" == 1 ]]
+        echo "nested review of $2" ;;
       "") [[ "${TEST_SIGNED_IN:-0}" == 1 ]] && echo "stored login used" ;;
       *) exit 64 ;;
     esac
@@ -170,6 +175,19 @@ test "$rc" -eq 77
 grep -Fx 'The checkout moved after Fluffle pinned the local review base. No review was started; retry the review.' <<<"$output"
 test "$(wc -l < "$TEST_REVIEW_LOG")" -eq "$review_count"
 test "$(wc -l < /reviews/.ledger)" -eq "$ledger_count"
+
+# A submodule selected with --dir is compared with its own HEAD.
+git init --quiet /repo/nested
+git -C /repo/nested -c user.name=synthetic -c user.email=synthetic@example.com commit --quiet --allow-empty -m nested
+nested_head=$(git -C /repo/nested rev-parse HEAD)
+for nested_dir in nested /repo/nested; do
+  output=$(FLUFFLE_ADVISORY_LIMIT=1 FLUFFLE_PINNED_HEAD="$nested_head" TEST_NESTED_DIR=1 REQUEST_ID=pinned-nested "$runner" review --dir "$nested_dir" 2>&1)
+  grep -Fx "nested review of $nested_dir" <<<"$output"
+done
+rc=0
+output=$(FLUFFLE_ADVISORY_LIMIT=1 FLUFFLE_PINNED_HEAD="$pinned_head" REQUEST_ID=pinned-nested-moved "$runner" review --dir nested 2>&1) || rc=$?
+test "$rc" -eq 77
+rm -rf /repo/nested
 
 # Fluffle mounts the key as a read-only file; the runner hands it to CodeRabbit without a stored login.
 unset TEST_SIGNED_IN

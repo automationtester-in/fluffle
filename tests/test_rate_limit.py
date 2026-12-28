@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from fluffle import cli, docker, review
+from fluffle import state as state_module
 from tests.support import Workspace
 from tests.test_review_docker import Fixture
 
@@ -73,7 +74,39 @@ class RateLimitParsingTests(unittest.TestCase):
         ):
             state.record_provider_limit("team-a", None, None)
         self.assertIn("could not save CodeRabbit's limit for team-a", err.getvalue())
-        self.assertFalse(state.provider_limit_path("team-a").with_suffix(".tmp").exists())
+        self.assertEqual(list(state.review_dir("team-a").glob(".*.tmp")), [])
+
+    @unittest.skipIf(os.name == "nt", "Windows does not replace a file that is open")
+    def test_a_ledger_replaced_while_it_is_opened_is_read_again(self) -> None:
+        ledger = self.ws.state.review_dir("team-a") / ".ledger"
+        ledger.write_text("100 run\n", encoding="utf-8")
+        fresh = ledger.with_name("fresh")
+        fresh.write_text("100 run\n200 run\n", encoding="utf-8")
+        opener = state_module._open_without_links
+
+        def replaced(path: str, flags: int) -> int:
+            if fresh.exists():
+                fresh.replace(ledger)
+            return opener(path, flags)
+
+        with mock.patch.object(state_module, "_open_without_links", side_effect=replaced):
+            self.assertEqual(self.ws.state.ledger_stamps("team-a"), [100, 200])
+
+    @unittest.skipIf(os.name == "nt", "links on Windows need extra rights")
+    def test_links_left_in_the_report_folder_reach_no_other_file(self) -> None:
+        state = self.ws.state
+        other = self.ws.base / "other.json"
+        other.write_text('{"included": 7}', encoding="utf-8")
+        path = state.provider_limit_path("team-a")
+        path.with_suffix(".tmp").symlink_to(other)
+        path.symlink_to(other)
+        self.assertIsNone(state.provider_limit("team-a"))
+        state.record_provider_limit("team-a", 1000.0, 3)
+        self.assertEqual(state.provider_limit("team-a")["included"], 3)
+        self.assertEqual(other.read_text(encoding="utf-8"), '{"included": 7}')
+        other.write_text("9999999999 run\n", encoding="utf-8")
+        (state.review_dir("team-a") / ".ledger").symlink_to(other)
+        self.assertEqual(state.ledger_stamps("team-a"), [])
 
 
 class RateLimitedReviewTests(unittest.TestCase):

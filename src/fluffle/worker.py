@@ -23,7 +23,16 @@ from typing import Any
 from fluffle import docker
 from fluffle.config import ConfigError, check_profile_name
 from fluffle.request_store import RequestStore, valid_branch, validate_request_id
-from fluffle.state import State, ensure_private_dir, file_lock, pid_alive, process_started, restrict, utc_iso
+from fluffle.state import (
+    State,
+    ensure_private_dir,
+    file_lock,
+    open_regular,
+    pid_alive,
+    process_started,
+    restrict,
+    utc_iso,
+)
 
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -529,15 +538,15 @@ class WorkerService:
         }
         total = 0
         for name, path in artifact_paths.items():
-            if path.is_file():
-                with path.open("rb") as artifact:
+            try:
+                with open_regular(path) as artifact:
                     content = artifact.read(_MAX_FETCH_BYTES - total + 1)
-                if len(content) > _MAX_FETCH_BYTES - total:
-                    raise ConfigError(
-                        "A worker artifact exceeds the safe transfer limit; retrieve it from worker storage."
-                    )
-                total += len(content)
-                result["artifacts"][name] = base64.b64encode(content).decode("ascii")
+            except FileNotFoundError:
+                continue
+            if len(content) > _MAX_FETCH_BYTES - total:
+                raise ConfigError("A worker artifact exceeds the safe transfer limit; retrieve it from worker storage.")
+            total += len(content)
+            result["artifacts"][name] = base64.b64encode(content).decode("ascii")
         return result
 
     def _load_job(self, run_id: str) -> dict[str, Any]:

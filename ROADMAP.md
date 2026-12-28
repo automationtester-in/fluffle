@@ -330,5 +330,7 @@ the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which
 - Per-repository defaults for scope, base branch, and profiles.
 - Complete the [remote Docker worker pilot](docs/REMOTE-EXECUTION.md) with live two-profile
   acceptance. Evaluate k3s Jobs after the worker contract passes disconnect and recovery checks.
+- Live reviews of local edits in a linked worktree with an initialized submodule: make the submodule's
+  relative Git paths lead to its Git directory inside the runner.
 - Keep cubic as a commercial fallback; evaluate other providers after two-provider
   comparisons work.

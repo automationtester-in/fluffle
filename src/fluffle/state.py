@@ -33,6 +33,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 WINDOW_SECONDS = 3600
 RUNS_HEADER = [
@@ -209,6 +210,34 @@ def _lock_file_descriptor(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def _open_without_links(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+
+def open_regular(path: Path) -> BinaryIO:
+    """Open a file that a review's container could have written. Anything but a regular file counts as missing.
+
+    A container can write its profile's report folder, so a link there must not reach another file on the host.
+    It also replaces the ledger there at the start of a review, so look again when the file is not the one just seen.
+    """
+    missing = FileNotFoundError(errno.ENOENT, "not a regular file", str(path))
+    for _attempt in range(10):
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            break
+        try:
+            stream = open(path, "rb", opener=_open_without_links)
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):  # it turned into a link after lstat
+                raise missing from exc
+            raise
+        opened = os.fstat(stream.fileno())
+        if stat.S_ISREG(opened.st_mode) and os.path.samestat(before, opened):
+            return stream
+        stream.close()
+    raise missing
+
+
 @contextmanager
 def file_lock(path: Path, timeout: float = 10.0) -> Iterator[None]:
     """Hold an exclusive OS lock on a stable file until its descriptor closes."""
@@ -340,10 +369,11 @@ class State:
     def record_provider_limit(self, profile: str, reset_at: float | None, included: int | None) -> None:
         """Remember CodeRabbit's own plan limit and when it resets, as CodeRabbit last reported them."""
         path = self.provider_limit_path(profile)
-        tmp = path.with_suffix(".tmp")
+        # A review's container can write this folder. A new file cannot be a link it left to another file.
+        tmp = path.with_suffix(f".{secrets.token_hex(8)}.tmp")
         try:
             ensure_private_dir(path.parent)
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump({"reset_at": reset_at, "included": included, "seen_at": time.time()}, stream)
             os.replace(tmp, path)
@@ -353,7 +383,8 @@ class State:
 
     def provider_limit(self, profile: str) -> dict | None:
         try:
-            value = json.loads(self.provider_limit_path(profile).read_text(encoding="utf-8"))
+            with open_regular(self.provider_limit_path(profile)) as stream:
+                value = json.load(stream)
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) else None
@@ -378,7 +409,8 @@ class State:
 
     def ledger_stamps(self, profile: str) -> list[int]:
         try:
-            text = (self.review_dir(profile) / ".ledger").read_text(encoding="utf-8")
+            with open_regular(self.review_dir(profile) / ".ledger") as stream:
+                text = stream.read().decode("utf-8")
         except FileNotFoundError:
             return []
         stamps = []

@@ -81,6 +81,7 @@ harden_git() {
   add_git_config core.sshCommand ssh
   add_git_config credential.helper ''
   add_git_config gc.auto 0
+  add_git_config core.multiPackIndex false
   add_git_config maintenance.auto false
   # Nothing here signs or checks signatures, so a signature in `git log` starts no program.
   add_git_config log.showSignature false
@@ -90,7 +91,8 @@ harden_git() {
   add_git_config commit.gpgSign false
   add_git_config tag.gpgSign false
   add_git_config submodule.recurse false
-  export GIT_TERMINAL_PROMPT=0
+  add_git_config protocol.allow never
+  export GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=''
   # Without a /repo folder there is no checkout config to read.
   [[ -d /repo ]] || return 0
   disable_checkout_drivers -C /repo
@@ -184,8 +186,17 @@ if (( count >= limit )); then
 fi
 
 cd /repo
+# --dir can select a submodule, which has a HEAD of its own.
+checkout_dir=.
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --dir) checkout_dir="${args[i+1]:-.}"; break ;;
+    --dir=*) checkout_dir="${args[i]#--dir=}"; break ;;
+  esac
+done
 if [[ -n "${FLUFFLE_PINNED_HEAD:-}" ]]; then
-  current_head=$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+  current_head=$(git -C "$checkout_dir" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
   if [[ "$current_head" != "$FLUFFLE_PINNED_HEAD" ]]; then
     echo "The checkout moved after Fluffle pinned the local review base. No review was started; retry the review." >&2
     exit 77
@@ -245,14 +256,6 @@ timestamp=$(date +%Y%m%d-%H%M%S%N)
 request_id="${REQUEST_ID:-${timestamp}-$$}"
 output="/reviews/${request_id}.txt"
 # Observe the checkout as close as possible to the CLI invocation.
-checkout_dir=.
-args=("$@")
-for ((i=0; i<${#args[@]}; i++)); do
-  case "${args[i]}" in
-    --dir) checkout_dir="${args[i+1]:-.}"; break ;;
-    --dir=*) checkout_dir="${args[i]#--dir=}"; break ;;
-  esac
-done
 checkout=$(git -C "$checkout_dir" symbolic-ref --quiet --short HEAD 2>/dev/null ||
   git -C "$checkout_dir" rev-parse --short HEAD 2>/dev/null || printf 'UNKNOWN')
 version=$(coderabbit --version 2>/dev/null || true)

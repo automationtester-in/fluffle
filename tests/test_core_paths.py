@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import json
 import os
+import shutil
+import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -762,7 +766,18 @@ class ReviewHelperTests(unittest.TestCase):
             (wt / ".git").write_text(f"gitdir: {main_git / 'worktrees' / 'wt'}\n", encoding="utf-8")
             (main_git / "worktrees" / "wt" / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
             (main_git / "worktrees" / "wt" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            self.assertEqual(review.git_common_dir(wt, base), main_git.resolve())
+            before = review.admit_metadata(wt, base)
+            admin = main_git / "worktrees" / "wt"
+            saved = admin.rename(base / "saved")
+            shutil.copytree(saved, admin)
+            after = review.admit_metadata(wt, base)
+            self.assertTrue(after.usable)
+            self.assertEqual(before.identity, after.identity)
+            self.assertNotEqual(before, after)
+            with mock.patch.object(Path, "open", side_effect=OSError) as read:
+                self.assertFalse(review.admit_metadata(wt, base).usable)
+                read.assert_called_once()
 
     def test_worktree_without_commondir_is_not_usable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -773,8 +788,8 @@ class ReviewHelperTests(unittest.TestCase):
             (gitdir / "gitdir").write_text(f"{base / '.git'}\n", encoding="utf-8")
             (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             # Git cannot use this admin directory without commondir, so it must not be mounted or admitted.
-            self.assertIsNone(review.git_common_dir(base))
-            self.assertTrue(review.linked_metadata_is_broken(base))
+            self.assertIsNone(review.git_common_dir(base, base))
+            self.assertTrue(review.linked_metadata_is_broken(base, base))
 
     def test_metadata_that_does_not_link_back_is_never_mounted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -783,11 +798,11 @@ class ReviewHelperTests(unittest.TestCase):
             gitdir.mkdir()
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             # No backlink at all.
-            self.assertIsNone(review.git_common_dir(base))
+            self.assertIsNone(review.git_common_dir(base, base))
             # A backlink that names some other checkout.
             (gitdir / "gitdir").write_text(f"{base / 'elsewhere' / '.git'}\n", encoding="utf-8")
             (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            self.assertIsNone(review.git_common_dir(base))
+            self.assertIsNone(review.git_common_dir(base, base))
 
     def test_relative_backlink_is_resolved_from_the_admin_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -804,21 +819,21 @@ class ReviewHelperTests(unittest.TestCase):
             dot_git.write_text(f"gitdir: {admin}\n", encoding="utf-8")
             (admin / "gitdir").write_text(os.path.relpath(dot_git, admin) + "\n", encoding="utf-8")
             (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
-            self.assertFalse(review.linked_metadata_is_broken(wt))
+            self.assertEqual(review.git_common_dir(wt, base), main_git.resolve())
+            self.assertFalse(review.linked_metadata_is_broken(wt, base))
 
     def test_linked_metadata_is_broken_only_for_an_unmountable_pointer(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            self.assertFalse(review.linked_metadata_is_broken(base))  # no .git at all
+            self.assertFalse(review.linked_metadata_is_broken(base, base))  # no .git at all
             (base / ".git").mkdir()
-            self.assertFalse(review.linked_metadata_is_broken(base))  # an ordinary checkout
+            self.assertFalse(review.linked_metadata_is_broken(base, base))  # an ordinary checkout
             broken = base / "broken"
             broken.mkdir()
             gitdir = base / "gd"
             gitdir.mkdir()
             (broken / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
-            self.assertTrue(review.linked_metadata_is_broken(broken))
+            self.assertTrue(review.linked_metadata_is_broken(broken, base))
 
     def test_separate_git_directory_is_mounted_and_is_not_broken(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -827,23 +842,450 @@ class ReviewHelperTests(unittest.TestCase):
             (store / "objects").mkdir(parents=True)
             (store / "refs").mkdir()
             (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            (store / "config").write_text("[core]\n", encoding="utf-8")
+            (store / "config").write_text("[fluffle]\n\tcheckout = ../checkout\n", encoding="utf-8")
             checkout = base / "checkout"
             checkout.mkdir()
             (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
-            self.assertEqual(review.git_common_dir(checkout), store.resolve())
-            self.assertFalse(review.linked_metadata_is_broken(checkout))
+            self.assertEqual(review.git_common_dir(checkout, base), store.resolve())
+            self.assertFalse(review.linked_metadata_is_broken(checkout, base))
             # HEAD must be a file: a directory of that name is not a Git directory.
             (store / "HEAD").unlink()
             (store / "HEAD").mkdir()
-            self.assertIsNone(review.git_common_dir(checkout))
+            self.assertIsNone(review.git_common_dir(checkout, base))
             (store / "HEAD").rmdir()
             (store / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             # The runner receives exactly this directory, and docker mounts every extra path read-only.
-            self.assertEqual(review._extra_mounts(checkout), [store.resolve()])
-            # Git recognises a Git directory by HEAD, objects and refs alone, so a missing config is accepted too.
+            self.assertEqual(review._mounts_of(review.admit_metadata(checkout, base)), [store.resolve()])
+            # Without a config, nothing says which checkout the directory belongs to.
             (store / "config").unlink()
-            self.assertEqual(review.git_common_dir(checkout), store.resolve())
+            self.assertIsNone(review.git_common_dir(checkout, base))
+
+    def test_a_git_file_may_not_lead_to_another_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], check=True, capture_output=True, env=env)
+
+            root = base / "root"
+            checkout = root / "checkout"
+            checkout.mkdir(parents=True)
+            dot_git = checkout / ".git"
+            git("init", "-q", str(root / "other"))
+            git("init", "-q", "--bare", str(root / "mirror.git"))
+            git("init", "-q", f"--separate-git-dir={base / 'outside.git'}", str(base / "elsewhere"))
+            git("init", "-q", f"--separate-git-dir={root / 'module.git'}", str(root / "module"))
+            git("config", "--file", str(base / "outside.git" / "config"), "fluffle.checkout", str(checkout))
+            for gitdir in (root / "other" / ".git", root / "mirror.git", base / "outside.git", root / "module.git"):
+                with self.subTest(gitdir.name):
+                    dot_git.write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+                    self.assertFalse(review.admit_metadata(checkout, root).usable)
+                    self.assertTrue(review.linked_metadata_is_broken(checkout, root))
+            # Hand-made worktree metadata links back to the checkout, but its commondir names another repository.
+            forged = checkout / ".admin"
+            forged.mkdir()
+            (forged / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (forged / "gitdir").write_text(f"{dot_git}\n", encoding="utf-8")
+            (forged / "commondir").write_text(f"{root / 'other' / '.git'}\n", encoding="utf-8")
+            dot_git.write_text("gitdir: .admin\n", encoding="utf-8")
+            self.assertFalse(review.admit_metadata(checkout, root).usable)
+            # Git records no checkout for a separate directory. The person names it, and only that one may use it.
+            self.assertFalse(review.admit_metadata(root / "module", root).usable)
+            git("config", "--file", str(root / "module.git" / "config"), "fluffle.checkout", str(root / "module"))
+            self.assertTrue(review.admit_metadata(root / "module", root).usable)
+            dot_git.write_text(f"gitdir: {root / 'module.git'}\n", encoding="utf-8")
+            self.assertFalse(review.admit_metadata(checkout, root).usable)
+            # core.bare may stand in the worktree settings alone.
+            settings = root / "module.git" / "config.worktree"
+            settings.write_text("[core]\n\tbare = true\n", encoding="utf-8")
+            self.assertFalse(review.admit_metadata(root / "module", root).usable)
+            settings.unlink()
+            git("config", "--file", str(root / "module.git" / "config"), "--unset", "fluffle.checkout")
+            # A submodule's Git directory names the one checkout it belongs to.
+            git("config", "--file", str(root / "module.git" / "config"), "core.worktree", "../module")
+            dot_git.write_text(f"gitdir: {root / 'module.git'}\n", encoding="utf-8")
+            self.assertFalse(review.admit_metadata(checkout, root).usable)
+            self.assertEqual(review.git_common_dir(root / "module", root), (root / "module.git").resolve())
+
+            # A disk that ignores case accepts the root in another spelling.
+            def same(one: Path, two: Path) -> bool:
+                return str(one.resolve()).casefold() == str(two.resolve()).casefold()
+
+            with mock.patch.object(review, "_same_folder", side_effect=same):
+                self.assertTrue(review.admit_metadata(root / "module", root.with_name("ROOT")).usable)
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs extra rights")
+    def test_a_git_folder_may_not_borrow_another_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            other = root / "other" / ".git"
+            subprocess.run(["git", "init", "-q", str(other.parent)], check=True, env=env)
+
+            def checkout(name: str) -> Path:
+                subprocess.run(["git", "init", "-q", str(root / name)], check=True, env=env)
+                self.assertTrue(review.admit_metadata(root / name, root).usable)
+                return root / name / ".git"
+
+            linked = root / "linked"
+            linked.mkdir()
+            (linked / ".git").symlink_to(other, target_is_directory=True)
+            (checkout("common") / "commondir").write_text("../../other/.git\n", encoding="utf-8")
+            for name in ("objects", "refs"):
+                part = checkout(name) / name
+                part.rename(root / f"old-{name}")
+                part.symlink_to(other / name, target_is_directory=True)
+            (checkout("packed") / "packed-refs").symlink_to(other / "HEAD")
+            (checkout("branch") / "refs" / "heads" / "main").symlink_to(other / "HEAD")
+            pack = checkout("pack") / "objects" / "pack" / "pack-1.pack"
+            pack.parent.mkdir(exist_ok=True)
+            pack.symlink_to(other / "HEAD")
+            borrowed = checkout("settings") / "config"
+            borrowed.unlink()
+            borrowed.symlink_to(other / "config")
+            (checkout("dangling") / "commondir").symlink_to(root / "missing")
+            settings = checkout("files") / "config"
+            settings.write_text(settings.read_text() + "[core]\n\tworktree = ../../other\n", encoding="utf-8")
+            # Links in two steps: the first stays inside, the second leaves.
+            steps = checkout("steps")
+            (steps / "x").mkdir()
+            (steps / "x" / "v").symlink_to(other / "refs" / "heads", target_is_directory=True)
+            (steps / "refs" / "heads").rename(steps / "old-heads")
+            (steps / "refs" / "heads").symlink_to("../x", target_is_directory=True)
+            # A symbolic ref may name any file in the Git directory, also through a link that is allowed there.
+            for name, target in (("pseudo", "FOO"), ("shared", "hooks/heads/main"), ("climbs", "refs/../FOO")):
+                (checkout(name) / "refs" / "heads" / "main").write_text(f"ref: {target}\n", encoding="utf-8")
+            spelled = checkout("spelled")
+            (spelled / "refs" / "heads" / "main").write_text("ref: hooks/heads/main\n", encoding="utf-8")
+            (spelled / "refs").rename(spelled / "other-name")
+            (spelled / "other-name").rename(spelled / "REFS")  # still refs/ on a disk that ignores case
+            with (checkout("huge") / "junk").open("wb") as junk:
+                junk.write(b"ref: refs/heads/main")
+                junk.truncate(1 << 40)  # takes no space on disk, and could not be read into memory
+            # Another repository's objects or refs, named without any link.
+            (checkout("shares") / "objects" / "info" / "alternates").write_text(f"{other / 'objects'}\n")
+            for name, storage in (("stored", f"files://{other}"), ("newer", "unknown")):
+                with (checkout(name) / "config").open("a", encoding="utf-8") as settings:
+                    settings.write(f"[extensions]\n\trefStorage = {storage}\n")
+            logs = checkout("logs") / "logs"
+            logs.symlink_to(other / "logs", target_is_directory=True)
+            (checkout("named") / "refs" / "heads" / "oneMSG").write_text("ref: FOO\n", encoding="utf-8")
+            (checkout("trunk") / "trunk").symlink_to(other / "HEAD")
+            climbing = checkout("head") / "HEAD"
+            climbing.unlink()
+            climbing.symlink_to("refs/../../../other/.git/HEAD")
+            os.mkfifo(checkout("fifo") / "refs" / "heads" / "main")
+            names = "linked common objects refs packed branch pack settings dangling files fifo"
+            names += " steps pseudo shared climbs spelled huge shares stored newer logs named trunk head"
+            for name in names.split():
+                with self.subTest(name):
+                    self.assertFalse(review.admit_metadata(root / name, root).usable)
+            # A loop of links makes Path.resolve raise before Python 3.13: refused, not a crash.
+            with mock.patch.object(review, "_borrows_history", side_effect=RuntimeError("Symlink loop")):
+                self.assertFalse(review.admit_metadata(other.parent, root).usable)
+            # Shared hooks are common, and Fluffle's Git calls never run them.
+            hooks = checkout("hooks") / "hooks"
+            hooks.rename(root / "shared-hooks")
+            hooks.symlink_to(root / "shared-hooks", target_is_directory=True)
+            self.assertTrue(review.admit_metadata(root / "hooks", root).usable)
+            # Free text is not a ref, and neither is the socket of Git's file monitor.
+            (hooks.parent / "COMMIT_EDITMSG").write_text("ref: explain", encoding="utf-8")
+            (hooks.parent / "description").write_text("ref: release documentation", encoding="utf-8")
+            resolution = hooks.parent / "rr-cache" / "0a" / "postimage"
+            resolution.parent.mkdir(parents=True)
+            resolution.write_text("ref: main\n", encoding="utf-8")
+            # A socket's path may hold only about 100 characters, so bind it by its name alone.
+            with contextlib.chdir(hooks.parent), socket.socket(socket.AF_UNIX) as monitor:
+                monitor.bind("monitor.ipc")
+            self.assertTrue(review.admit_metadata(root / "hooks", root).usable)
+            # A folder that cannot be listed could hide a link that Git still opens.
+            closed = hooks.parent / "refs" / "heads"
+            closed.chmod(0o311)
+            listed = os.geteuid() == 0  # root may list every folder
+            self.assertEqual(review.admit_metadata(root / "hooks", root).usable, listed)
+            closed.chmod(0o755)
+            # A space at the end belongs to the name, both ways round.
+            spaced = checkout("other ")
+            self.assertTrue(review.admit_metadata(spaced.parent, root).usable)
+            settings = other / "config"
+            before = settings.read_text(encoding="utf-8")
+            settings.write_text(before + '[core]\n\tworktree = "../../other "\n', encoding="utf-8")
+            self.assertFalse(review.admit_metadata(other.parent, root).usable)
+            settings.write_text(before, encoding="utf-8")
+            late = subprocess.TimeoutExpired("git", 60)
+            with mock.patch.object(review.subprocess, "run", side_effect=late):
+                self.assertFalse(review.admit_metadata(other.parent, root).usable)
+            # A link that stays inside the Git folder is an old but valid way to write HEAD.
+            head = checkout("inside") / "HEAD"
+            (head.parent / "refs" / "heads" / "main").write_text("", encoding="utf-8")
+            head.unlink()
+            head.symlink_to("refs/heads/main")
+            self.assertTrue(review.admit_metadata(root / "inside", root).usable)
+            # The same rules hold for linked metadata: a worktree's own core.worktree may not name other files.
+            env |= {"GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.com"}
+            env |= {"GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com"}
+            main = str(other.parent)
+            subprocess.run(["git", "-C", main, "commit", "-q", "--allow-empty", "-m", "x"], check=True, env=env)
+            subprocess.run(["git", "-C", main, "worktree", "add", "-q", str(root / "wt")], check=True, env=env)
+            self.assertEqual(review.git_common_dir(root / "wt", root), other.resolve())
+            with mock.patch.object(review, "_git_exact", return_value=str(root / "files")):
+                self.assertFalse(review.admit_metadata(root / "wt", root).usable)
+            # Neither the worktree's own metadata nor the repository it belongs to may take history from elsewhere.
+            for link in (other / "worktrees" / "wt" / "index", other / "packed-refs"):
+                with self.subTest(link.name):
+                    link.unlink(missing_ok=True)
+                    link.symlink_to(root / "branch" / ".git" / "HEAD")
+                    self.assertFalse(review.admit_metadata(root / "wt", root).usable)
+                    link.unlink()
+                    self.assertTrue(review.admit_metadata(root / "wt", root).usable)
+            # A linked worktree's own refs follow the same rule.
+            own = other / "worktrees" / "wt" / "refs" / "worktree" / "mine"
+            own.parent.mkdir(parents=True)
+            for ref in (own, other / "worktrees" / "wt" / "OTHER_HEAD"):
+                with self.subTest(ref.name):
+                    ref.write_text("ref: FOO\n", encoding="utf-8")
+                    self.assertFalse(review.admit_metadata(root / "wt", root).usable)
+                    ref.unlink()
+                    self.assertTrue(review.admit_metadata(root / "wt", root).usable)
+            for pointer in (other / "worktrees" / "wt" / "commondir", root / "wt" / ".git"):
+                with self.subTest(pointer.name):
+                    pointer.rename(root / "kept")
+                    pointer.symlink_to(root / "kept")
+                    self.assertFalse(review.admit_metadata(root / "wt", root).usable)
+                    pointer.unlink()
+                    (root / "kept").rename(pointer)
+                    self.assertTrue(review.admit_metadata(root / "wt", root).usable)
+
+    @unittest.skipIf(os.name == "nt", "Windows drops a space at the end of a name")
+    def test_git_must_open_the_directory_that_was_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            env |= {"GIT_AUTHOR_NAME": "A", "GIT_AUTHOR_EMAIL": "a@example.com"}
+            env |= {"GIT_COMMITTER_NAME": "A", "GIT_COMMITTER_EMAIL": "a@example.com"}
+
+            def git(*args: object) -> None:
+                subprocess.run(["git", *map(str, args)], check=True, capture_output=True, env=env)
+
+            def usable(name: str) -> bool:
+                return review.admit_metadata(root / name, root).usable
+
+            git("init", "-q", root / "other")
+            git("-C", root / "other", "commit", "-q", "--allow-empty", "-m", "private")
+            # A space at the end of the name in a .git file.
+            git("init", "-q", f"--separate-git-dir={root / 'apart.git'}", root / "apart")
+            git("config", "--file", root / "apart.git" / "config", "fluffle.checkout", root / "apart")
+            self.assertTrue(usable("apart"))
+            (root / "apart.git ").symlink_to(root / "other" / ".git", target_is_directory=True)
+            (root / "apart" / ".git").write_text(f"gitdir: {root / 'apart.git'} \n", encoding="utf-8")
+            with mock.patch.object(review, "_git_directories", return_value=((root / "apart.git").resolve(),) * 2):
+                self.assertFalse(usable("apart"))  # also when only Git reads the name that way
+            self.assertFalse(usable("apart"))
+            (root / "apart" / ".git").write_text(f"gitdir:{root / 'apart.git'}\n", encoding="utf-8")
+            self.assertFalse(usable("apart"))
+            # The same in a linked worktree's commondir.
+            git("init", "-q", root / "main")
+            git("-C", root / "main", "commit", "-q", "--allow-empty", "-m", "x")
+            git("-C", root / "main", "worktree", "add", "-q", root / "wt")
+            self.assertTrue(usable("wt"))
+            shutil.copytree(root / "main" / ".git", root / "copy", ignore=shutil.ignore_patterns("worktrees"))
+            (root / "copy").rename(root / "main" / ".git" / "worktrees" / ".. ")
+            (root / "main" / ".git" / "worktrees" / "wt" / "commondir").write_text("../.. \n", encoding="utf-8")
+            self.assertFalse(usable("wt"))
+            # A carriage return in a name, beside a clean directory whose name has a line feed there.
+            for name, pointer in (("returned", b"gitdir: g\r/h\n"), ("fed", b"gitdir: g\n/h\n")):
+                (root / name).mkdir()
+                shutil.copytree(root / "main" / ".git", root / name / "g\n" / "h")
+                (root / name / "g\r").mkdir()
+                shutil.copytree(root / "other" / ".git", root / name / "g\r" / "h")
+                (root / name / ".git").write_bytes(pointer)
+                self.assertFalse(usable(name))
+            # A line feed in the real path is refused as well, also when a .git file reaches it through a link.
+            git("init", "-q", root / "line\nfeed")
+            self.assertFalse(usable("line\nfeed"))
+            (root / "linked").mkdir()
+            broken = root / "x\ny.git"
+            git("init", "-q", f"--separate-git-dir={broken}", root / "linked" / "made")
+            git("config", "--file", broken / "config", "fluffle.checkout", root / "linked" / "made")
+            (root / "short").symlink_to(broken, target_is_directory=True)
+            (root / "linked" / "made" / ".git").write_text(f"gitdir: {root / 'short'}\n", encoding="utf-8")
+            self.assertFalse(usable("linked/made"))
+            # A working folder that is a bare repository itself, beside a .git that Git does not accept.
+            git("clone", "-q", "--bare", root / "other", root / "both")
+            git("init", "-q", root / "plain")
+            (root / "plain" / ".git").rename(root / "both" / ".git")
+            self.assertTrue(usable("both"))
+            (root / "both" / ".git" / "HEAD").write_text("junk\n", encoding="utf-8")
+            self.assertFalse(usable("both"))
+
+    def test_a_path_from_git_does_not_depend_on_the_code_page_of_the_system(self) -> None:
+        answer = subprocess.CompletedProcess([], 0, "/code/Zoë \r\n".encode())  # Git always writes UTF-8
+        with mock.patch.object(review.subprocess, "run", return_value=answer) as run:
+            self.assertEqual(review._git_exact(Path("."), "rev-parse"), "/code/Zoë \r")
+        self.assertFalse({"text", "encoding", "universal_newlines"} & set(run.call_args.kwargs))
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q", str(Path(tmp) / "Zoë")], check=True, env=env)
+            self.assertTrue(review.admit_metadata(Path(tmp) / "Zoë", Path(tmp)).usable)
+
+    def test_an_oversized_pointer_file_is_refused_without_reading_it_all(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pointer = Path(tmp) / "checkout" / ".git"
+            pointer.parent.mkdir()
+            with pointer.open("wb") as stream:
+                stream.write(b"gitdir: x")
+                stream.truncate(1 << 30)
+            with self.assertRaisesRegex(ValueError, "oversized"):
+                review._pointer(pointer)
+            self.assertFalse(review.admit_metadata(pointer.parent, Path(tmp)).usable)
+
+    def test_folders_that_differ_only_by_case_are_told_apart(self) -> None:
+        """Python on Windows takes App and app for one path, but a folder there can hold both."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args: object) -> None:
+                command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *map(str, args)]
+                subprocess.run(command, check=True, capture_output=True, env=env)
+
+            git("init", "-q", root / "main")
+            git("-C", root / "main", "commit", "-q", "--allow-empty", "-m", "x")
+            git("-C", root / "main", "worktree", "add", "-q", root / "tree")
+            git("init", "-q", root / "other")
+            (root / "other" / ".git").rename(root / "unused")
+            shutil.copy(root / "tree" / ".git", root / "other" / ".git")
+            (root / "linked").mkdir()
+            os.link(root / "tree" / ".git", root / "linked" / ".git")
+            self.assertFalse(review.admit_metadata(root / "linked", root).usable)
+            outer = review.admit_metadata(root / "main", root)
+            with (
+                mock.patch.object(Path, "__eq__", return_value=True),
+                mock.patch.object(Path, "__ne__", return_value=False),
+            ):
+                self.assertFalse(review.admit_metadata(root / "other", root).usable)
+                with mock.patch.object(review, "_review_directory", return_value=(root / "tree", None)):
+                    self.assertIsNone(review._selected_checkout(root / "main", outer, ["--dir", "x"]))
+            self.assertTrue(review.admit_metadata(root / "tree", root).usable)
+
+    def test_dir_may_not_select_another_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+            def git(*args: object) -> None:
+                subprocess.run(["git", *map(str, args)], check=True, capture_output=True, env=env)
+
+            repo = root / "app"
+            for folder in (root / "private", repo, repo / "own"):
+                git("init", "-q", folder)
+            (repo / "own" / "deep").mkdir()
+            (repo / "plain").mkdir()
+            (repo / "claims").mkdir()
+            (repo / "claims" / ".git").write_text(f"gitdir: {root / 'private' / '.git'}\n", encoding="utf-8")
+            git("init", "-q", "--bare", repo / "shape")
+            # Git also accepts these as repositories: objects and refs from a commondir, or an unborn linked HEAD.
+            (repo / "borrowed").mkdir()
+            (repo / "borrowed" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (repo / "borrowed" / "commondir").write_text(f"{root / 'private' / '.git'}\n", encoding="utf-8")
+            (repo / "dangling" / "objects" / "info").mkdir(parents=True)
+            (repo / "dangling" / "refs").mkdir()
+            alternates = repo / "dangling" / "objects" / "info" / "alternates"
+            alternates.write_text(f"{root / 'private' / '.git' / 'objects'}\n", encoding="utf-8")
+            if os.name != "nt":
+                (repo / "dangling" / "HEAD").symlink_to("refs/heads/main")
+            outer = review.admit_metadata(repo, root)
+            for args in ([], ["--dir", "."], ["--dir", "plain"], ["--dir", "missing"]):
+                self.assertEqual(review._selected_checkout(repo, outer, args), repo)
+            names = ["own", "/repo/own/deep", "claims", "shape", "borrowed"]
+            for name in (*names, *(["dangling"] if os.name != "nt" else [])):
+                with self.subTest(name):
+                    self.assertIsNone(review._selected_checkout(repo, outer, ["--dir", name]))
+            with mock.patch.object(review, "_opens_same_repository", side_effect=OSError("Git did not answer")):
+                self.assertIsNone(review._selected_checkout(repo, outer, ["--dir", "plain"]))
+            with mock.patch.object(review, "_git_exact", side_effect=[None, None, None, "/elsewhere"]):
+                self.assertFalse(review._opens_same_repository(repo, repo))
+
+    @unittest.skipIf(os.name == "nt", "named pipes in a folder are a POSIX feature")
+    def test_a_named_pipe_anywhere_git_reads_is_refused_without_waiting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q", str(root / "app")], check=True, env=env)
+            gitdir = root / "app" / ".git"
+            (gitdir / "modules" / "part").mkdir(parents=True)
+            (gitdir / "info" / "missing").symlink_to("nowhere")
+            self.assertTrue(review.admit_metadata(root / "app", root).usable)
+            places = "packed-refs shallow index config objects/ab info/exclude modules/part/HEAD".split()
+            for place in places:
+                with self.subTest(place):
+                    path, kept = gitdir / place, root / "kept"
+                    if path.exists():
+                        path.rename(kept)
+                    os.mkfifo(path)
+                    with mock.patch.object(review, "_git_exact", side_effect=AssertionError("Git would wait")):
+                        self.assertFalse(review.admit_metadata(root / "app", root).usable)
+                    path.unlink()
+                    if kept.exists():
+                        kept.rename(path)
+            self.assertTrue(review.admit_metadata(root / "app", root).usable)
+
+    def test_a_folder_called_git_is_refused_in_every_spelling_the_disk_accepts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q", str(root / "other")], check=True, env=env)
+            (root / "checkout").mkdir()
+            (root / "checkout" / ".git").write_text(f"gitdir: {root / 'other' / '.GIT'}\n", encoding="utf-8")
+            self.assertFalse(review.admit_metadata(root / "checkout", root).usable)
+
+    def test_files_that_git_removes_during_the_check_do_not_matter(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "index.lock"
+            self.assertFalse(review._is_link(str(missing)))
+            self.assertFalse(review._leaves_refs(str(missing), in_refs=True))
+            with mock.patch.object(os.path, "isfile", return_value=True):
+                self.assertFalse(review._leaves_refs(str(missing)))
+            review._refuse_unreadable(FileNotFoundError())
+            with self.assertRaises(PermissionError):
+                review._refuse_unreadable(PermissionError())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX FIFOs and no-follow opens")
+    def test_ref_replaced_by_fifo_or_symlink_is_refused_before_reading(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "scratch"
+            os.mkfifo(path)
+            real_open = os.open
+
+            def checked_open(name, flags):
+                self.assertTrue(flags & os.O_NONBLOCK)  # never let a regression hang this test
+                self.assertTrue(flags & os.O_NOFOLLOW)
+                return real_open(name, flags)
+
+            with mock.patch.object(os.path, "isfile", return_value=True), mock.patch.object(os, "open", checked_open):
+                self.assertTrue(review._leaves_refs(str(path)))
+                path.unlink()
+                path.symlink_to("missing")
+                with self.assertRaises(OSError) as error:
+                    review._leaves_refs(str(path))
+                self.assertEqual(error.exception.errno, errno.ELOOP)
+
+    def test_a_windows_junction_counts_as_a_link(self) -> None:
+        for tag, expected in ((0xA0000003, True), (0, False)):
+            found = mock.Mock(st_mode=stat.S_IFDIR, st_reparse_tag=tag)
+            with mock.patch.object(review.os, "lstat", return_value=found):
+                self.assertEqual(review._is_link("folder"), expected)
+
+    @unittest.skipUnless(os.name == "nt", "Windows directory junctions")
+    def test_a_real_windows_junction_counts_as_a_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "objects").mkdir()
+            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", "junction", "objects"], cwd=root, check=True)
+            self.assertTrue(os.path.samefile(root / "junction", root / "objects"))
+            self.assertTrue(review._is_link(str(root / "junction")))
+            self.assertFalse(review._is_link(str(root / "objects")))
 
     def test_a_backlink_naming_another_checkout_is_refused_even_if_it_looks_like_a_git_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -857,8 +1299,8 @@ class ReviewHelperTests(unittest.TestCase):
             checkout = base / "checkout"
             checkout.mkdir()
             (checkout / ".git").write_text(f"gitdir: {store}\n", encoding="utf-8")
-            self.assertIsNone(review.git_common_dir(checkout))
-            self.assertTrue(review.linked_metadata_is_broken(checkout))
+            self.assertIsNone(review.git_common_dir(checkout, base))
+            self.assertTrue(review.linked_metadata_is_broken(checkout, base))
 
     def test_linked_worktree_whose_common_directory_is_not_a_repository_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -873,11 +1315,11 @@ class ReviewHelperTests(unittest.TestCase):
             (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
             (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             # The common directory has no HEAD and no objects yet.
-            self.assertIsNone(review.git_common_dir(wt))
-            self.assertTrue(review.linked_metadata_is_broken(wt))
+            self.assertIsNone(review.git_common_dir(wt, base))
+            self.assertTrue(review.linked_metadata_is_broken(wt, base))
             (main_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
             (main_git / "objects").mkdir()
-            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            self.assertEqual(review.git_common_dir(wt, base), main_git.resolve())
 
     def test_a_backlink_that_is_not_utf8_is_a_broken_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -886,8 +1328,8 @@ class ReviewHelperTests(unittest.TestCase):
             gitdir.mkdir()
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             (gitdir / "gitdir").write_bytes(b"\xff\xfe not utf-8")
-            self.assertIsNone(review.git_common_dir(base))
-            self.assertTrue(review.linked_metadata_is_broken(base))
+            self.assertIsNone(review.git_common_dir(base, base))
+            self.assertTrue(review.linked_metadata_is_broken(base, base))
 
     def test_git_metadata_presence_checks_the_ordinary_structure_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -913,8 +1355,8 @@ class ReviewHelperTests(unittest.TestCase):
             (base / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
             (gitdir / "gitdir").write_text("bad\x00path\n", encoding="utf-8")
             (gitdir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            self.assertIsNone(review.git_common_dir(base))
-            self.assertTrue(review.linked_metadata_is_broken(base))
+            self.assertIsNone(review.git_common_dir(base, base))
+            self.assertTrue(review.linked_metadata_is_broken(base, base))
 
     def test_a_linked_admin_directory_without_its_head_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -930,20 +1372,17 @@ class ReviewHelperTests(unittest.TestCase):
             (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
             (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
             (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-            self.assertEqual(review.git_common_dir(wt), main_git.resolve())
+            self.assertEqual(review.git_common_dir(wt, base), main_git.resolve())
             (admin / "HEAD").unlink()  # admin HEAD absent: Git could not use this worktree
-            self.assertIsNone(review.git_common_dir(wt))
-            self.assertFalse(review.admit_metadata(wt).usable)
+            self.assertIsNone(review.git_common_dir(wt, base))
+            self.assertFalse(review.admit_metadata(wt, base).usable)
 
     def test_not_a_linked_worktree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
-            self.assertIsNone(review.git_common_dir(base))  # no .git at all
+            self.assertIsNone(review.git_common_dir(base, base))  # no .git at all
             (base / ".git").write_text("something else\n", encoding="utf-8")
-            self.assertIsNone(review.git_common_dir(base))
-            (base / ".git").write_text("gitdir: /x\n", encoding="utf-8")
-            with mock.patch.object(Path, "read_text", side_effect=OSError):
-                self.assertIsNone(review.git_common_dir(base))
+            self.assertIsNone(review.git_common_dir(base, base))
 
     def test_file_count_for_uncommitted_and_for_a_base(self) -> None:
         with mock.patch.object(review, "_git", return_value=" M a\n?? b\n"):
@@ -1073,6 +1512,7 @@ class RunReviewBranchTests(unittest.TestCase):
             return "main"
 
         with (
+            mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(True, None)),
             mock.patch.object(review, "_git", side_effect=git),
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container", return_value=0),
@@ -1329,6 +1769,7 @@ class RunReviewBranchTests(unittest.TestCase):
         with (
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container", side_effect=run_container),
+            mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(True, None)),
             mock.patch.object(review, "_git", return_value=base),
         ):
             self.assertEqual(
@@ -1374,6 +1815,31 @@ class RunReviewBranchTests(unittest.TestCase):
             account_path.mkdir()
             self.assertEqual(self.call(request_id="stale-account"), 0)
             self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("stale-account"))
+
+    @unittest.skipIf(os.name == "nt", "links on Windows need extra rights")
+    def test_evidence_never_comes_from_a_link_a_container_left(self) -> None:
+        other = self.ws.base / "other-account"
+        other.write_text("Account: private@example.com\n", encoding="utf-8")
+        events = self.ws.base / "other-report"
+        events.write_text('{"type": "complete", "status": "review_completed"}\n', encoding="utf-8")
+        reports = self.ws.state.review_dir("team-a")
+
+        def leave_links(*_args: object, **_kwargs: object) -> int:
+            (reports / ".linked.account").symlink_to(other)
+            (reports / "linked.txt").symlink_to(events)
+            return 0
+
+        with (
+            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "run_container", side_effect=leave_links),
+            mock.patch.object(review, "_agent_events", wraps=review._agent_events) as read,
+        ):
+            self.call(request_id="linked", review_args=["--agent"])
+        self.assertNotIn("reviewer_identity", self.ws.state.read_evidence("linked"))
+        self.assertEqual(self.ws.state.read_runs()[-1]["output_path"], "")
+        self.assertEqual(read.call_args.args, (self.ws.state.retained_log("linked"),))
+        self.assertEqual(review._agent_events(reports / "linked.txt"), ({}, {}))
+        self.assertEqual(review.rate_limit_details(reports / "linked.txt"), (None, None))
 
     def test_ignores_an_invalid_account_sidecar(self) -> None:
         sidecar = self.ws.state.review_dir("team-a") / ".example.account"
@@ -1437,6 +1903,10 @@ class RunReviewBranchTests(unittest.TestCase):
             outside = parent / "outside.txt"
             self.assertIsNone(review.changed_file_count(repo, ["--base", f"--output={outside}"]))
             self.assertFalse(outside.exists())
+
+    def test_a_directory_that_disappears_while_waiting_is_a_base_problem(self) -> None:
+        problem = review.base_problem(self.ws.root / "projects/app", ["--dir", "gone", "--base", "main"])
+        self.assertIn("Review directory 'gone' does not exist", problem)
 
     def test_requested_base_commit_uses_the_selected_nested_directory(self) -> None:
         repo = (self.ws.root / "projects/app").resolve()

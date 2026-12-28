@@ -172,6 +172,18 @@ Removal records are written even when a later prune stage fails.
 - Each review container mounts its profile's credential folder and the repository read-only, and
   the profile's report folder (`data/<profile>`) read-write. Git metadata for linked worktrees is
   mounted read-only too.
+- `review.admit_metadata` decides whether a checkout's Git metadata is its own, so that a prepared checkout cannot
+  bring another local repository's history into a review. It allows what is known to be harmless: no link
+  in the Git directory outside a few folders that hold no history, no objects or refs kept in another place, no
+  symbolic ref outside `refs/`, and a separate Git directory only inside the root folder and when its own
+  `fluffle.checkout` or `core.worktree` setting names the checkout. What it cannot read, it refuses.
+  It repeats this for every populated submodule, at any depth. A submodule's Git directory may also lie in its
+  parent's checked Git directory, which for a linked worktree can be outside the root folder. `--dir` must stay in
+  the checkout or in an admitted submodule, by Git's own answer. All of this runs again after every wait, before Git
+  reads the checkout. Fluffle compares Git's common and per-checkout directories with the checked directories
+  using `samefile`. If neither Git query returns a path, the filesystem checks still apply. A single
+  missing answer, a timeout or a failure to start Git causes refusal. Before launch and before saving
+  a request, Fluffle repeats admission and compares both directories by device and file number.
 - Containers run with `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited tmpfs,
   and the host user's UID on POSIX. They have unrestricted network access, which CodeRabbit
   needs. Review, login, upstream and usage containers get `--memory`, `--cpus` and `--pids-limit`
@@ -189,9 +201,10 @@ Removal records are written even when a later prune stage fails.
     `GIT_CONFIG_COUNT` overrides (they win over every config file): `core.fsmonitor=false`,
     `core.hooksPath` set to the null device, `core.pager=cat`, empty `core.askPass` and
     `credential.helper`, `protocol.allow=never`, `gc.auto=0`, `maintenance.auto=false`,
-    `log.showSignature=false`, `gpg.program`, `gpg.ssh.program`, and `gpg.x509.program` set to
-    `false`, `commit.gpgSign=false`, `tag.gpgSign=false`, and `submodule.recurse=false`, plus
-    `GIT_TERMINAL_PROMPT=0` and `GIT_NO_LAZY_FETCH=1`. A unit test checks that every `git`
+    `core.multiPackIndex=false`, `log.showSignature=false`, `gpg.program`, `gpg.ssh.program`, and
+    `gpg.x509.program` set to `false`, `commit.gpgSign=false`, `tag.gpgSign=false`, and `submodule.recurse=false`, plus
+    `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and an empty `GIT_ALLOW_PROTOCOL`, which allows no
+    transport and makes Git ignore every `protocol.*` setting. A unit test checks that every `git`
     subprocess in `src/fluffle` passes an explicit environment.
   - Commands that read working files (`status` in capture and the file-count warning, `add` in
     the private capture index) also empty `clean`, `smudge`, and `process`, and clear `required`,

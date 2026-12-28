@@ -61,11 +61,22 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | API key | `--api-key-file PATH`, `--api-key-file -` (standard input), or `FLUFFLE_CODERABBIT_API_KEY` | Mounted read-only into the container from a private file under `secrets/.api-keys/` in the state folder, removed when the review ends (a later review sweeps folders left by a hard kill after an hour); only its path is in the container's environment. Never in the `docker` command line, `docker inspect`, the run index, evidence, or logs. A typed `--api-key VALUE` or `--api-key=VALUE` is refused in `review` (also after `--`), `batch` jobs files, `login`, and `upstream`, before any container starts. On a Linux host, `review` and `batch` warn once that CodeRabbit sees the key on its command line. |
 | Dry run | `--dry-run` | Prints the container command. A key shows only as the `<temporary-key-file>` mount. |
 | Container resource limits | `[runner-limits]` with `memory`, `cpus`, `pids` in `config.toml` | Review, login, upstream and usage containers run with `--memory=4g --cpus=2 --pids-limit=1024` by default. Each key overrides one limit; `none` turns it off. An invalid value stops before any container starts. Sizing for Colima and Docker Desktop: [README](../README.md#container-resource-limits). |
-| Scope checks | automatic | Refuses a checkout that contains the state folder, broken worktree metadata, and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
+| Scope checks | automatic | Refuses a checkout that contains the state folder, Git metadata that is not the checkout's own (see below), and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
 | Many reviews | `fluffle batch FILE [--jobs N] [--wait] [--api-key-file PATH]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
 | Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
 | Started inside a checkout | automatic | Programs and Python modules in the current folder do not run on the host. Limits: [SECURITY.md](../SECURITY.md). |
+
+Live reviews and dry runs check metadata before choosing a base or counting files. A review, an upstream command and a
+saved request use a checkout only when its Git metadata is its own. Ordinary checkouts, linked worktrees and
+submodules pass. A separate Git directory (`git init --separate-git-dir`) must be inside the root folder and name its
+checkout, because Git does not record it: run `git config fluffle.checkout "$PWD"` in the checkout, and again if you
+move it. Every submodule that Git enters must pass the same checks. `--dir` may select a folder of the checkout or of
+one of its submodules. Review any other repository inside it by its own path. Refused are a `.git` file that names
+another repository, a link inside the Git directory (except `hooks`, `info`, `lfs` and `modules`), a symbolic ref
+outside `refs/`, a `commondir` file in an ordinary checkout, a `core.worktree` or `extensions.refStorage` that names
+another folder, a named pipe or a device, a folder that cannot be read, and control characters in its path. A shared
+clone (`objects/info/alternates`) is refused too: run `git repack -a -d` in it, then remove that file.
 
 ## Hourly target and provider limits
 
@@ -185,6 +196,9 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - On Windows, if you turned on case sensitivity for a folder, do not keep two root folders there
   whose names differ only by case: `fluffle unmap` can take a path in one for the same path in the
   other. Checkouts inside one root are told apart.
+- In a linked worktree with an initialized submodule, a live review of local edits fails: the submodule's
+  relative path to its Git directory does not lead there inside the runner. Use
+  `fluffle request start REPO --profile NAME --uncommitted` instead.
 
 ## Optional review checks
 

@@ -33,6 +33,34 @@
   another command made in between is not hidden. An unknown profile points to `fluffle profile add`,
   and a repository outside the root or a missing root folder points to `fluffle root set`.
 
+### Checkouts and workers
+
+- Reviews and dry runs check Git metadata before reading HEAD to choose a base or counting changes.
+- Git calls in a reviewed checkout allow no transport at all, whatever the checkout's settings say.
+- A `.git` file that names a separate Git directory is accepted only when that directory is inside the root
+  folder and its settings name the checkout. **After `git init --separate-git-dir`, name it once** with `git
+  config fluffle.checkout "$PWD"`. Submodules need nothing. A `.git` file naming another repository, a bare
+  repository or a submodule of another checkout is refused, also when saving a request. Linked worktrees work
+  as before, but metadata outside the repository's own `worktrees` folder is refused.
+- The same checks cover every submodule that Git enters. They run again after an image build or a wait, before
+  Git reads the checkout.
+- **`--dir` selects a folder of the checkout or of one of its submodules.** A folder in any other repository
+  inside the checkout is refused. Review that repository by its own path. A second `--dir` is refused too.
+  With a submodule, its own HEAD is the one checked for changes, and optional checks read its files.
+- Git metadata that can take its history or files from another place is refused, for an ordinary checkout, a
+  linked worktree and the repository it belongs to: any link inside the Git directory (except `hooks`, `info`,
+  `lfs` and `modules`), a symbolic ref outside `refs/`, a `commondir` file, a `core.worktree` or
+  `extensions.refStorage` that names another folder, or shared objects (`objects/info/alternates`). The
+  message says what is allowed. A named pipe or a device there is refused too, because it could hold Git up.
+  Fluffle refuses to save a request if the final check rejects the metadata or detects a change in the common
+  or per-checkout Git directory's identity.
+- Local edits can be saved from a folder whose name has quotes, colons or letters outside the system's code page.
+- A remote worker returns only regular result files, never the target of a link. Review evidence follows the
+  same rule for reports, account details, the hourly ledger and saved provider limits. A link left in a report
+  folder can no longer make Fluffle overwrite another file.
+- Saving local changes refuses any nested repository that is not a submodule in the index, also without
+  `--include-untracked`.
+
 ### Saved review requests
 
 - `fluffle request show` and `fluffle request list` print tables. **Scripts that read their JSON must

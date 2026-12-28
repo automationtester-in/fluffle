@@ -59,12 +59,14 @@ class WindowsFileBusyRetryTests(unittest.TestCase):
 
 
 def git(path: Path, *args: str, check: bool = True) -> str:
+    # The tests build their repositories by cloning local ones, which Fluffle itself never does.
+    allowed = {"GIT_ALLOW_PROTOCOL": "file"} if {"clone", "submodule"} & set(args) else {}
     return subprocess.run(
         ["git", "-C", str(path), "-c", "commit.gpgsign=false", *args],
         check=check,
         capture_output=True,
         text=True,
-        env={**git_checkout_environment(), "GIT_CONFIG_NOSYSTEM": "1"},
+        env={**git_checkout_environment(), "GIT_CONFIG_NOSYSTEM": "1", **allowed},
     ).stdout.strip()
 
 
@@ -89,6 +91,19 @@ class RequestStoreTests(unittest.TestCase):
         credentialed_origin = "https://user:" + "secret" + "@github.com/example/repo.git?token=bad"
         git(self.repo, "remote", "add", "origin", credentialed_origin)
         self.store = RequestStore(State(self.root / "state"))
+
+    def test_admission_is_rechecked_after_capture_before_publication(self) -> None:
+        def refuse() -> bool:
+            (staged,) = self.store.records.glob(".capture-*/input")
+            for name in ("objects.pack", "changes.patch", "request.json", "runs.json"):
+                self.assertTrue((staged / name).is_file())
+            self.assertFalse(list(self.store.records.glob("req-*")))
+            return False
+
+        for create in (self.store.create, self.store.create_with_runs):
+            with self.subTest(create=create.__name__), self.assertRaisesRegex(ConfigError, "no request was saved"):
+                create(self.repo, "example/repo", base="HEAD", local=True, still_admitted=refuse)
+            self.assertFalse(list(self.store.records.iterdir()))
 
     def test_legacy_grouped_data_migrates_without_moving_requests_profile_files(self) -> None:
         state = State(self.root / "migration-state")
@@ -180,6 +195,32 @@ class RequestStoreTests(unittest.TestCase):
         git(nested, "commit", "-qm", "nested")
         with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
             self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+
+    def test_a_repository_in_the_place_of_a_tracked_file_is_not_saved(self) -> None:
+        (self.repo / "tracked.txt").unlink()
+        git(self.repo, "init", "-q", str(self.repo / "tracked.txt"))
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=user@example.com")
+        git(self.repo / "tracked.txt", *identity, "commit", "-q", "--allow-empty", "-m", "private")
+        for include_untracked in (False, True):
+            with self.subTest(include_untracked), self.assertRaisesRegex(ConfigError, "nested Git repository"):
+                self.store.create(
+                    self.repo, "example/repo", base="HEAD", local=True, include_untracked=include_untracked
+                )
+        self.assertEqual(self.store.list(), [])
+
+    def test_a_repository_left_at_a_deleted_submodule_is_not_saved(self) -> None:
+        nested = self.repo / "nested"
+        git(self.repo, "init", "-q", str(nested))
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=user@example.com")
+        git(nested, *identity, "commit", "-q", "--allow-empty", "-m", "private")
+        git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},nested")
+        git(self.repo, "commit", "-qm", "submodule")
+        git(self.repo, "update-index", "--force-remove", "nested")
+        with self.assertRaisesRegex(ConfigError, "untracked nested Git repository"):
+            self.store.create(self.repo, "example/repo", base="HEAD", local=True, include_untracked=True)
+        self.assertEqual(self.store.list(), [])
+        # Without untracked files, the deletion itself is saved.
+        self.store.create(self.repo, "example/repo", base="HEAD", local=True)
 
     def test_create_read_list_and_materialize_local_patch(self) -> None:
         (self.repo / "tracked.txt").write_text("changed\n", encoding="utf-8", newline="\n")
@@ -508,6 +549,22 @@ class RequestStoreTests(unittest.TestCase):
         self.assertEqual(after, before)
         with self.store.materialize(request["id"]) as restored:
             self.assertEqual((restored / "tracked.txt").read_text(), "linked edit\n")
+
+    def test_a_git_that_cannot_name_its_files_saves_nothing(self) -> None:
+        late = subprocess.TimeoutExpired("git", 60)
+        with patch.object(request_store, "git_path", side_effect=late):
+            with self.assertRaisesRegex(ConfigError, "could not read repository for review request"):
+                self.store.create(self.repo, "example/repo", base="HEAD", local=True)
+        self.assertEqual(self.store.list(), [])
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow these names")
+    def test_local_edits_are_saved_from_a_folder_with_an_unusual_name(self) -> None:
+        unusual = self.root / 'a "b" \\ c: Zoë '
+        git(self.repo, "clone", "-q", str(self.repo), str(unusual))
+        (unusual / "tracked.txt").write_text("unusual edit\n", encoding="utf-8", newline="\n")
+        request = self.store.create(unusual, "example/repo", base="HEAD", local=True)
+        with self.store.materialize(request["id"]) as restored:
+            self.assertEqual((restored / "tracked.txt").read_text(), "unusual edit\n")
 
     def test_patch_uses_explicit_unified_context(self) -> None:
         git(self.repo, "config", "diff.context", "0")

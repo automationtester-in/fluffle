@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from contextlib import nullcontext
@@ -109,6 +110,13 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(first["ruff"]["status"], "clean")
             self.assertTrue(suite.run(self.plan, self.state, self.repo, None, False)["ruff"]["reused"])
             run.assert_called_once()
+
+    def test_a_checkout_that_changed_while_waiting_for_other_checks_is_not_read(self):
+        with patch.object(policy, "snapshot") as snapshot, patch.object(docker, "run_check") as run:
+            rows = policy.CheckSet().run(self.plan, self.state, self.repo, None, False, unchanged=lambda: False)
+        self.assertEqual(rows["ruff"], {"status": "failed", "reason": "checkout changed"})
+        snapshot.assert_not_called()
+        run.assert_not_called()
 
     def test_scan_copy_is_in_the_state_folder_and_leftovers_are_removed(self):
         scans = self.state.root / "scans"
@@ -268,11 +276,47 @@ class PolicyTests(unittest.TestCase):
             valid = review.MetadataAdmission(True, None)
             invalid = review.MetadataAdmission(False, None)
             with (
-                patch.object(review, "admit_metadata", side_effect=[valid, valid, invalid]),
+                patch.object(review, "admit_metadata", side_effect=[valid, valid, valid, valid, invalid]),
                 self.assertRaisesRegex(ConfigError, "during offline checks"),
             ):
                 execute()
             runner.assert_called_once()
+
+    def test_checks_read_the_submodule_that_dir_selects(self):
+        self.conf.write_text(f'[images]\nruff="{IMAGE}"')
+        nested = self.repo / "nested"
+        identity = ("-c", "user.name=alice-example", "-c", "user.email=alice@example.com")
+        subprocess.run(["git", "init", "-q", str(nested)], check=True)
+        subprocess.run(["git", "-C", str(nested), *identity, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        (nested / "src").mkdir()
+        head = review._git(nested, "rev-parse", "HEAD")
+        shutil.rmtree(self.repo / ".git")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        gitlink = f"160000,{head},nested"
+        subprocess.run(["git", "-C", str(self.repo), "update-index", "--add", "--cacheinfo", gitlink], check=True)
+        with (
+            patch.object(docker, "build_image"),
+            patch.object(docker, "run_container", return_value=0),
+            patch.object(docker, "measure_container", return_value=nullcontext({})),
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", return_value={}) as run,
+        ):
+            code = review.run_review(
+                self.ws.config(),
+                self.state,
+                repo_arg=str(self.repo),
+                profile_override=None,
+                wait=False,
+                dry_run=False,
+                max_files=100,
+                review_args=["--dir", "nested/src", "--committed", "--base", "HEAD"],
+                docker_context=None,
+                source_dir=Path("."),
+            )
+        self.assertEqual(code, 0)
+        self.assertTrue(run.call_args.args[2].samefile(nested))
+        self.assertEqual(run.call_args.args[5], head)
+        self.assertEqual(run.call_args.kwargs["committed_head"], head)
 
     def test_review_usage_onboarding(self):
         self.assertIn("No measurements", policy.onboarding(self.state))

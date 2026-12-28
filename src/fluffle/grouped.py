@@ -20,7 +20,9 @@ from fluffle.review import (
     EXIT_QUOTA,
     EXIT_RATE_LIMITED,
     Selection,
+    admit_metadata,
     aggregate_exit_codes,
+    metadata_problem,
     run_review,
     stop_running,
 )
@@ -325,6 +327,10 @@ class GroupedReviews:
             )
         if not (repo_path / ".git").exists():
             raise ConfigError("Choose the root of a Git checkout for the review request.")
+        # The saved input is read through this .git, so it must lead to the checkout's own history and files.
+        admission = admit_metadata(repo_path, current.root)
+        if not admission.usable:
+            raise ConfigError(f"{metadata_problem(repository, current.root)} Nothing was saved.")
         return self.store.create_with_runs(
             repo_path,
             repository,
@@ -333,6 +339,7 @@ class GroupedReviews:
             include_untracked=include_untracked,
             profiles=profiles,
             github_account=github_account,
+            still_admitted=lambda: admit_metadata(repo_path, current.root) == admission,
         )
 
     def add(self, request_id: str, profile: str, *, config: Config | None = None) -> list[dict]:

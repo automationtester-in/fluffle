@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -141,9 +142,9 @@ class WorktreeTests(unittest.TestCase):
             _git_init(main, commit=True)
             wt = Path(tmp) / "wt"
             subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(wt)], check=True)
-            common = git_common_dir(wt)
+            common = git_common_dir(wt, Path(tmp))
             self.assertEqual(common.resolve(), (main / ".git").resolve())
-            self.assertIsNone(git_common_dir(main))
+            self.assertIsNone(git_common_dir(main, Path(tmp)))
             cmd = docker.review_command(
                 context=None,
                 image="img",
@@ -546,19 +547,114 @@ class BasePreflightTests(unittest.TestCase):
         build.assert_not_called()
         run.assert_not_called()
 
-    def test_a_checkout_that_becomes_broken_before_launch_is_refused(self) -> None:
+    def test_rejected_metadata_prevents_scope_inspection_even_for_dry_runs(self) -> None:
+        for dry_run in (True, False):
+            with (
+                self.subTest(dry_run=dry_run),
+                mock.patch.object(review, "admit_metadata", return_value=review.MetadataAdmission(False, None)),
+                mock.patch.object(review, "_git") as inspect,
+                mock.patch.object(docker, "review_command") as command,
+            ):
+                with self.assertRaisesRegex(ConfigError, "no quota was used"):
+                    self.call(dry_run=dry_run, review_args=["--uncommitted"])
+                inspect.assert_not_called()
+                command.assert_not_called()
+
+    def test_a_second_dir_is_refused_before_any_container(self) -> None:
+        for second in (["--dir", "nested"], ["--dir=nested"]):
+            for dry_run in (True, False):
+                with self.subTest(second, dry_run=dry_run), mock.patch.object(docker, "build_image") as build:
+                    with self.assertRaisesRegex(ConfigError, "Pass --dir only once"):
+                        self.call(dry_run=dry_run, review_args=["--dir", ".", *second])
+                    build.assert_not_called()
+
+    def test_a_repository_that_appears_in_the_selected_folder_is_refused_before_launch(self) -> None:
+        folder = self.fx.repo / "folder"
+        folder.mkdir()
         with (
-            mock.patch.object(
-                review,
-                "admit_metadata",
-                side_effect=[review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)],
-            ),
-            mock.patch.object(docker, "build_image"),
+            mock.patch.object(docker, "build_image", side_effect=lambda *_args, **_kw: _git_init(folder, commit=True)),
             mock.patch.object(docker, "run_container") as run,
         ):
-            with self.assertRaisesRegex(ConfigError, "no longer usable"):
-                self.call()
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                self.call(review_args=["--dir", "folder"])
         run.assert_not_called()
+
+    def test_preflight_looks_for_commits_in_the_submodule_that_dir_selects(self) -> None:
+        for committed in (True, False):
+            with self.subTest(committed=committed):
+                outer = self.fx.code / "projects" / f"outer-{committed}"
+                outer.mkdir(parents=True)
+                _git_init(outer, commit=False)
+                _git_init(outer / "part", commit=committed)
+                entry = f"160000,{'a' * 40},part"
+                subprocess.run(["git", "-C", str(outer), "update-index", "--add", "--cacheinfo", entry], check=True)
+                options = {
+                    "repo_arg": str(outer),
+                    "profile_override": self.fx.config.repos["projects/app"].profile,
+                    "preflight": True,
+                    "dry_run": True,
+                    "review_args": ["--dir", "part"],
+                }
+                if committed:
+                    self.assertEqual(self.call(**options), 0)
+                else:
+                    with self.assertRaisesRegex(ConfigError, "has no commits"):
+                        self.call(**options)
+
+    def test_dir_in_another_repository_is_refused_before_its_history_is_read(self) -> None:
+        nested = self.fx.repo / "nested"
+        nested.mkdir()
+        (nested / ".git").write_text("gitdir: /elsewhere/private.git\n", encoding="utf-8")
+        for dry_run in (True, False):
+            with self.subTest(dry_run=dry_run), mock.patch.object(review, "_git") as inspect:
+                with self.assertRaisesRegex(ConfigError, "--dir nested is in another Git repository"):
+                    self.call(dry_run=dry_run, review_args=["--uncommitted", "--dir", "nested"])
+                inspect.assert_not_called()
+
+    def test_metadata_is_checked_again_after_each_wait_before_git_reads_the_checkout(self) -> None:
+        good, bad = review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)
+        for waits, answers in ((False, [good, bad]), (True, [good, good, bad])):
+            events: list[str] = []
+            pending = iter(answers)
+
+            def admit(*_args: object, events: list[str] = events, pending: Iterator = pending) -> object:
+                events.append("admit")
+                return next(pending)
+
+            def read(*_args: object, events: list[str] = events, **_kwargs: object) -> str:
+                events.append("git")
+                return "main"
+
+            def pause(*_args: object, events: list[str] = events, **_kwargs: object) -> None:
+                events.append("wait")
+
+            with (
+                self.subTest(waits=waits),
+                mock.patch.object(review, "admit_metadata", side_effect=admit),
+                mock.patch.object(review, "_git", side_effect=read),
+                mock.patch.object(docker, "build_image", side_effect=pause),
+                mock.patch.object(review, "_wait_for_slot", side_effect=pause),
+                mock.patch.object(docker, "run_container") as run,
+            ):
+                with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
+                    self.call(wait=waits, review_args=["--uncommitted"])
+            run.assert_not_called()
+            self.assertEqual(events[-2:], ["wait", "admit"])
+            self.assertEqual(events.count("wait"), 1 + waits)
+
+    def test_a_checkout_that_becomes_broken_before_launch_is_refused(self) -> None:
+        good, bad = review.MetadataAdmission(True, None), review.MetadataAdmission(False, None)
+        for answers in ([good, bad], [good, good, bad]):  # after the image build, and just before launch
+            with (
+                self.subTest(checks=len(answers)),
+                mock.patch.object(review, "admit_metadata", side_effect=answers) as admit,
+                mock.patch.object(docker, "build_image"),
+                mock.patch.object(docker, "run_container") as run,
+            ):
+                with self.assertRaisesRegex(ConfigError, "no longer usable"):
+                    self.call()
+            run.assert_not_called()
+            self.assertEqual(admit.call_count, len(answers))
 
     def test_a_checkout_whose_git_directory_is_deleted_before_launch_is_refused(self) -> None:
         def delete_git_directory(*_args: object, **_kwargs: object) -> None:
@@ -569,6 +665,20 @@ class BasePreflightTests(unittest.TestCase):
             mock.patch.object(docker, "run_container") as run,
         ):
             with self.assertRaisesRegex(ConfigError, "no longer usable"):
+                self.call()
+        run.assert_not_called()
+
+    def test_another_valid_git_directory_that_replaces_the_real_one_is_refused(self) -> None:
+        def swap_git_directory(*_args: object, **_kwargs: object) -> None:
+            shutil.copytree(self.fx.repo / ".git", self.fx.code / "twin.git")
+            (self.fx.repo / ".git").rename(self.fx.code / "first.git")
+            (self.fx.code / "twin.git").rename(self.fx.repo / ".git")  # same path, same HEAD, another folder
+
+        with (
+            mock.patch.object(docker, "build_image", side_effect=swap_git_directory),
+            mock.patch.object(docker, "run_container") as run,
+        ):
+            with self.assertRaisesRegex(ConfigError, "changed while this review was being prepared"):
                 self.call()
         run.assert_not_called()
 
