@@ -210,6 +210,65 @@ class GroupedTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "macOS or Linux"):
                 self.coordinator.add(request["id"], "local", provider="pr-agent")
 
+    def test_attempts_of_one_provider_do_not_hold_up_the_other(self):
+        """A CodeRabbit profile may be called `local` too."""
+        self.pin_local_reviewer()
+        store = self.coordinator.store
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                request, _ = self.create()
+                rid = request["id"]
+                primary = store.add_runs(rid, ["local"])[0]
+                if lost:  # its cleanup is still open, and is not this attempt's business
+                    store.update_run(
+                        rid, primary["id"], status="failure", execution_claim="lost", docker_cleanup_confirmed=False
+                    )
+                with patch.object(docker, "remove_review_container", return_value=False) as remove:
+                    added = self.coordinator.add(rid, "local", provider="pr-agent")
+                remove.assert_not_called()
+                self.assertEqual([row["provider"] for row in store.runs(rid)[1:]], ["coderabbit", "pr-agent"])
+                for provider in ("coderabbit", "pr-agent"):
+                    with self.assertRaises(ConfigError):
+                        store.add_runs(rid, ["local"], provider=provider)
+                self.coordinator.stop(rid, added[0]["id"])
+
+    def test_an_active_attempt_from_before_providers_were_saved_is_coderabbits(self):
+        request, _ = self.create()
+        rid = request["id"]
+        store = self.coordinator.store
+        rows = store.runs(rid)
+        del rows[0]["provider"]
+        store._write(store.records / rid / "runs.json", rows)
+        with self.assertRaisesRegex(ConfigError, "already has an attempt in progress"):
+            self.coordinator.add(rid, rows[0]["profile"])
+        self.assertEqual(len(store.runs(rid)), 1)
+
+    def test_a_remote_worker_refuses_a_local_attempt(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        worker = GroupedReviews(
+            self.workspace.config(), self.workspace.state, None, self.workspace.base, image="sha256:" + "c" * 64
+        )
+        with self.assertRaisesRegex(ConfigError, "on a local Docker host"):
+            worker.add(request["id"], "local", provider="pr-agent")
+
+    def test_a_failed_local_attempt_says_why(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        check = {"status": "failed", "reason": "cannot capture review diff", "duration_seconds": 1.5}
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", return_value={"pr-agent": check}),
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), 1)
+        run = added[0]["id"]
+        self.assertIn("cannot capture review diff", self.workspace.state.retained_log(run).read_text(encoding="utf-8"))
+        self.assertEqual(self.coordinator.store.runs(rid)[-1]["reason"], "cannot capture review diff")
+        summary = self.workspace.state.read_evidence(run)["usage_summary"]
+        self.assertEqual(summary, "PR-Agent (local) failed · 1.5s · tokens unknown")
+
     def test_a_local_attempt_leaves_the_docker_server_of_coderabbit_alone(self):
         """That server can be another machine, or be down, while the offline check runs here."""
         self.pin_local_reviewer()

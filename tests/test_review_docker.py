@@ -296,6 +296,9 @@ class RunReviewTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertIn("FLUFFLE_PINNED_HEAD=saved-head", command)
         self.assertIn("--base-commit", command)
+        received = self.fx.state.read_evidence(self.fx.state.read_runs()[-1]["request_id"])["review_input"]
+        base = command[command.index("--base-commit") + 1]
+        self.assertEqual(received, {"kind": "checkout", "head": "saved-head", "base": base})
 
     def test_full_local_target_still_starts_a_container(self) -> None:
         self.fx.state.ensure_profile("team-a")

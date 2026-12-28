@@ -1177,6 +1177,8 @@ def run_pr_agent_attempt(
             result, completion, rc = "skipped", "review_skipped", EXIT_OK
         else:
             result, completion, rc = "incomplete" if status == "partial" else "failure", status, EXIT_FAIL
+        tokens = check.get("tokens")
+        seconds = f" · {check['duration_seconds']:g}s" if "duration_seconds" in check else ""
         evidence = {
             "provider": "pr-agent",
             "profile": "local",
@@ -1192,9 +1194,10 @@ def run_pr_agent_attempt(
             "runner_image_id": plan.images["pr-agent"],
             "checks": {"pr-agent": check},
             "reused": False,
+            "usage_summary": f"PR-Agent (local) {status}{seconds} · tokens {'unknown' if tokens is None else tokens}",
         }
         with log.open("a", encoding="utf-8") as output:
-            print(f"PR-Agent {completion} ({status}).", file=output)
+            print(f"PR-Agent {completion} ({status}).", check.get("reason", ""), file=output)
             for finding in check.get("findings", []):
                 print(f"{finding['path']}:{finding['line']}", file=output)
         state.write_evidence(run_id, evidence)

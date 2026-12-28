@@ -102,6 +102,8 @@ def attempt_reason(result: str, evidence: dict) -> str:
     """Describe invalid completion evidence without presenting the runner result as the failure cause."""
     if result in {"success", "reused", "skipped"} and attempt_outcome(result, evidence) == "failure":
         return "Review runner did not provide valid completion evidence."
+    if evidence.get("provider") == "pr-agent" and result in {"failure", "incomplete"}:
+        return evidence.get("checks", {}).get("pr-agent", {}).get("reason") or result
     return result
 
 
