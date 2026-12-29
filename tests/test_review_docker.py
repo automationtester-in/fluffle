@@ -686,11 +686,12 @@ class BasePreflightTests(unittest.TestCase):
             with self.subTest(folder):
                 self.assertEqual(self.call(dry_run=True, review_args=["--dir", folder]), 0)
 
-    def test_a_windows_separator_in_dir_is_refused(self) -> None:
+    def test_a_windows_separator_or_drive_in_dir_is_refused(self) -> None:
         (self.fx.repo / "part" / "deep").mkdir(parents=True)
-        with mock.patch.object(review, "_FOLDER_SEPARATOR", "\\"):
-            for folder in ("part\\deep", f"..\\{self.fx.repo.name}\\part"):
-                with self.subTest(folder), self.assertRaisesRegex(ConfigError, "Use / between folder names"):
+        with mock.patch.object(review, "_NOT_IN_FOLDER_NAMES", "\\:"):
+            name = self.fx.repo.name
+            for folder in ("part\\deep", f"..\\{name}\\part", f"C:../{name}", "C:part", "C:/part", "part/C:deep"):
+                with self.subTest(folder), self.assertRaisesRegex(ConfigError, "with / between folder names"):
                     self.call(review_args=["--dir", folder])
             self.assertEqual(self.call(dry_run=True, review_args=["--dir", "part/deep"]), 0)
 

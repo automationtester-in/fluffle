@@ -4,7 +4,7 @@
 
 - `--dir` refuses a folder that the runner cannot reach: a path that leaves the checkout and comes back,
   such as `../NAME`, or one that goes through a link with an absolute target. Before, the review started,
-  used quota and failed. On Windows, write `/` between folder names; a `\` is refused.
+  used quota and failed. On Windows, write `/` between folder names; a `\` or a drive is refused.
 - When the runner image cannot be built because Docker's buildx plugin is missing or BuildKit is turned off, the
   error says what to check and names the package to install.
 - Review estimates can appear with Podman's `docker` command, which prints image IDs in a shorter form.

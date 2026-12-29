@@ -641,7 +641,9 @@ def _resolve_base_commit(repo: Path, ref: str) -> str | None:
     return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
 
 
-_FOLDER_SEPARATOR = os.sep
+# Windows takes these for a separator and a drive, never for a part of a folder's name. The Linux runner takes both
+# for letters, so the two would look for different folders.
+_NOT_IN_FOLDER_NAMES = "\\:" if os.name == "nt" else ""
 
 
 def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
@@ -679,11 +681,8 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         return None, "Pass a folder after --dir. If its name starts with a dash, use --dir=NAME."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
-    if _FOLDER_SEPARATOR == "\\" and "\\" in directory:
-        return (
-            None,
-            "Use / between folder names in --dir, such as --dir src/part. The Linux runner reads \\ as a letter.",
-        )
+    if any(char in directory for char in _NOT_IN_FOLDER_NAMES):
+        return None, "Pass --dir as a path below the checkout with / between folder names, such as --dir src/part."
     mount = PurePosixPath("/repo")
     try:
         relative = (mount / directory).relative_to(mount)
