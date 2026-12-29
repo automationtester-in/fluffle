@@ -37,7 +37,7 @@ def _read(slug: str, number: int, part: str, fields: str) -> list[dict]:
     )
     try:
         text = onboard._gh(["api", "--hostname", onboard.GITHUB_HOST, *paging, path, "--jq", fields], failed=failed)
-        return [json.loads(line) for line in text.splitlines()]
+        return [json.loads(line) for line in text.split("\n") if line]  # JSON text may hold other line breaks
     except onboard.GhError as exc:
         raise ConfigError(str(exc)) from None
 

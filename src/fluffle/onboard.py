@@ -127,7 +127,8 @@ def _gh(args: list[str], *, merge_stderr: bool = False, failed: str = _NOT_SIGNE
         proc = subprocess.run(
             ["gh", *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",  # gh writes it on every system; Windows would assume another
+            errors="replace",
             check=False,
             timeout=GH_TIMEOUT_SECONDS,
         )

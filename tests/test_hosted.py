@@ -107,6 +107,22 @@ class HostedTests(unittest.TestCase):
             _, output = run(self.ws.argv("hosted", "projects/app", "7", "--json"))
         self.assertEqual(json.loads(output.text)["reviews"][0]["scope"], "outdated")
 
+    def test_any_file_name_is_read(self) -> None:
+        name = "src/caf\u00e9\u2028\u2029\x85.py"
+        rows = {"/reviews": review(1, HEAD), "/comments": comment(1, name)}
+
+        def gh(command: list[str], **options: object) -> subprocess.CompletedProcess:
+            row = next((row for part, row in rows.items() if part in command[-3]), PULL)
+            answer = json.dumps(row, ensure_ascii=False).encode() + b"\n"  # as gh writes it
+            return subprocess.CompletedProcess(command, 0, answer.decode(str(options["encoding"])), "")
+
+        with (
+            mock.patch.object(onboard.shutil, "which", return_value="/usr/bin/gh"),
+            mock.patch.object(onboard.subprocess, "run", side_effect=gh),
+        ):
+            _, output = run(self.ws.argv("hosted", "projects/app", "7", "--json"))
+        self.assertEqual(json.loads(output.text)["reviews"][0]["comments"][0]["path"], name)
+
     def test_no_review_is_not_called_clean(self) -> None:
         rc, output = self.call()
         self.assertEqual(rc, EXIT_OK)
