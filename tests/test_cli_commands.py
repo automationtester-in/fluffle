@@ -162,6 +162,25 @@ class RequestCommandTests(unittest.TestCase):
             self.assertEqual(run(ws.argv("request", "list", "--json"))[0], 0)
             self.assertEqual(run(ws.argv("request", "show", "req-saved", "--json"))[0], 0)
 
+    def test_show_local_provider_without_contacting_docker(self):
+        ws = Workspace(self)
+        with mock.patch.object(cli.grouped, "GroupedReviews") as factory:
+            store = factory.return_value.store
+            store.read.return_value = {
+                "id": "req-saved",
+                "repository": "projects/app",
+                "local": False,
+                "base": "base",
+                "head": "head",
+                "created_at_utc": "2026-01-01T00:00:00Z",
+            }
+            store.runs.return_value = [
+                {"id": "run-1", "provider": "pr-agent", "profile": "local", "status": "complete"}
+            ]
+            code, output = run(ws.argv("request", "show", "req-saved"))
+            self.assertEqual(code, 0)
+            self.assertIn("PR-Agent", output.text)
+
     def test_request_list_skips_a_damaged_record_and_warns_on_stderr(self) -> None:
         ws = Workspace(self)
         repo = ws.root / "projects/app"
@@ -251,6 +270,10 @@ class RequestCommandTests(unittest.TestCase):
             self.assertEqual(run(ws.argv("request", "_execute", "req-saved", "wrong-run"))[0], 2)
             self.assertEqual(manager.execute.call_args_list.count(mock.call("req-saved", attempts, wait=True)), 3)
             manager.stop.assert_called_once_with("req-saved", "run-attempt")
+            self.assertEqual(
+                run(ws.argv("request", "add", "req-saved", "--provider", "pr-agent", "--profile", "local"))[0], 0
+            )
+            manager.add.assert_called_with("req-saved", "local", provider="pr-agent")
 
 
 class ParsingTests(unittest.TestCase):
@@ -1533,6 +1556,13 @@ class ReviewLifecycleTests(unittest.TestCase):
         self.assertEqual(stop.call_args_list, [mock.call(target, f"fluffle-{active_id}")] * 2)
         self.assertEqual(store.runs(request["id"])[0]["status"], "running")
 
+    def test_stop_of_a_local_review_does_not_wait_for_docker(self) -> None:
+        outcome = {"stop_requested": True, "docker_confirmed": None, "status": "running"}
+        with mock.patch.object(cli.grouped.GroupedReviews, "stop_run", return_value=outcome):
+            rc, cap = run([*self.ws.argv(), "stop", "run-local"])
+        self.assertEqual(rc, 0)
+        self.assertIn("The local review is stopping", cap.text)
+
     def test_stop_running_container(self) -> None:
         rid = "20261201T120000Z-2-2"
         self.running(rid)
@@ -1582,6 +1612,15 @@ class ReviewLifecycleTests(unittest.TestCase):
             rc, cap = run(self.ws.argv("logs", rid))
         self.assertEqual(rc, 0)
         self.assertIn("from docker", cap.text)
+
+    def test_logs_of_a_local_review_that_just_ended_do_not_use_docker(self) -> None:
+        rid = "20261201T120000Z-9-9"
+        self.ws.state.mark_running(rid, {"provider": "pr-agent"})
+        self.ws.state.logs_dir().mkdir(parents=True, exist_ok=True)
+        self.ws.state.retained_log(rid).write_bytes(b"kept\n")
+        with mock.patch.object(docker, "container_logs", side_effect=AssertionError("asked Docker")):
+            rc, cap = run(self.ws.argv("logs", rid))
+        self.assertEqual((rc, cap.text), (0, "kept\n"))
 
     def test_logs_of_a_running_review_when_docker_has_nothing(self) -> None:
         rid = "20261201T120000Z-7-7"

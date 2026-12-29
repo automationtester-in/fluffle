@@ -236,7 +236,16 @@ Put global options before the command. Use fluffle completion --help to enable t
             p.add_argument("request_id", metavar="ID")
         if action == "add":
             p.add_argument(
-                "--profile", required=True, metavar="NAME", help="configured profile that reviews the saved change"
+                "--provider",
+                choices=("coderabbit", "pr-agent"),
+                default="coderabbit",
+                help="reviewer for this attempt (PR-Agent requires --profile local)",
+            )
+            p.add_argument(
+                "--profile",
+                required=True,
+                metavar="NAME",
+                help="configured profile that reviews the saved change, or `local` for PR-Agent",
             )
         elif action == "retry":
             p.add_argument("run_id", metavar="RUN_ID")
@@ -856,6 +865,8 @@ def _attempts_table(runs: list[dict]) -> Table:
     for run_id, run in zip(ids, runs, strict=True):
         status = _attempt_status(run)
         details = [_visible(run["reason"])] if run.get("reason") else []
+        if run.get("provider") == "pr-agent":
+            details.insert(0, "PR-Agent (local diff)")
         if status == _WORKER_EXITED:
             details.append("Retry this attempt.")
         if run.get("retry_of"):
@@ -1016,7 +1027,7 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         else:
             _print_request(manager.store, request)
     elif args.request_action == "add":
-        runs = manager.add(args.request_id, args.profile)
+        runs = manager.add(args.request_id, args.profile, provider=args.provider)
         print(json.dumps(runs, sort_keys=True))
         return manager.execute(args.request_id, runs, wait=args.wait)
     elif args.request_action == "retry":
@@ -1766,6 +1777,8 @@ def cmd_stop(args: argparse.Namespace, config: Config, state: State, context: st
                 console.print("Stop requested. The attempt is stopped.")
             elif outcome["docker_confirmed"]:
                 console.print("Stop requested. Docker confirmed the stop. Check the attempt for its final status.")
+            elif outcome["docker_confirmed"] is None:
+                console.print("Stop requested. The local review is stopping. Check the attempt for its final status.")
             else:
                 console.print("Stop requested. Docker has not confirmed the stop.")
             return EXIT_OK
@@ -1793,7 +1806,8 @@ def cmd_logs(args: argparse.Namespace, config: Config, state: State, context: st
     if live.is_file():
         sys.stdout.write(live.read_text(encoding="utf-8", errors="replace"))
         return EXIT_OK
-    if state.running_info(request_id) is not None:
+    info = state.running_info(request_id)
+    if info is not None and info.get("provider") != "pr-agent":  # a local review has no container of this name
         data = docker.container_logs(context, f"fluffle-{request_id}")
         if data is not None:
             sys.stdout.write(data.decode("utf-8", errors="replace"))

@@ -116,20 +116,28 @@ It is neither a guarantee nor a spending limit. Dry runs do not contribute sampl
 | --- | --- | --- |
 | Start | `fluffle request start REPO --profile A [--profile B ...] [--base REF] [--uncommitted] [--include-untracked] [--wait] [--detach]` | Committed reviews require `--base REF`. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes, or with `--detach` returns once a background worker has the attempts. Output is one JSON document; with `--detach` its attempts name the worker's process, and the hints go to stderr. |
 | Inspect | `fluffle request show REQ [--json]`, `fluffle request list [--json]` | Tables, or JSON with `--json`. Tables show control characters in saved text as escapes such as `\x1b`. An attempt whose worker died shows as "worker exited"; retry it. `request list` warns to stderr and skips damaged saved records. |
-| Add a reviewer | `fluffle request add REQ --profile C [--wait]` | Uses the saved input even after a branch switch. |
+| Add a reviewer | `fluffle request add REQ --profile C [--provider coderabbit] [--wait]` | Uses the saved input even after a branch switch. |
+| Add a local reviewer | `fluffle request add REQ --provider pr-agent --profile local` | Requires the pinned [local image](PR-AGENT.md#local-policy-adapter). No sign-in, hosted fallback or hourly slot. The wait flag affects CodeRabbit only. |
 | Retry | `fluffle request retry REQ RUN [--wait]` | New run ID linked to the earlier attempt. |
-| Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running attempts record intent before contacting their saved Docker target. |
+| Stop | `fluffle request stop REQ [RUN]` | JSON object keyed by run ID, with `stop_requested`, `docker_confirmed`, and saved `status`. Queued attempts stop without Docker. Running CodeRabbit attempts record intent before contacting their saved Docker target. A running local attempt sees the request itself. |
 
 An explicit terminal attempt returns `stop_requested: false` and its current status. Bulk stop
 returns only attempts that accepted the request. `docker_confirmed` is null when stopping
 the attempt requires no Docker call.
 
 - Any configured profile can review a request, mapped to the checkout or not.
-- One active attempt per profile per request.
-- Grouped attempts run CodeRabbit in agent mode and use the profile's saved sign-in
+- One active attempt per provider and profile per request. A retry preserves both.
+- A local PR-Agent attempt receives a frozen diff. Evidence records the image, input digest when
+  available, completion, reported omissions, locations and reuse. Partial or failed reports
+  exit 1. An empty patch skips the check. Stopping it signals the offline check directly.
+  It needs macOS or Linux and uses this machine's Docker, like every offline check, also when the
+  selected Docker context is another machine.
+- Grouped CodeRabbit attempts run in agent mode and use the profile's saved sign-in
   (API keys are not supported here).
-- Each attempt is pinned to the Docker daemon it started on. Recovery checks the worker's
+- Each CodeRabbit attempt is pinned to the Docker daemon it started on. Recovery checks the worker's
   process identity and confirms container cleanup on that daemon before Retry.
+- If the worker of a local attempt dies, Retry is possible at once. Its scanner is removed when the next
+  check takes the same slot, so with several slots the old scanner can run on for a while.
 - Refused inputs: Git LFS (any tracked LFS attribute), edits inside a submodule, replace refs.
 
 ## History and results

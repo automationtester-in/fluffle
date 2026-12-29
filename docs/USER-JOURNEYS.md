@@ -100,9 +100,11 @@ attempt reviews the saved change, not the current checkout.
 ### 9. Retry or stop an attempt
 
 - Retry: `fluffle request retry REQ RUN_ID` or **Retry saved attempt**. A new run ID links to the old one.
-  If the worker died, Retry waits until Fluffle confirms the old container is gone.
+  If the worker of a CodeRabbit attempt died, Retry waits until Fluffle confirms the old container is gone.
+  A local PR-Agent attempt can be retried at once.
 - Stop: `fluffle request stop REQ [RUN_ID]` for all attempts or one; `fluffle stop ID` for a
-  single review. The dashboard shows "Stop requested" until Docker confirms.
+  single review. For a CodeRabbit attempt the dashboard shows "Stop requested" until Docker confirms. A local
+  attempt has no such confirmation and shows its final status when it ends.
 
 ### 10. Review the latest checkout again
 
@@ -163,19 +165,20 @@ If capacity is low, Fluffle explains
 the wait. Stop cancels it. Read the short summary and expand dashboard evidence to
 see findings or missing coverage. Remove an image entry to disable that check.
 
-## Planned: more than one provider
+### 18. Compare two providers on a saved change
+
+After a CodeRabbit request, configure the [offline PR-Agent adapter](PR-AGENT.md#local-policy-adapter).
+Run `fluffle request add REQ --provider pr-agent --profile local`. Open the request
+in the dashboard and compare the checkout and patch evidence. A retry uses the
+same provider and profile. Stop signals the running check.
+
+## Planned hosted providers
 
 ### Set up a provider profile
 
 You add a named profile for a provider and finish its setup. CodeRabbit uses its existing
 login, PR-Agent needs an approved model endpoint, and a hosted PR reviewer may need a GitHub
 App and repository enablement. Fluffle keeps every credential outside the checkout and reports.
-
-### One request, several providers
-
-You choose a CodeRabbit profile and a PR-Agent profile for one saved change. Each attempt shows
-its provider, the context it received, whether it completed, and its coverage. A full quota on
-one profile never moves its attempt to another account.
 
 ### Import an existing hosted review
 

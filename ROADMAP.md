@@ -316,7 +316,7 @@ the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which
    AC: a written pilot report with pass or fail per criterion.
    [Pilot results](docs/PR-AGENT.md#synthetic-comparison-december-2026) distinguish
    simulated failures from live model reviews and the same-change comparison.
-2. **Provider in requests.** Add an explicit provider and profile to attempts. One request
+2. [x] **Provider in requests.** Add an explicit provider and profile to attempts. One request
    can hold a CodeRabbit and a PR-Agent attempt; evidence shows the context each received,
    whether it completed, coverage, and reuse. CodeRabbit-only requests keep working.
 3. **Hosted PR reviewers.** Per provider (Graphite, Greptile, others from

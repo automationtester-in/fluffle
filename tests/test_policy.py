@@ -310,6 +310,9 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("RAM unknown", estimate())
         add("last", usage={"cost_usd": 0, "cpu_percent": 4, "peak_memory_mb": 100})
         self.assertNotIn("RAM unknown", estimate())
+        for n, megabytes in enumerate((999.6, 1500, 1536.4, 1540, 2048)):
+            add(f"run-{n}" if n < 4 else "last", usage={"peak_memory_mb": megabytes})
+        self.assertIn("peak RAM 1536 MiB (1000–2048, n=5)", estimate())
         add("last", result="failure", usage={})
         self.assertIsNone(estimate())
         for column, value in (("repository", "other"), ("profile", "other")):  # five good runs, but not of this one

@@ -129,6 +129,11 @@ Waiting is off by default. The selection summary shows which profiles have reach
 the request still asks CodeRabbit to review and records the provider’s result. Fluffle uses
 the profiles you choose.
 
+Add a PR-Agent attempt from the CLI with
+`fluffle request add REQ --provider pr-agent --profile local`. The request page
+shows its provider and profile, local diff evidence, log and retry action.
+The reviewer picker starts CodeRabbit attempts.
+
 Search review requests by repository, request ID, revision, run ID, provider,
 profile, or result. Request and attempt links contain the private launch token and expire
 when the server stops. After a restart, open the new URL and search for the saved request
@@ -151,12 +156,13 @@ for that repository. Choose the scope and reviewers before starting it.
 **Stop run** applies to the selected attempt. The response separates whether Fluffle
 recorded the stop request, whether Docker confirmed the stop, and the attempt's saved
 status. A queued attempt is marked stopped without contacting Docker. For a running
-attempt, Fluffle records intent before contacting the Docker daemon saved for that
-attempt. The worker records the final outcome.
+CodeRabbit attempt, Fluffle records intent before contacting the Docker daemon saved for that
+attempt. A running local PR-Agent attempt sees the request itself, so there is no Docker
+confirmation. The worker records the final outcome.
 **Stop outstanding runs** targets the request's active and queued attempts. If
 the launch process exits before claiming an attempt, Fluffle marks it as failed.
-If a worker dies during a review, Retry becomes available after Docker confirms the old container is
-gone. When `fluffle prune` has removed a request's saved input, the request shows **Input expired**
+If a worker dies during a CodeRabbit review, Retry becomes available after Docker confirms the old container is
+gone. A local PR-Agent attempt can be retried at once. When `fluffle prune` has removed a request's saved input, the request shows **Input expired**
 with the date. **Retry unavailable: input expired** and **Add unavailable: input expired** are
 disabled, and the API refuses both with the same explanation. Its attempts, reports, and logs that
 were kept stay readable. Use **Set up a review of the latest checkout** to review the code again. A read-only HTML snapshot lists saved attempts and links to the original

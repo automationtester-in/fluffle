@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from fluffle import docker, onboard
+from fluffle import docker, onboard, policy
 from fluffle.config import ConfigError
 from fluffle.grouped import (
     GroupedReviews,
@@ -24,6 +24,7 @@ from fluffle.grouped import (
     recovered_run,
     remove_attempt_container,
     settle_abandoned,
+    terminal_cleanup_pending,
 )
 from fluffle.review import EXIT_INTERRUPTED, EXIT_OK, EXIT_QUOTA, EXIT_RATE_LIMITED
 from fluffle.state import process_started
@@ -128,6 +129,334 @@ class GroupedTests(unittest.TestCase):
         self.assertEqual(retry[0]["retry_of"], runs[1]["id"])
         with self.assertRaisesRegex(ConfigError, "was not found"):
             self.coordinator.retry(request["id"], "missing")
+
+    @unittest.skipUnless(policy.SNAPSHOTS_SUPPORTED, "offline checks need macOS or Linux")
+    def test_add_local_pr_agent_uses_saved_patch_and_retries_without_coderabbit(self):
+        state = self.workspace.state
+        (self.repo / "file.txt").write_text("change\n", encoding="utf-8")
+        request, original = self.create(local=True)
+        rid = request["id"]
+        with self.assertRaisesRegex(ConfigError, "local Docker"):
+            self.coordinator.add(rid, "team-a", provider="pr-agent")
+        with self.assertRaisesRegex(ConfigError, "Pin the local"):
+            self.coordinator.add(rid, "local", provider="pr-agent")
+        image = "sha256:" + "a" * 64
+        config = state.root / "reviewers.toml"
+        config.write_text(f'[images]\npr-agent="{image}"\nruff="{image}"\n')
+        added = self.coordinator.add(rid, "local", provider="pr-agent")
+        with self.assertRaisesRegex(ConfigError, "already has"):
+            self.coordinator.add(rid, "local", provider="pr-agent")
+        (self.repo / "file.txt").write_text("unsaved later edit\n", encoding="utf-8")
+
+        def check(image_id, mount, args, **options):
+            self.assertEqual(image_id, image)
+            self.assertEqual(args, ["/opt/fluffle/review"])
+            self.assertEqual([p.name for p in mount.iterdir()], ["change.diff"])
+            diff = (mount / "change.diff").read_text()
+            self.assertIn("+change", diff)
+            self.assertNotIn("unsaved later edit", diff)
+            report = {
+                "review": {"key_issues_to_review": [{"relevant_file": "file.txt", "start_line": 1}]},
+                "coverage": {
+                    "total_chunks": 1,
+                    "failed_chunks": 0,
+                    "files_not_reviewed": [],
+                    "files_partially_reviewed": [],
+                },
+                "usage": {"total_tokens": 4},
+            }
+            return 0, json.dumps(report), {}
+
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "run_check", side_effect=check) as scanner,
+            patch("fluffle.grouped.run_review") as primary,
+            patch("fluffle.admission.host_resources", return_value={"cpu_percent": 0, "available_mb": 4096}),
+        ):
+            self.assertEqual(self.coordinator.execute(rid, added), 0)
+            scanner.assert_called_once()
+            primary.assert_not_called()
+        run = added[0]["id"]
+        evidence = state.read_evidence(run)
+        self.assertEqual(evidence["provider"], "pr-agent")
+        self.assertEqual(evidence["checks"]["pr-agent"]["tokens"], 4)
+        self.assertEqual(len(evidence["review_input"]["patch_sha256"]), 64)
+        self.assertFalse(evidence["reused"])
+        self.assertIn("file.txt:1", state.retained_log(run).read_text())
+        self.assertEqual([r["provider"] for r in self.coordinator.store.runs(rid)], ["coderabbit", "pr-agent"])
+        self.assertEqual(original[0]["profile"], "team-a")
+        config.unlink()
+        with self.assertRaisesRegex(ConfigError, "Pin the local"):
+            self.coordinator.retry(rid, run)
+        config.write_text(f'[images]\npr-agent="{image}"')
+        retry = self.coordinator.retry(rid, run)[0]
+        self.assertEqual((retry["provider"], retry["retry_of"]), ("pr-agent", run))
+        self.coordinator.store.update_run(rid, retry["id"], status="running")
+        with patch.object(docker, "stop_container") as stop:
+            result = self.coordinator.stop(rid, retry["id"])
+            self.assertTrue(result[retry["id"]]["stop_requested"])
+            stop.assert_not_called()
+
+    def pin_local_reviewer(self) -> None:
+        """Make local attempts possible on every system. The check itself is replaced in these tests."""
+        supported = patch.object(policy, "SNAPSHOTS_SUPPORTED", True)
+        supported.start()
+        self.addCleanup(supported.stop)
+        (self.workspace.state.root / "reviewers.toml").write_text(f'[images]\npr-agent="sha256:{"b" * 64}"')
+
+    def test_a_local_attempt_is_refused_where_offline_checks_cannot_run(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        with patch.object(policy, "SNAPSHOTS_SUPPORTED", False):
+            with self.assertRaisesRegex(ConfigError, "macOS or Linux"):
+                self.coordinator.add(request["id"], "local", provider="pr-agent")
+
+    def test_attempts_of_one_provider_do_not_hold_up_the_other(self):
+        """A CodeRabbit profile may be called `local` too."""
+        self.pin_local_reviewer()
+        store = self.coordinator.store
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                request, _ = self.create()
+                rid = request["id"]
+                primary = store.add_runs(rid, ["local"])[0]
+                if lost:  # its cleanup is still open, and is not this attempt's business
+                    store.update_run(
+                        rid, primary["id"], status="failure", execution_claim="lost", docker_cleanup_confirmed=False
+                    )
+                with patch.object(docker, "remove_review_container", return_value=False) as remove:
+                    added = self.coordinator.add(rid, "local", provider="pr-agent")
+                remove.assert_not_called()
+                self.assertEqual([row["provider"] for row in store.runs(rid)[1:]], ["coderabbit", "pr-agent"])
+                for provider in ("coderabbit", "pr-agent"):
+                    with self.assertRaises(ConfigError):
+                        store.add_runs(rid, ["local"], provider=provider)
+                self.coordinator.stop(rid, added[0]["id"])
+
+    def test_an_active_attempt_from_before_providers_were_saved_is_coderabbits(self):
+        request, _ = self.create()
+        rid = request["id"]
+        store = self.coordinator.store
+        rows = store.runs(rid)
+        del rows[0]["provider"]
+        store._write(store.records / rid / "runs.json", rows)
+        with self.assertRaisesRegex(ConfigError, "already has an attempt in progress"):
+            self.coordinator.add(rid, rows[0]["profile"])
+        self.assertEqual(len(store.runs(rid)), 1)
+
+    def test_a_remote_worker_refuses_a_local_attempt(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        worker = GroupedReviews(
+            self.workspace.config(), self.workspace.state, None, self.workspace.base, image="sha256:" + "c" * 64
+        )
+        with self.assertRaisesRegex(ConfigError, "on a local Docker host"):
+            worker.add(request["id"], "local", provider="pr-agent")
+
+    def test_a_failed_local_attempt_says_why(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        check = {"status": "failed", "reason": "cannot capture review diff", "duration_seconds": 1.5}
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", return_value={"pr-agent": check}),
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), 1)
+        run = added[0]["id"]
+        self.assertIn("cannot capture review diff", self.workspace.state.retained_log(run).read_text(encoding="utf-8"))
+        self.assertEqual(self.coordinator.store.runs(rid)[-1]["reason"], "cannot capture review diff")
+        summary = self.workspace.state.read_evidence(run)["usage_summary"]
+        self.assertEqual(summary, "PR-Agent (local) failed · 1.5s · tokens unknown")
+
+    @unittest.skipUnless(policy.SNAPSHOTS_SUPPORTED, "offline checks need macOS or Linux")
+    def test_a_local_attempt_reviews_mode_and_link_changes_of_the_saved_edits(self):
+        self.pin_local_reviewer()
+        report = {
+            "review": {"key_issues_to_review": []},
+            "coverage": {
+                "total_chunks": 1,
+                "failed_chunks": 0,
+                "files_not_reviewed": [],
+                "files_partially_reviewed": [],
+            },
+            "usage": {},
+        }
+        file = self.repo / "file.txt"
+
+        def executable():
+            file.chmod(0o755)
+
+        def link():
+            file.unlink()
+            file.symlink_to("elsewhere")
+
+        def link_and_text():
+            link()
+            (self.repo / "new.txt").write_text("new\n", encoding="utf-8")
+
+        for change, expected in (
+            (executable, [b"new mode 100755"]),
+            (link, [b"new file mode 120000", b"+elsewhere"]),
+            (link_and_text, [b"new file mode 120000", b"+elsewhere", b"+new"]),
+        ):
+            with self.subTest(change.__name__):
+                change()
+                request, _ = self.coordinator.create(str(self.repo), ["team-a"], local=True, include_untracked=True)
+                rid = request["id"]
+                seen = []
+
+                def check(_image, mount, _args, seen=seen, **_options):
+                    seen.append((mount / "change.diff").read_bytes())
+                    return 0, json.dumps(report), {}
+
+                with (
+                    patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+                    patch.object(docker, "run_check", side_effect=check),
+                    patch("fluffle.admission.host_resources", return_value={"cpu_percent": 0, "available_mb": 4096}),
+                ):
+                    added = self.coordinator.add(rid, "local", provider="pr-agent")
+                    self.assertEqual(self.coordinator.execute(rid, added), 0)
+                self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], "complete")
+                for text in expected:
+                    self.assertIn(text, seen[0])
+            self.git("reset", "-q", "--hard")
+            self.git("clean", "-qfd")
+
+    @unittest.skipUnless(policy.SNAPSHOTS_SUPPORTED, "offline checks need macOS or Linux")
+    def test_a_local_attempt_without_a_change_says_so(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()  # its head is its base
+        rid = request["id"]
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "run_check") as scanner,
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), 0)
+        scanner.assert_not_called()
+        self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], "skipped")
+        evidence = self.workspace.state.read_evidence(added[0]["id"])
+        self.assertEqual(evidence["checks"]["pr-agent"]["reason"], "no patch to review")
+
+    def test_the_log_of_a_local_attempt_is_there_as_soon_as_it_runs(self):
+        """Without one, a reader would ask the selected Docker for a container that does not exist."""
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        state = self.workspace.state
+        mark = state.mark_running
+        found = []
+
+        def marked(run_id, info):
+            found.append((state.running_log(run_id).is_file(), info["provider"]))
+            mark(run_id, info)
+
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", return_value={"pr-agent": {"status": "clean"}}),
+            patch.object(state, "mark_running", side_effect=marked),
+        ):
+            added = self.coordinator.add(request["id"], "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(request["id"], added), 0)
+        self.assertEqual(found, [(True, "pr-agent")])
+
+    def test_a_local_attempt_that_fails_early_can_be_retried_at_once(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        added = self.coordinator.add(rid, "local", provider="pr-agent")
+        with patch("fluffle.grouped.run_pr_agent_attempt", side_effect=OSError("disk full")):
+            self.assertEqual(self.coordinator.execute(rid, added), 1)
+        row = self.coordinator.store.runs(rid)[-1]
+        self.assertEqual((row["status"], row["reason"]), ("failure", "disk full"))
+        self.assertFalse(terminal_cleanup_pending(row))
+
+    def test_a_local_attempt_leaves_the_docker_server_of_coderabbit_alone(self):
+        """That server can be another machine, or be down, while the offline check runs here."""
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        remote = AssertionError("asked the Docker server")
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(docker, "pin_target", side_effect=remote),
+            patch.object(docker, "daemon_id", side_effect=remote),
+            patch.object(docker, "remove_review_container", side_effect=remote),
+            patch.object(policy.CheckSet, "run", return_value={"pr-agent": {"status": "clean"}}),
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), 0)
+            row = self.coordinator.store.runs(rid)[-1]
+            self.assertEqual(row["status"], "complete")
+            self.assertFalse([key for key in row if key in {"docker_context", "docker_daemon_id", "docker_config_dir"}])
+            # A worker that died leaves no container of this name. The scanner's own slot has its cleanup.
+            for status in ("running", "failure"):
+                with self.subTest(status):
+                    lost = self.coordinator.add(rid, "local", provider="pr-agent")[0]
+                    self.coordinator.store.update_run(
+                        rid,
+                        lost["id"],
+                        status=status,
+                        worker_pid=99999999,
+                        execution_claim="lost",
+                        docker_cleanup_confirmed=False,
+                    )
+                    retry = self.coordinator.retry(rid, lost["id"])[0]
+                    self.assertEqual((retry["provider"], retry["retry_of"]), ("pr-agent", lost["id"]))
+                    self.coordinator.stop(rid, retry["id"])
+
+    def test_an_interrupted_local_attempt_has_no_container_to_stop(self):
+        self.pin_local_reviewer()
+        request, _ = self.create()
+        rid = request["id"]
+        started = threading.Event()
+
+        def check(*args, **_options):
+            started.set()
+            self.assertTrue(args[4].wait(10))
+            return {"pr-agent": {"status": "cancelled"}}
+
+        def interrupted(_futures):
+            self.assertTrue(started.wait(10))
+            raise KeyboardInterrupt
+
+        with (
+            patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+            patch.object(policy.CheckSet, "run", side_effect=check, autospec=True),
+            patch("fluffle.grouped.as_completed", side_effect=interrupted),
+            patch("fluffle.grouped.stop_running") as stop,
+        ):
+            added = self.coordinator.add(rid, "local", provider="pr-agent")
+            self.assertEqual(self.coordinator.execute(rid, added), EXIT_INTERRUPTED)
+        stop.assert_not_called()
+        self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], "stopped")
+
+    def test_local_pr_agent_completion_and_cancellation(self):
+        from fluffle import review
+
+        self.pin_local_reviewer()
+        state = self.workspace.state
+        request, _ = self.create()
+        rid = request["id"]
+        for status, expected, code in (
+            ("skipped", "skipped", 0),
+            ("partial", "failure", 1),
+            ("failed", "failure", 1),
+            ("cancelled", "stopped", 130),
+        ):
+            with (
+                self.subTest(status=status),
+                patch.object(docker, "scanner_host", return_value="unix:///example.sock"),
+                patch.object(policy.CheckSet, "run", return_value={"pr-agent": {"status": status}}) as check,
+            ):
+                added = self.coordinator.add(rid, "local", provider="pr-agent")
+                self.assertEqual(self.coordinator.execute(rid, added), code)
+                self.assertEqual(check.call_args.kwargs["committed_head"], request["head"])
+                self.assertEqual(self.coordinator.store.runs(rid)[-1]["status"], expected)
+        cancel = threading.Event()
+        cancel.set()
+        self.assertEqual(review.run_pr_agent_attempt(state, "cancelled", request, self.repo, cancel, None), 130)
 
     def test_create_reports_unavailable_home_directory(self) -> None:
         with patch.object(Path, "expanduser", side_effect=RuntimeError("unknown home")):

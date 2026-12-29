@@ -166,6 +166,14 @@ fluffle request stop REQUEST_ID            # all active attempts
 fluffle request stop REQUEST_ID RUN_ID     # one attempt
 ```
 
+To review the same saved change with a local model, pin a
+[PR-Agent image](https://github.com/automationtester-in/fluffle/blob/main/docs/PR-AGENT.md#local-policy-adapter)
+in `reviewers.toml`, then run
+`fluffle request add REQUEST_ID --provider pr-agent --profile local`.
+The new attempt gets a frozen diff and runs offline. It uses no CodeRabbit slot.
+Read its locations with `fluffle logs RUN_ID` within seven days; after that they stay under **Evidence** in the
+dashboard. Retry keeps the provider and profile.
+
 `request start` requires at least one `--profile` and waits until every attempt finishes. With
 `--detach` it returns once a background worker has taken over, and prints how to follow and stop the
 reviews. The worker keeps running after you close the terminal; its output is in `launches/` in the
@@ -618,7 +626,7 @@ MIT. See [LICENSE](https://github.com/automationtester-in/fluffle/blob/main/LICE
 | [CodeRabbit](https://github.com/automationtester-in/fluffle/blob/main/docs/CODERABBIT.md) | Provider login, commands, and review evidence. |
 | [Private review archives](https://github.com/automationtester-in/fluffle/blob/main/docs/ARCHIVE.md) | Use `fluffle archive export`, `verify`, `show`, and `restore` to preserve, read, and replay reviews. |
 | [Automatic checks](https://github.com/automationtester-in/fluffle/blob/main/docs/SCANNERS.md) | The optional review policy: offline scanners, local PR-Agent and Aider, limits and evidence. |
-| [PR-Agent](https://github.com/automationtester-in/fluffle/blob/main/docs/PR-AGENT.md) | Separate pilot for a second reviewer. |
+| [PR-Agent](https://github.com/automationtester-in/fluffle/blob/main/docs/PR-AGENT.md) | Offline reviewer setup and synthetic pilot results. |
 | [Reviewer research](https://github.com/automationtester-in/fluffle/blob/main/docs/REVIEWER-RESEARCH.md) | Provider candidates and evaluation criteria. |
 | [Remote execution](https://github.com/automationtester-in/fluffle/blob/main/docs/REMOTE-EXECUTION.md) | Enroll a rootless Docker worker over OpenSSH and submit reviews with `fluffle worker`. |
 | [Release guide](https://github.com/automationtester-in/fluffle/blob/main/docs/RELEASING.md) | Check, package, and publish an approved candidate. |

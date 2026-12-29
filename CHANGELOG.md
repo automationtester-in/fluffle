@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Saved requests
+
+- Add a local PR-Agent attempt with `fluffle request add ID --provider pr-agent --profile local`.
+  The dashboard shows the provider and evidence alongside CodeRabbit attempts.
+  Retries preserve the selected provider. Existing commands default to CodeRabbit.
+
 ### Review estimates
 
 - Before starting a live review, Fluffle can show the median and observed range of
@@ -11,6 +17,8 @@
   that are not in Git only with `--include-untracked`.
 - An empty `--dir`, and a selected folder that disappears or is replaced by a link while a review is prepared,
   are refused.
+- An option after `--dir`, as in `--dir --agent`, is no longer taken for a folder. For a folder whose name starts
+  with a dash, use `--dir=NAME`. A folder that the system cannot look up is refused too.
 
 ### Local reviewer results
 

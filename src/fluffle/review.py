@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from threading import Event
 from typing import Any, NamedTuple, TextIO
@@ -646,8 +646,8 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
     directory = _flag_value(review_args, "--dir")
     if directory is None and "--dir" not in review_args:
         return repo, None
-    if not directory:
-        return None, "Pass a folder after --dir."
+    if not directory or (directory.startswith("-") and f"--dir={directory}" not in review_args):
+        return None, "Pass a folder after --dir. If its name starts with a dash, use --dir=NAME."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
     mount = PurePosixPath("/repo")
@@ -655,11 +655,12 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         relative = (mount / directory).relative_to(mount)
         selected = repo.joinpath(*relative.parts).resolve()
         selected.relative_to(repo.resolve())
+        # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
+        steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
+        exists = all(step.is_dir() for step in (*steps, selected))
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
-    # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
-    steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
-    if not all(step.is_dir() for step in (*steps, selected)):
+    if not exists:
         return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
     return selected, None
 
@@ -1127,6 +1128,97 @@ def stop_running(state: State, docker_context: docker.DockerContext, request_id:
     return docker.stop_container(docker_context, f"fluffle-{request_id}")
 
 
+def local_agent_policy(state: State) -> policy.Policy:
+    plan = policy.load(state)
+    if not plan or "pr-agent" not in plan.images:
+        raise ConfigError("Pin the local PR-Agent image in reviewers.toml before adding a PR-Agent attempt.")
+    return replace(plan, images={"pr-agent": plan.images["pr-agent"]})
+
+
+def run_pr_agent_attempt(
+    state: State, run_id: str, request: dict, repo: Path, cancel: Event, context: docker.DockerContext
+) -> int:
+    """Run only the local diff reviewer. No account, provider credentials or quota are involved."""
+    plan = local_agent_policy(state)
+    started = utc_iso()
+    stop = policy.StopSignal(state, run_id, cancel)
+    info = {
+        "provider": "pr-agent",
+        "profile": "pr-agent:local",
+        "repository": request["repository"],
+        "branch": current_branch(repo),
+        "started_at_utc": started,
+        "status": "running",
+        "pid": os.getpid(),
+    }
+    with state.transition():
+        if stop.is_set():
+            return EXIT_INTERRUPTED
+        # The log comes first: for a running review without one, readers ask Docker for its container.
+        log = state.running_log(run_id)
+        log.write_text("PR-Agent is reviewing the saved diff locally.\n", encoding="utf-8")
+        state.mark_running(run_id, info)
+    try:
+        base = request["head"] if request["local"] else request["base"]
+        check = policy.CheckSet().run(
+            plan,
+            state,
+            repo,
+            stop,
+            True,
+            base,
+            committed_head=None if request["local"] else request["head"],
+            staged=request["local"],
+            docker_host=docker.scanner_host(context),
+        )["pr-agent"]
+        status = check["status"]
+        if stop.is_set() or status == "cancelled":
+            result, completion, rc = "interrupted", "cancelled", EXIT_INTERRUPTED
+        elif status in {"clean", "findings"}:
+            result, completion, rc = "success", "review_completed", EXIT_OK
+        elif status == "skipped":
+            result, completion, rc = "skipped", "review_skipped", EXIT_OK
+        else:
+            result, completion, rc = "incomplete" if status == "partial" else "failure", status, EXIT_FAIL
+        tokens = check.get("tokens")
+        seconds = f" · {check['duration_seconds']:g}s" if "duration_seconds" in check else ""
+        evidence = {
+            "provider": "pr-agent",
+            "profile": "local",
+            "completion_status": completion,
+            "review_input": {
+                "kind": "frozen-diff",
+                "base": base,
+                "head": request["head"],
+                "local": request["local"],
+                "patch_sha256": check.get("patch_sha256"),
+                "network": "none",
+            },
+            "runner_image_id": plan.images["pr-agent"],
+            "checks": {"pr-agent": check},
+            "reused": False,
+            "usage_summary": f"PR-Agent (local) {status}{seconds} · tokens {'unknown' if tokens is None else tokens}",
+        }
+        with log.open("a", encoding="utf-8") as output:
+            print(f"PR-Agent {completion} ({status}).", check.get("reason", ""), file=output)
+            for finding in check.get("findings", []):
+                print(f"{finding['path']}:{finding['line']}", file=output)
+        state.write_evidence(run_id, evidence)
+        state.append_run(
+            {key: info[key] for key in ("profile", "repository", "branch", "started_at_utc")}
+            | {
+                "request_id": run_id,
+                "finished_at_utc": utc_iso(),
+                "output_path": "",
+                "exit_code": str(rc),
+                "result": result,
+            }
+        )
+        return rc
+    finally:
+        state.clear_running(run_id)
+
+
 def run_review(
     config: Config,
     state: State,
@@ -1560,6 +1652,8 @@ def _run_review(
         **metadata,
         **_provider_evidence(context, completion),
     }
+    if expected_head:
+        evidence["review_input"] = {"kind": "checkout", "head": expected_head, "base": base_commit}
     if (
         result == "success"
         and estimate_group

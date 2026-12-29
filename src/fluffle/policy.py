@@ -36,6 +36,7 @@ _LIMITS = {
     "timeout": (1, 3600),
 }
 PATCH_REVIEWERS = {"pr-agent", "aider"}
+SNAPSHOTS_SUPPORTED = hasattr(os, "O_NOFOLLOW")  # Windows cannot copy a checkout without following links
 _MAX_BYTES = 128 * 1024 * 1024
 
 
@@ -169,7 +170,7 @@ def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str]
         .stdout.decode()
         .split("\0")
     )
-    if len(names) > 10001 or not hasattr(os, "O_NOFOLLOW"):
+    if len(names) > 10001 or not SNAPSHOTS_SUPPORTED:
         raise ValueError("Unsupported snapshot")
     # The outer TemporaryDirectory stays private. Allow the container UID to
     # traverse the bind mount even with a restrictive host umask.
@@ -212,9 +213,19 @@ def snapshot(repo: Path, dest: Path, include_untracked: bool, omitted: list[str]
 
 
 def frozen_diff(
-    repo: Path, dest: Path, base: str | None, *, committed_head: str | None = None, omitted: list[str] | None = None
+    repo: Path,
+    dest: Path,
+    base: str | None,
+    *,
+    committed_head: str | None = None,
+    omitted: list[str] | None = None,
+    staged: bool = False,
 ) -> bytes:
-    """Use an isolated Git index, without the source repository's hooks or filter commands."""
+    """Use an isolated Git index, without the source repository's hooks or filter commands.
+
+    `staged` takes the whole change from the checkout's own index, as a restored request holds it. The copied files
+    in `dest` have no links and no file modes.
+    """
     if not base or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base):
         raise ValueError("A resolved base commit is required")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -225,11 +236,14 @@ def frozen_diff(
             ["git", *args], cwd=cwd, env=env, input=stdin, capture_output=True, check=True, timeout=30
         ).stdout
 
-    objects = quoted_git_path(git_path(repo, "objects", env))
+    clean = dict(env)
+    objects = quoted_git_path(git_path(repo, "objects", clean))
     with tempfile.TemporaryDirectory() as directory:
         git(directory, "init", "--bare", "--template=", "--object-format=" + ("sha1" if len(base) == 40 else "sha256"))
         env.update(GIT_DIR=directory, GIT_WORK_TREE=str(dest), GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
-        if committed_head is not None:
+        if staged:
+            shutil.copyfile(git_path(repo, "index", clean), Path(directory) / "index")
+        elif committed_head is not None:
             if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", committed_head):
                 raise ValueError("A resolved head commit is required")
             git(dest, "read-tree", committed_head)
@@ -406,6 +420,7 @@ class CheckSet:
         base: str | None = None,
         *,
         committed_head: str | None = None,
+        staged: bool = False,
         docker_host: str = docker.DEFAULT_SCANNER_HOST,
         unchanged: Callable[[], bool] = lambda: True,
     ) -> dict:
@@ -438,7 +453,9 @@ class CheckSet:
                 patch = None
                 if PATCH_REVIEWERS.intersection(policy.images).difference(results):
                     try:
-                        patch = frozen_diff(repo, dest, base, committed_head=committed_head, omitted=omitted)
+                        patch = frozen_diff(
+                            repo, dest, base, committed_head=committed_head, omitted=omitted, staged=staged
+                        )
                     except (OSError, ValueError, subprocess.SubprocessError):
                         pass
                 for file in files:
@@ -470,7 +487,8 @@ class CheckSet:
                     else:
                         args = scanners.arguments(name, files)
                     if not args:
-                        results[name] = {"status": "skipped", "reason": "no matching files"}
+                        reason = "no patch to review" if name in PATCH_REVIEWERS else "no matching files"
+                        results[name] = {"status": "skipped", "reason": reason}
                         continue
                     with policy.slot(state, cancel) as ready:
                         if not ready:
@@ -561,7 +579,11 @@ def estimate(state: State, repository: str, profile: str, group: str) -> str | N
         values = samples[key]
         if len(values) < 5:
             return "unknown"
-        return f"{median(values):.3g}{unit} ({min(values):.3g}–{max(values):.3g}, n={len(values)})"
+        # Three digits are enough, but from 1000 on they would print as 1.54e+03.
+        middle, low, high = (
+            f"{value:.0f}" if value >= 100 else f"{value:.3g}" for value in (median(values), min(values), max(values))
+        )
+        return f"{middle}{unit} ({low}–{high}, n={len(values)})"
 
     if len(samples["duration_seconds"]) < 5:
         return None

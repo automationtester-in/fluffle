@@ -296,6 +296,9 @@ class RunReviewTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertIn("FLUFFLE_PINNED_HEAD=saved-head", command)
         self.assertIn("--base-commit", command)
+        received = self.fx.state.read_evidence(self.fx.state.read_runs()[-1]["request_id"])["review_input"]
+        base = command[command.index("--base-commit") + 1]
+        self.assertEqual(received, {"kind": "checkout", "head": "saved-head", "base": base})
 
     def test_full_local_target_still_starts_a_container(self) -> None:
         self.fx.state.ensure_profile("team-a")
@@ -653,6 +656,19 @@ class BasePreflightTests(unittest.TestCase):
             if link:
                 (repo / "chosen").unlink()
             (repo / "chosen").mkdir()
+
+    def test_an_option_after_dir_is_not_taken_for_a_folder(self) -> None:
+        (self.fx.repo / "--agent").mkdir()
+        with self.assertRaisesRegex(ConfigError, "Pass a folder after --dir"):
+            self.call(dry_run=True, review_args=["--dir", "--agent"])
+        self.assertEqual(self.call(dry_run=True, review_args=["--dir=--agent"]), 0)
+
+    def test_a_folder_that_cannot_be_looked_up_is_a_wrong_dir(self) -> None:
+        (self.fx.repo / "folder").mkdir()
+        with mock.patch.object(Path, "is_dir", side_effect=OSError("File name too long")):
+            selected, problem = review._review_directory(self.fx.repo, ["--dir", "folder"])
+        self.assertIsNone(selected)
+        self.assertIn("--dir must resolve to a directory", problem)
 
     def test_a_selected_folder_that_disappears_at_the_start_is_not_called_another_repository(self) -> None:
         folder = self.fx.repo / "folder"

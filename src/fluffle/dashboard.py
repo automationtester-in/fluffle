@@ -1204,7 +1204,7 @@ def make_handler(
                 live = state.running_log(request_id)
                 if live.is_file():
                     span = _file_span(live, offset)
-                elif info is not None:
+                elif info is not None and info.get("provider") != "pr-agent":
                     data = docker.container_logs(docker_context, f"fluffle-{request_id}")
                     span = _bytes_span(data, offset) if data is not None else None
                 else:
@@ -1613,6 +1613,7 @@ def display_requests(requests: list[dict]) -> list[dict]:
             **{key: request[key] for key in request_fields if key in request},
             "runs": [
                 {
+                    "provider": "coderabbit",  # Records from before the provider was saved are CodeRabbit's.
                     **{key: run[key] for key in run_fields if key in run},
                     "retryable": run.get("status") not in {"pending", "running"} and not terminal_cleanup_pending(run),
                 }
@@ -2656,7 +2657,7 @@ function groupButton(label, request, action, run = "") {
   if (run) button.dataset.run = run;
   return button;
 }
-const PROVIDER_NAMES = new Map([["coderabbit", "CodeRabbit"]]);
+const PROVIDER_NAMES = new Map([["coderabbit", "CodeRabbit"], ["pr-agent", "PR-Agent"]]);
 function providerName(item) {
   return PROVIDER_NAMES.get(item.provider) || item.provider || "Unknown provider";
 }
@@ -2811,7 +2812,7 @@ function renderAttempt(request, run, busy, forUpdate = false) {
     actions.append(groupButton(label, request.id, "stop", run.id));
   }
   if (GROUPED_ACTIONS && !isOutstanding(run) && run.retryable) {
-    const inProgress = busy.has(run.profile);
+    const inProgress = busy.has(JSON.stringify([run.provider, run.profile]));
     const expired = Boolean(request.input_expired_at);
     const label = expired ? "Retry unavailable: input expired"
       : inProgress ? "Retry after active run" : "Retry saved attempt";
@@ -2975,7 +2976,7 @@ function renderSavedRequest(request, forUpdate = false) {
   }
   card.append(heading);
   const runs = request.runs;
-  const busy = new Set(runs.filter(isOutstanding).map((run) => run.profile));
+  const busy = new Set(runs.filter(isOutstanding).map((run) => JSON.stringify([run.provider, run.profile])));
   const attempts = node("ul", "attempt-list");
   attempts.setAttribute("aria-label", "Review attempts, newest first");
   for (const run of [...runs].reverse()) attempts.append(renderAttempt(request, run, busy, forUpdate));
@@ -2989,7 +2990,7 @@ function renderSavedRequest(request, forUpdate = false) {
     profiles.dataset.profileChooser = request.id;
     profiles.setAttribute("aria-label", "Choose an additional reviewer");
     profiles.add(new Option("Choose reviewer", ""));
-    const used = new Set(runs.filter(isOutstanding).map((run) => run.profile));
+    const used = new Set(runs.filter((run) => isOutstanding(run) && run.provider !== "pr-agent").map((run) => run.profile));
     for (const profile of DATA.profiles) {
       if (!used.has(profile.name)) profiles.add(new Option(providerName(profile) + " · " + profile.name, profile.name));
     }
@@ -3283,6 +3284,8 @@ function stopAttemptMessage(id, attempt) {
   if (attempt.docker_confirmed === false) {
     return run + "Stop requested. Docker has not confirmed the stop. " + current;
   }
+  // Only a local review has no container of its own to confirm.
+  if (attempt.status === "running") return run + "Stop requested. The local review is stopping. " + current;
   return run + "Stop requested. The attempt stopped before Docker started.";
 }
 function stopResultsMessage(results) {

@@ -636,7 +636,15 @@ class GroupedEndpointTests(unittest.TestCase):
             "repository": "projects/app",
             "base": "base-sha",
             "head": "head-sha",
-            "runs": [{"id": "run-test", "status": "pending", "retryable": False, "retry_of": "run-original"}],
+            "runs": [
+                {
+                    "id": "run-test",
+                    "provider": "coderabbit",
+                    "status": "pending",
+                    "retryable": False,
+                    "retry_of": "run-original",
+                }
+            ],
         }
         with mock.patch.object(dashboard, "RequestStore") as factory:
             factory.return_value.list.return_value = [request]
@@ -653,6 +661,11 @@ class GroupedEndpointTests(unittest.TestCase):
             self.assertNotIn(b"daemon-secret", page)
             srv = Server(self, self.ws)
             self.assertIn(b"const GROUPED_ACTIONS = false;", srv.request("GET", "/")[1])
+
+    def test_display_requests_names_the_provider_of_records_from_before_it_was_saved(self) -> None:
+        runs = [{"id": "old", "profile": "team-a", "status": "failure"}, {"id": "new", "provider": "pr-agent"}]
+        shown = dashboard.display_requests([{"id": "req-1", "runs": runs}])[0]["runs"]
+        self.assertEqual([run["provider"] for run in shown], ["coderabbit", "pr-agent"])
 
     def test_display_requests_blocks_retry_during_pending_cleanup_and_hides_runtime_fields(self) -> None:
         requests = [
@@ -1236,6 +1249,7 @@ class GroupedEndpointTests(unittest.TestCase):
 
         self.grouped.create.side_effect = None
         request, attempts = {"id": "req-1"}, [{"id": "run-1", "status": "pending"}]
+        shown = {"id": "run-1", "provider": "coderabbit", "status": "pending", "retryable": False}
         self.grouped.create.return_value = request, attempts
         with mock.patch.object(dashboard, "spawn", side_effect=OSError("launch failed")):
             self.assertEqual(self.srv.post("/api/requests", self.payload)[0], 500)
@@ -1247,7 +1261,7 @@ class GroupedEndpointTests(unittest.TestCase):
             self.assertEqual(status, 202)
             self.assertEqual(
                 json.loads(result),
-                {"request": request, "runs": [{"id": "run-1", "status": "pending", "retryable": False}]},
+                {"request": request, "runs": [shown]},
             )
             launch.assert_called_once()
             self.assertEqual(
@@ -3938,6 +3952,17 @@ class LogEndpointTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["text"], "one\ntwo\nthree\n")
         logs.assert_called_once_with("ctx", f"fluffle-{self.rid}")
 
+    def test_a_local_review_that_ends_while_its_log_is_asked_for_reads_the_kept_log(self) -> None:
+        """Its live entry was read before it went away. No container has its name on any Docker."""
+        self.entry(provider="pr-agent")
+        with mock.patch.object(docker, "container_logs", side_effect=AssertionError("asked Docker")):
+            status, body = self.srv.request("GET", f"/api/log/{self.rid}")
+            self.assertEqual((status, json.loads(body)["status"]), (409, "starting"))
+            self.ws.state.logs_dir().mkdir(parents=True, exist_ok=True)
+            self.ws.state.retained_log(self.rid).write_bytes(b"kept\n")
+            status, body = self.srv.request("GET", f"/api/log/{self.rid}")
+        self.assertEqual((status, json.loads(body)), (200, {"text": "kept\n", "offset": 5, "done": True}))
+
     def test_running_review_without_output_yet_is_starting(self) -> None:
         self.entry()
         with mock.patch.object(docker, "container_logs", return_value=None):
@@ -4417,7 +4442,7 @@ assert.equal(nodes["request-settings-error"].hidden, true);
         self.assertIn('"its review worker could not launch: "', html)
         self.assertIn("Earlier draft was saved, but", html)
         self.assertIn("Open earlier saved request ", html)
-        self.assertIn("runs.filter(isOutstanding).map((run) => run.profile)", html)
+        self.assertIn("runs.filter(isOutstanding).map((run) => JSON.stringify([run.provider, run.profile]))", html)
         self.assertIn('list.append(new Option(r, r.startsWith("~") ? "./" + r : r));', html)
         self.assertIn("const input = canonicalPath;", html)
         self.assertIn("reconcileRepositoryObservation(data);", html)
@@ -7622,9 +7647,11 @@ async function refresh() {}
     "run-1": {stop_requested: true, docker_confirmed: true, status: "stopped"},
     "run-2": {stop_requested: true, docker_confirmed: null, status: "stopped"},
     "run-3": {stop_requested: false, docker_confirmed: null, status: "failure"},
+    "run-4": {stop_requested: true, docker_confirmed: null, status: "running"},
   }), "Run run-1. Stop requested. Docker confirmed the stop. Current status is stopped. " +
     "Run run-2. Stop requested. The attempt stopped before Docker started. " +
-    "Run run-3. Current status is failure.");
+    "Run run-3. Current status is failure. " +
+    "Run run-4. Stop requested. The local review is stopping. Current status is running.");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
         result = subprocess.run(
@@ -7894,6 +7921,12 @@ const fresh = walk(renderSavedRequest(request));
 assert(fresh.some((el) => el.textContent === "Retry saved attempt" && !el.disabled));
 assert(fresh.some((el) => el.textContent === "Add reviewer to saved change"));
 assert(!fresh.some((el) => String(el.textContent).startsWith("Input expired")));
+const local = {...run, provider: "pr-agent", profile: "local"};
+const active = {id: "run-2", provider: "coderabbit", profile: "local", status: "running"};
+const mixed = walk(renderSavedRequest({...request, runs: [local, active]}));
+assert(mixed.some((el) => el.textContent === "Retry saved attempt" && !el.disabled));
+const same = walk(renderSavedRequest({...request, runs: [local, {...active, provider: "pr-agent"}]}));
+assert(same.some((el) => el.textContent === "Retry after active run" && el.disabled));
 const expired = walk(renderSavedRequest({...request, input_expired_at: "2026-01-01T00:00:00Z"}));
 const retry = expired.find((el) => el.textContent === "Retry unavailable: input expired");
 assert(retry && retry.disabled, "Retry is disabled for expired input");
