@@ -67,7 +67,7 @@ def _collect(slug: str, number: int) -> dict:
         if review["state"] == "COMMENTED" and not review["text"] and not found:
             continue
         commit = review["commit"]
-        scope = UNKNOWN if not commit else CURRENT if commit == pull["head"] else OUTDATED
+        scope = _scope(commit, pull["head"])
         row = {key: review[key] for key in ("reviewer", "state", "commit", "submitted_at", "url")}
         row |= {"scope": scope, "comments": found}
         kept = latest.get(review["reviewer"])
@@ -78,6 +78,39 @@ def _collect(slug: str, number: int) -> dict:
         "pull_request": {"number": number, **pull},
         "reviews": sorted(latest.values(), key=lambda row: row["reviewer"]),
     }
+
+
+def _scope(commit: str | None, head: str) -> str:
+    return UNKNOWN if not commit else CURRENT if commit == head else OUTDATED
+
+
+def valid_snapshot(snapshot: dict) -> bool:
+    """Check the fields used by both request show formats, including the claimed review scope."""
+
+    def strings(row: object, *keys: str) -> bool:
+        return isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key] for key in keys)
+
+    if not strings(snapshot, "saved_at_utc", "repository"):
+        return False
+    pull = snapshot.get("pull_request")
+    if not strings(pull, "head", "base", "url", "state") or type(pull.get("number")) is not int or pull["number"] < 1:
+        return False
+    reviews = snapshot.get("reviews")
+    if not isinstance(reviews, list) or not reviews:
+        return False
+    for row in reviews:
+        if not strings(row, "reviewer", "state", "url"):
+            return False
+        if not all(
+            key in row and (row[key] is None or isinstance(row[key], str)) for key in ("commit", "submitted_at")
+        ):
+            return False
+        if row.get("scope") != _scope(row["commit"], pull["head"]):
+            return False
+        comments = row.get("comments")
+        if not isinstance(comments, list) or not all(strings(item, "path", "url") for item in comments):
+            return False
+    return True
 
 
 def _rank(row: dict) -> tuple[bool, str]:

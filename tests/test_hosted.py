@@ -202,13 +202,35 @@ class HostedTests(unittest.TestCase):
             self.call(*args, reviews=rows, pull=PULL | {"url": "https://example.com/moved"})[0], EXIT_USAGE
         )
         self.assertEqual(self.call(*args)[0], EXIT_USAGE)
+        self.assertEqual(self.call(*args, reviews=(review(1, HEAD, url=None),))[0], EXIT_USAGE)
         self.assertEqual(store.hosted("req-example"), original)
         self.assertEqual(self.call(*args, reviews=(review(3, None),))[0], EXIT_OK)
         self.assertEqual(store.hosted("req-example")["reviews"][0]["scope"], "unknown")
-        for bad in ("{", "{}"):
+        row = original["reviews"][0]
+        damaged = [
+            None,
+            [],
+            {},
+            original | {"pull_request": {}},
+            original | {"reviews": []},
+            original | {"repository": "alice-example/other"},
+            *(
+                original | {"reviews": [row | fields]}
+                for fields in (
+                    {"url": None},
+                    {"commit": 1},
+                    {"scope": "current"},
+                    {"comments": [{}]},
+                )
+            ),
+        ]
+        for bad in ("{", *map(json.dumps, damaged)):
             (folder / "hosted.json").write_text(bad)
             rc, output = run(show)
             self.assertEqual(rc, EXIT_USAGE)
             self.assertIn("req-example", output.text)
             self.assertIn("No attempts yet", output.text)
+            self.assertIn("hosted.json", output.errtext)
+            rc, output = run([*show, "--json"])
+            self.assertEqual((rc, output.text), (EXIT_USAGE, ""))
             self.assertIn("hosted.json", output.errtext)

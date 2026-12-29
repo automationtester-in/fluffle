@@ -1053,11 +1053,8 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
                 result["hosted"] = snapshot
             print(json.dumps(result, sort_keys=True))
         elif snapshot is not None:
-            try:
-                console.print(Text(_visible(f"App reviews saved at {snapshot['saved_at_utc']}")))
-                _print_hosted(snapshot)
-            except (AttributeError, LookupError, TypeError) as exc:
-                raise ConfigError("Damaged app reviews. Replace or remove this request's hosted.json.") from exc
+            console.print(Text(_visible(f"App reviews saved at {snapshot['saved_at_utc']}")))
+            _print_hosted(snapshot)
     elif args.request_action == "add":
         runs = manager.add(args.request_id, args.profile, provider=args.provider)
         print(json.dumps(runs, sort_keys=True))

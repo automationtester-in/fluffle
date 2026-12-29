@@ -22,6 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 from fluffle import onboard
 from fluffle.config import ConfigError
 from fluffle.gitenv import MINIMUM_GIT_TEXT, git_checkout_environment, git_path, harden, quoted_git_path
+from fluffle.hosted import valid_snapshot
 from fluffle.state import State, ensure_private_dir, file_lock, process_started, restrict, utc_iso
 
 T = TypeVar("T")
@@ -743,31 +744,39 @@ class RequestStore:
                 removed.append(name)
         return removed
 
+    def _check_hosted_target(self, request_id: str, result: dict) -> None:
+        request = self.read(request_id)
+        pull = result["pull_request"]
+        origin = f"https://github.com/{result['repository']}"
+        if (
+            request["local"]
+            or request["provider_origin"].lower() != origin.lower()
+            or pull["url"].lower() != f"{origin}/pull/{pull['number']}".lower()
+            or (request["base"], request["head"]) != (pull["base"], pull["head"])
+        ):
+            raise ConfigError("Choose a committed request with the same GitHub repository, base and head as the PR.")
+
     def save_hosted(self, request_id: str, result: dict) -> None:
         """Keep GitHub evidence separate from the frozen input sent to workers and from runnable attempts."""
         self._validate_id(request_id)
-        pull = result["pull_request"]
         with file_lock(self.lock):
-            request = self.read(request_id)
-            origin = f"https://github.com/{result['repository']}"
-            if (
-                request["local"]
-                or request["provider_origin"].lower() != origin.lower()
-                or pull["url"].lower() != f"{origin}/pull/{pull['number']}".lower()
-                or (request["base"], request["head"]) != (pull["base"], pull["head"])
-            ):
-                raise ConfigError(
-                    "Choose a committed request with the same GitHub repository, base and head as the PR."
-                )
+            self._check_hosted_target(request_id, result)
             if not result["reviews"]:
                 raise ConfigError("No app review to save. Check GitHub and try again later.")
-            self._write(self.records / request_id / "hosted.json", {**result, "saved_at_utc": utc_iso()})
+            snapshot = {**result, "saved_at_utc": utc_iso()}
+            if not valid_snapshot(snapshot):
+                raise ConfigError("GitHub returned incomplete app reviews. Check the PR and try again later.")
+            self._write(self.records / request_id / "hosted.json", snapshot)
 
     def hosted(self, request_id: str) -> dict | None:
         self._validate_id(request_id)
         path = self.records / request_id / "hosted.json"
         try:
-            return json.loads(_retry_windows_file_busy(lambda: path.read_text(encoding="utf-8")))
+            snapshot = json.loads(_retry_windows_file_busy(lambda: path.read_text(encoding="utf-8")))
+            if not valid_snapshot(snapshot):
+                raise ValueError("invalid app review snapshot")
+            self._check_hosted_target(request_id, snapshot)
+            return snapshot
         except FileNotFoundError:
             return None
         except (ValueError, RecursionError) as exc:
