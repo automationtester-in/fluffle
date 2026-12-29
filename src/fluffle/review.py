@@ -682,10 +682,14 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
         steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
         exists = all(step.is_dir() for step in (*steps, selected))
-        if exists and not _stays_in_mount(repo, relative.parts):
-            raise ValueError("the path leaves the checkout")
+        reachable = not exists or _stays_in_mount(repo, relative.parts)
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
+    if not reachable:
+        return None, (
+            f"Review directory '{directory}' leaves the checkout on the way, through '..' or a link, and the runner "
+            "sees only the checkout. Pass the folder's own path inside the mounted repository (/repo)."
+        )
     if not exists:
         return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
     return selected, None

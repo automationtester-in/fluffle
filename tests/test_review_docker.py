@@ -674,9 +674,14 @@ class BasePreflightTests(unittest.TestCase):
                 (repo / name).symlink_to(target, target_is_directory=True)
             refused += ["absolute", "absolute/deep", "around", "through"]
             accepted += ["near", "near/deep", "part/up"]
-        for folder in refused:
-            with self.subTest(folder), self.assertRaisesRegex(ConfigError, "inside the mounted repository"):
-                self.call(dry_run=True, review_args=["--dir", folder])
+        with mock.patch.object(docker, "build_image") as build, mock.patch.object(docker, "run_container") as launch:
+            for folder in refused:
+                for dry_run in (True, False):
+                    with self.subTest(folder, dry_run=dry_run), self.assertRaisesRegex(ConfigError, "sees only the"):
+                        self.call(dry_run=dry_run, review_args=["--dir", folder])
+        build.assert_not_called()
+        launch.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs(), [])
         for folder in accepted:
             with self.subTest(folder):
                 self.assertEqual(self.call(dry_run=True, review_args=["--dir", folder]), 0)
