@@ -1,12 +1,6 @@
 # Changelog
 
-## 0.0.2 - unreleased
-
-### Saved requests
-
-- Add a local PR-Agent attempt with `fluffle request add ID --provider pr-agent --profile local`.
-  The dashboard shows the provider and evidence alongside CodeRabbit attempts.
-  Retries preserve the selected provider. Existing commands default to CodeRabbit.
+## 0.0.2 - 2026-12-29
 
 ### Review estimates
 
@@ -89,6 +83,9 @@
 
 ### Saved review requests
 
+- Add a local PR-Agent attempt with `fluffle request add ID --provider pr-agent --profile local`.
+  The dashboard shows the provider and evidence alongside CodeRabbit attempts.
+  Retries preserve the selected provider. Existing commands default to CodeRabbit.
 - `fluffle request show` and `fluffle request list` print tables. **Scripts that read their JSON must
   now pass `--json`**, which writes the same JSON as before. An attempt whose worker died shows as
   "worker exited". Tables show control characters in saved text as escapes such as `\x1b`.
@@ -125,6 +122,8 @@
 - The copy of your files for these checks is in the state folder, not the system temporary folder,
   which Colima does not share. Fluffle deletes the copy after the checks.
 - The OSV-Scanner image includes npm data, so a project with Python and JavaScript no longer fails.
+  **Rebuild an OSV-Scanner image made for 0.0.1** and put its new ID in `reviewers.toml`. The old image has
+  no npm data.
 
 ## 0.0.1 - 2026-12-23
 
