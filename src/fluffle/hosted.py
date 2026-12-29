@@ -37,13 +37,22 @@ def _read(slug: str, number: int, part: str, fields: str) -> list[dict]:
         return [json.loads(line) for line in text.splitlines()]
     except onboard.GhError as exc:
         raise ConfigError(str(exc)) from None
-    except ValueError:
-        raise ConfigError(f"GitHub's answer about pull request {number} of {slug} could not be read.") from None
 
 
 def pull_request_reviews(slug: str, number: int) -> dict:
     """The pull request, and each hosted reviewer's review of its newest commit, or else its latest review."""
+    try:
+        return _collect(slug, number)
+    except ConfigError:  # it already says what to do, and is a ValueError itself
+        raise
+    except (ValueError, LookupError, TypeError):  # not JSON, or without the expected fields
+        raise ConfigError(f"GitHub's answer about pull request {number} of {slug} could not be read.") from None
+
+
+def _collect(slug: str, number: int) -> dict:
     pull = _read(slug, number, "", _PULL)[0]
+    if not pull["head"]:
+        raise ValueError("no newest commit")
     reviews = _read(slug, number, "/reviews?per_page=100", _REVIEWS)
     comments = _read(slug, number, "/comments?per_page=100", _COMMENTS)
     latest: dict[str, dict] = {}
