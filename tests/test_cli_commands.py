@@ -158,6 +158,7 @@ class RequestCommandTests(unittest.TestCase):
         ):
             factory.return_value.store.list.return_value = [request]
             factory.return_value.store.read.return_value = request
+            factory.return_value.store.hosted.return_value = None
             factory.return_value.store.runs.return_value = []
             self.assertEqual(run(ws.argv("request", "list", "--json"))[0], 0)
             self.assertEqual(run(ws.argv("request", "show", "req-saved", "--json"))[0], 0)
@@ -166,6 +167,7 @@ class RequestCommandTests(unittest.TestCase):
         ws = Workspace(self)
         with mock.patch.object(cli.grouped, "GroupedReviews") as factory:
             store = factory.return_value.store
+            store.hosted.return_value = None
             store.read.return_value = {
                 "id": "req-saved",
                 "repository": "projects/app",
@@ -241,6 +243,7 @@ class RequestCommandTests(unittest.TestCase):
             manager.create.return_value = (request, attempts)
             manager.store.list.return_value = [request]
             manager.store.read.return_value = request
+            manager.store.hosted.return_value = None
             manager.store.runs.return_value = attempts
             manager.add.return_value = attempts
             manager.retry.return_value = attempts
@@ -2939,6 +2942,7 @@ class DispatchTests(unittest.TestCase):
                 "logs",
                 "request",
                 "hosted",
+                "greptile",
                 "worker",
                 "login",
                 "status",
@@ -3683,6 +3687,54 @@ class PathLookupTests(unittest.TestCase):
                 rc, cap = run(self.ws.argv(*argv))
                 self.assertEqual(rc, 2)
                 self.assertIn("root", cap.errtext)
+
+
+class GreptileCommandTests(unittest.TestCase):
+    def test_preview_is_offline_and_post_targets_only_the_named_open_pr(self) -> None:
+        ws = Workspace(self)
+        slug = "alice-example/app"
+        args = ws.argv("greptile", slug, "7")
+        pull = {"state": "open", "url": f"https://github.com/{slug}/pull/7"}
+        with mock.patch.object(onboard, "_gh") as gh:
+            rc, output = run(args)
+            self.assertEqual(rc, cli.EXIT_OK)
+            self.assertIn("Would post @greptileai", output.text)
+            for target, number in (("alice-example/..", "7"), ("alice-example/app?x", "7"), (slug, "0")):
+                self.assertEqual(run(ws.argv("greptile", target, number, "--post"))[0], cli.EXIT_USAGE)
+            gh.assert_not_called()
+            for answer in (
+                "",
+                "null",
+                "<html>",
+                json.dumps(pull | {"state": "closed"}),
+                json.dumps(pull | {"url": "elsewhere"}),
+            ):
+                gh.reset_mock()
+                gh.return_value = answer
+                self.assertEqual(run([*args, "--post"])[0], cli.EXIT_USAGE)
+                self.assertEqual(gh.call_count, 1)
+                self.assertEqual(gh.call_args.args[0][3], f"repos/{slug}/pulls/7")
+            gh.side_effect = [json.dumps(pull), "", json.dumps(pull), onboard.GhError("timed out")]
+            rc, output = run([*args, "--post"])
+            self.assertEqual(rc, cli.EXIT_OK)
+            self.assertIn("Posted @greptileai", output.text)
+            self.assertEqual(
+                gh.call_args.args[0],
+                [
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    "--method",
+                    "POST",
+                    f"repos/{slug}/issues/7/comments",
+                    "--raw-field",
+                    "body=@greptileai",
+                    "--silent",
+                ],
+            )
+            rc, output = run([*args, "--post"])
+            self.assertEqual(rc, cli.EXIT_USAGE)
+            self.assertIn("before retrying", output.errtext)
 
 
 if __name__ == "__main__":

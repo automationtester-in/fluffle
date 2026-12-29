@@ -3,8 +3,8 @@
 What the current code does. Planned work is in the [roadmap](../ROADMAP.md); tasks a user can
 complete are in [user journeys](USER-JOURNEYS.md).
 
-Fluffle has one review provider today: the CodeRabbit CLI, running inside Fluffle's runner
-image. A *profile* is one CodeRabbit account with its own sign-in and hourly target.
+Fluffle's primary reviewer is the CodeRabbit CLI in the runner image.
+It also supports [local reviewers](SCANNERS.md) and [GitHub app reviews](#reviews-posted-by-apps). A *profile* is one CodeRabbit account with its own sign-in and hourly target.
 
 ## Machine setup and diagnostics
 
@@ -251,5 +251,31 @@ reviews. The commit is where the review was posted: an app may have read only th
 request. An app that reports only through a comment or a check is not listed. `--json` adds the file of each comment
 and a link to it, but not its text or line.
 
-The command reads any app that posts GitHub reviews. It does not install or trigger one, and the results are not
-part of saved requests. Both remain on the [roadmap](../ROADMAP.md).
+To save the result, use `fluffle hosted REPO PR --save-to ID`. Choose an existing committed request whose
+GitHub origin, base SHA and head SHA match the pull request exactly. Local edits cannot match. If the base
+branch advanced, even an unchanged head is insufficient. An empty result or a mismatch leaves the previous
+snapshot intact. A successful save replaces the request's one snapshot, including any older or unknown reviews.
+
+`fluffle request show ID` reads that snapshot offline. With `--json`, the optional `hosted` field contains
+the same data as `hosted --json` plus `saved_at_utc`. The newest commit and review states are as of that
+read. GitHub does not establish which base an app reviewed. The snapshot stays in private local history,
+including after input pruning. It is excluded from worker submissions and archives. It adds no attempts
+and changes no review exit codes.
+
+### Request a Greptile review
+
+First authorize the GitHub App and enable the repository in Greptile. Check the active account with
+`gh auth status` and check the [credit terms](REVIEWER-RESEARCH.md#greptile) before posting.
+
+```bash
+fluffle greptile alice-example/app 7         # offline preview
+fluffle greptile alice-example/app 7 --post  # post @greptileai on the open PR
+fluffle hosted . 7                          # check for results later
+```
+
+Only `greptile --post` writes to GitHub. It checks the named open PR and posts a
+[documented mention](https://www.greptile.com/docs/quickstart) visible to readers of that PR.
+Each invocation can post another comment and use credits. Success confirms the comment only.
+Check GitHub before retrying if the command times out. Fluffle does not install the app, verify its
+subscription or wait for a review. The comment requests a review of the PR as it changes and cannot
+pin a commit. Use `hosted` to check the commit that actually received a review.

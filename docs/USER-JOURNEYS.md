@@ -178,6 +178,16 @@ Run `fluffle hosted REPO PR`. For each app that reviewed the pull request on Git
 number of comments, a link, and whether it was posted on the newest commit or an older one. Nothing is started
 and no quota is used. [Details and limits](FEATURES.md#reviews-posted-by-apps).
 
+For a saved request with the same GitHub repository, base and head, add `--save-to ID`.
+Read the snapshot later with `fluffle request show ID`, even when offline. An unknown revision
+stays unknown. Saving again replaces that snapshot.
+
+### 20. Ask Greptile to review a pull request
+
+With the app already authorized, preview the target with `fluffle greptile OWNER/REPO PR`.
+After checking the account and credits, add `--post` to post a comment on the open PR.
+Use `fluffle hosted REPO PR` later to check which commit received the review.
+
 ## Planned hosted providers
 
 ### Set up a provider profile
@@ -185,11 +195,6 @@ and no quota is used. [Details and limits](FEATURES.md#reviews-posted-by-apps).
 You add a named profile for a provider and finish its setup. CodeRabbit uses its existing
 login, PR-Agent needs an approved model endpoint, and a hosted PR reviewer may need a GitHub
 App and repository enablement. Fluffle keeps every credential outside the checkout and reports.
-
-### Import an existing hosted review
-
-You add a hosted PR review to a saved request, through an authorized profile. Fluffle links the result and marks
-it unverified when the provider does not say which revision it reviewed.
 
 Plan and acceptance criteria: [roadmap milestone 0.2](../ROADMAP.md#milestone-02-a-second-provider).
 

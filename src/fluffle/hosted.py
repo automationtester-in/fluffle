@@ -1,12 +1,9 @@
-"""Read what hosted reviewers, such as the CodeRabbit GitHub App, posted on a GitHub pull request.
-
-Read-only: it asks GitHub through gh and never starts a review. Each review is tied to the commit GitHub recorded
-for it, so a review of an earlier commit is never shown as a review of the pull request as it is now.
-"""
+"""Read app reviews through gh. Only the separate Greptile command can post a comment."""
 
 from __future__ import annotations
 
 import json
+import re
 
 from fluffle import onboard
 from fluffle.config import ConfigError
@@ -40,6 +37,8 @@ def _read(slug: str, number: int, part: str, fields: str) -> list[dict]:
         return [json.loads(line) for line in text.split("\n") if line]  # JSON text may hold other line breaks
     except onboard.GhError as exc:
         raise ConfigError(str(exc)) from None
+    except ValueError:
+        raise ConfigError(f"GitHub's answer about pull request {number} of {slug} could not be read.") from None
 
 
 def pull_request_reviews(slug: str, number: int) -> dict:
@@ -57,7 +56,7 @@ def _collect(slug: str, number: int) -> dict:
     comments = _read(slug, number, "/comments?per_page=100", _COMMENTS)
     # Last, so that after a push during these reads no review of the earlier commit is called the newest.
     pull = _read(slug, number, "", _PULL)[0]
-    if not pull["head"]:
+    if not pull["head"] or not pull["base"] or not isinstance(pull["url"], str):
         raise ValueError("no newest commit")
     latest: dict[str, dict] = {}
     for review in reviews:
@@ -83,3 +82,38 @@ def _collect(slug: str, number: int) -> dict:
 
 def _rank(row: dict) -> tuple[bool, str]:
     return row["scope"] == CURRENT, row["submitted_at"] or ""
+
+
+def request_greptile(slug: str, number: int, *, post: bool) -> str:
+    """Use an explicit target, never a repository-controlled remote, for the write."""
+    if number < 1 or not re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", slug):
+        raise ConfigError("Pass OWNER/REPO and a positive pull request number.")
+    url = f"https://github.com/{slug}/pull/{number}"
+    if not post:
+        return f"Would post @greptileai on {url}. Check app access and credits before adding --post."
+    pull = _read(slug, number, "", _PULL)
+    if (
+        len(pull) != 1
+        or not isinstance(pull[0], dict)
+        or pull[0].get("state") != "open"
+        or str(pull[0].get("url")).lower() != url.lower()
+    ):
+        raise ConfigError("Check the repository name and choose an open pull request. No comment was posted.")
+    try:
+        onboard._gh(
+            [
+                "api",
+                "--hostname",
+                onboard.GITHUB_HOST,
+                "--method",
+                "POST",
+                f"repos/{slug}/issues/{number}/comments",
+                "--raw-field",
+                "body=@greptileai",
+                "--silent",
+            ],
+            failed="GitHub did not confirm the comment.",
+        )
+    except onboard.GhError as exc:
+        raise ConfigError(f"{exc} Check {url} for the comment before retrying.") from None
+    return f"Posted @greptileai on {url}. Check GitHub for the result."

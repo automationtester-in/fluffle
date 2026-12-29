@@ -5,12 +5,12 @@ The dedicated CLI guides cover the default reviewer and the selected pilot.
 
 ## Which reviewers can run for free?
 
-Plan terms checked on 18 December 2026. These are vendor terms. CodeRabbit is the primary reviewer. A free software license can still leave model and hosting costs.
+Plan terms checked on 18 December 2026 unless dated separately. These are vendor terms. CodeRabbit is the primary reviewer. A free software license can still leave model and hosting costs.
 
 | Reviewer | What the free option covers | Fit for a second review |
 | --- | --- | --- |
 | [PR-Agent](https://github.com/The-PR-Agent/pr-agent) | MIT-licensed CLI. Supply a model. A local model can avoid per-request API charges. | First pilot. Accepts a frozen diff without a GitHub App or a pushed branch. |
-| [Greptile Starter](https://www.greptile.com/pricing) | One active developer and 50 credits per month. A credit is a billing unit, so this does not guarantee 50 reviews. | Try for committed changes if repository access is approved. |
+| [Greptile Pro](https://www.greptile.com/pricing) | As of 29 December 2026, 100 initial credits, then $1 per credit. Review costs vary. | [Read existing GitHub reviews](FEATURES.md#reviews-posted-by-apps) without requesting another review. |
 | [Graphite Hobby](https://graphite.com/pricing) | Limited AI reviews for personal account repositories. | Check repository ownership before planning a hosted trial. |
 | [Kodus](https://kodus.io/pricing/) | Free hosted or self-hosted plan with your own model key. Model usage can cost money. | Consider if a suitable model endpoint is already available. |
 | [Qodo](https://www.qodo.ai/pricing/) | Qualified open-source projects can apply. The general trial lasts 14 days. | Check eligibility before relying on ongoing reviews. PR-Agent is a separate project. |
@@ -21,12 +21,28 @@ Plan terms checked on 18 December 2026. These are vendor terms. CodeRabbit is th
 account's allowance and supported headless output before counting it as a free reviewer.
 Do not install an app or send a private patch to a service without authorization.
 
+## Greptile
+
+Checked on 29 December 2026. For a repository already enabled in Greptile, use the GitHub App.
+Fluffle can read its posted reviews through `gh`, save them with a matching request and optionally
+[ask for another review](FEATURES.md#request-a-greptile-review). No Greptile API key is needed.
+A live read found an older Greptile review with two inline comments after the PR head changed.
+This verifies revision tracking only. It says nothing about review quality or current app access.
+
+[Self-hosting](https://www.greptile.com/docs/self-hosting/deployment-options) is an
+[Enterprise option](https://www.greptile.com/pricing). It requires a license and registry credentials
+from Greptile. The smallest published Docker Compose example uses a Linux host with four cores,
+16 GB RAM and 100 GB storage for five to ten developers. Kubernetes is also supported. Budget for
+reasoning, fast and embedding models. For GitHub, configure an app and a reachable webhook.
+Check where the models run before assuming source stays on the host. For a local review without
+that infrastructure, Fluffle already supports [PR-Agent](PR-AGENT.md) with local inference.
+
 ## Integration criteria
 
 | Candidate | Role | What would justify a dedicated integration guide |
 | --- | --- | --- |
 | cubic | Commercial fallback | A headless profile works in the runner, the terminal events consistently distinguish findings from failures, and its data handling is suitable. [CLI review](https://docs.cubic.dev/ide/cli-review) |
-| Greptile | Committed-change benchmark | An authorized connected repo is available, and the benchmark demonstrates a useful workflow for Fluffle users. The CLI excludes uncommitted edits. [CLI](https://www.greptile.com/docs/code-review/greptile-cli) · [Evaluation guide](https://www.greptile.com/docs/code-review/evaluate-with-cli) |
+| Greptile | Hosted PR reviews supported | Benchmark the separate CLI on a shared fixture before adding a runner. Its branch review excludes uncommitted edits. [CLI](https://www.greptile.com/docs/code-review/greptile-cli) · [Evaluation guide](https://www.greptile.com/docs/code-review/evaluate-with-cli) |
 | Graphite | Hosted PR review candidate | A GitHub App installation and repository enablement are available. Verify a supported way to collect results by PR revision and check whether Fluffle can explicitly trigger reviews. [AI review setup](https://graphite.com/docs/ai-reviews-setup) |
 | Codex | Benchmark candidate | The installed version exposes a stable headless findings format and works under read-only review permissions. [CLI features](https://developers.openai.com/codex/cli/features) |
 | Kodus | Candidate for a bounded local CLI experiment; not yet eligible for integration | Its current CLI docs describe local, staged, commit, and branch review, and `--prompt-only` output. The same CLI exposes interactive fixes (`--fix`) and can read repository instructions, so an adapter must disable fixes and treat checkout content as untrusted prompt input. The CLI repository reports no license and is archived; verify the actual package source/license and maintenance before pinning. Hosted Kodus pricing separates team license from BYOK model charges. [CLI README](https://github.com/kodustech/cli/tree/main/apps/cli) · [CLI repository metadata](https://api.github.com/repos/kodustech/cli) · [pricing](https://kodus.io/pricing/) |

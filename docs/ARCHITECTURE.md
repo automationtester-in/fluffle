@@ -67,7 +67,7 @@ Only `--write-repo` makes the selected repository writable.
 | `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
 | `onboard.py` | GitHub identity, remote parsing, settings writes | `gh` is the only source of identity. A write is validated first, then the previous file is copied to a new timestamped file in `backups/` before the settings are replaced; the backup is removed again only if the settings provably did not change. `add`, `map`, `unmap`, `profile`, `root set` and the dashboard all save through this path. |
-| `hosted.py` | Reviews that apps posted on a GitHub pull request | Read-only, through `gh`. Each review keeps the commit GitHub names for it; an older or unknown commit is never shown as the newest one. |
+| `hosted.py` | Reviews that apps posted on a GitHub pull request | The `hosted` command only reads GitHub via `gh`. Only `greptile --post` sends a fixed mention to an explicitly named open PR. |
 | `policy.py` | private review policy (`reviewers.toml`), snapshots, frozen diffs, `CheckSet` | Optional and advisory. Images must be pinned by ID; repository-supplied commands are rejected. |
 | `scanners.py` | fixed arguments and output parsers per optional scanner | Findings are normalized to path, line and rule; unparseable output is a failed check, not a pass. |
 | `admission.py` | cross-process admission against CPU and free memory | Explains each wait, names the processes that hold the slots (`admission-N.owner`), and resumes when capacity returns. Never removes a lock. |
@@ -314,6 +314,10 @@ hard links. Keep the source checkout stable while
 creating a request. Fluffle checks the branch and HEAD before publishing the
 snapshot, but files can change while Git reads the working tree. A retry or
 added reviewer gets a disposable checkout from private state, even if the source branch has moved.
+
+The optional `hosted.json` beside `request.json` records app reviews and their commit scope at the
+time of collection. The store replaces it atomically under its lock after checking the PR's repository,
+base and head against the frozen committed request. Workers and archives omit this local snapshot.
 
 The request store records each attempt before dispatch. A run has its own ID,
 provider, profile, status, and reason when available. Reports and evidence use
