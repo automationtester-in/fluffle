@@ -413,7 +413,17 @@ def image_id(context: DockerContext, image: str) -> str | None:
         found = _run_captured([*_base(context), "image", "inspect", "--format", "{{.Id}}", image], timeout=10)
     except (subprocess.TimeoutExpired, DockerError):
         return None
-    return found.stdout.strip() if found.returncode == 0 else None
+    if found.returncode != 0:
+        return None
+    name = found.stdout.strip()
+    # Podman's docker command prints the ID without the algorithm.
+    return f"sha256:{name}" if re.fullmatch(r"[0-9a-f]{64}", name) else name
+
+
+BUILDX_HINT = (
+    "Docker's buildx plugin is missing. Install it (package docker-buildx in Homebrew and Ubuntu, "
+    "docker-buildx-plugin in Docker's own repositories), check it with `docker buildx version`, then try again."
+)
 
 
 def build_image(context: DockerContext, image: str, source_dir: Path) -> str | None:
@@ -432,7 +442,8 @@ def _build_image(context: DockerContext, image: str, source_dir: Path) -> str | 
     proc = _run_captured([*_base(context), "build", "-q", "-t", image, str(source_dir)], env=env)
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout).strip()[-2000:]
-        raise DockerError(f"image build failed:\n{tail}")
+        hint = f"\n{BUILDX_HINT}" if "requires BuildKit" in tail else ""
+        raise DockerError(f"image build failed:\n{tail}{hint}")
     # The build can print the ID of the image's configuration, while the tag names its manifest. Ask as a review will.
     return image_id(context, image)
 

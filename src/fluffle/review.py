@@ -641,6 +641,30 @@ def _resolve_base_commit(repo: Path, ref: str) -> str | None:
     return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
 
 
+def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
+    """True when the runner, which sees only the checkout at /repo, can follow this path as the host does.
+
+    There, the checkout's own name, its parent and absolute link targets lead somewhere else or nowhere.
+    """
+    pending, here = list(reversed(parts)), []
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            if not here:
+                return False
+            here.pop()
+            continue
+        step = repo.joinpath(*here, part)
+        if not step.is_symlink():
+            here.append(part)
+            continue
+        target = Path(os.readlink(step))
+        if target.anchor:
+            return False
+        pending.extend(reversed(target.parts))
+    return True
+
+
 def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, str | None]:
     """Resolve --dir using the same /repo-relative rules used by the runner."""
     directory = _flag_value(review_args, "--dir")
@@ -658,6 +682,8 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
         steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
         exists = all(step.is_dir() for step in (*steps, selected))
+        if exists and not _stays_in_mount(repo, relative.parts):
+            raise ValueError("the path leaves the checkout")
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
     if not exists:

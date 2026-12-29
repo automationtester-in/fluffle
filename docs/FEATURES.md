@@ -71,7 +71,7 @@ Live reviews and dry runs check metadata before choosing a base or counting file
 saved request use a checkout only when its Git metadata is its own. Ordinary checkouts, linked worktrees and
 submodules pass. A separate Git directory (`git init --separate-git-dir`) must be inside the root folder and name its
 checkout, because Git does not record it: run `git config fluffle.checkout "$PWD"` in the checkout, and again if you
-move it. Every submodule that Git enters must pass the same checks. `--dir` may select a folder of the checkout or of
+move it. Every submodule that Git enters must pass the same checks. `--dir` may select a folder of the checkout, by a path that stays inside it, or of
 one of its submodules. Review any other repository inside it by its own path. Refused are a `.git` file that names
 another repository, a link inside the Git directory (except `hooks`, `info`, `lfs` and `modules`), a symbolic ref
 outside `refs/`, a `commondir` file in an ordinary checkout, a `core.worktree` or `extensions.refStorage` that names

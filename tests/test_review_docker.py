@@ -657,6 +657,30 @@ class BasePreflightTests(unittest.TestCase):
                 (repo / "chosen").unlink()
             (repo / "chosen").mkdir()
 
+    def test_a_folder_the_runner_cannot_reach_is_refused(self) -> None:
+        """The runner sees the checkout at /repo, without its name, its parent or the host's absolute paths."""
+        repo = self.fx.repo
+        (repo / "part" / "deep").mkdir(parents=True)
+        refused = [f"../{repo.name}", f"../{repo.name}/part", f"part/../../{repo.name}/part"]
+        accepted = [".", "part", "part/..", "part/../part/deep", "/repo/part"]
+        if os.name != "nt":  # a link needs a privilege there
+            for name, target in {
+                "absolute": repo / "part",
+                "around": f"../{repo.name}/part",
+                "through": "absolute/deep",
+                "near": "part",
+                "part/up": "../near/deep",
+            }.items():
+                (repo / name).symlink_to(target, target_is_directory=True)
+            refused += ["absolute", "absolute/deep", "around", "through"]
+            accepted += ["near", "near/deep", "part/up"]
+        for folder in refused:
+            with self.subTest(folder), self.assertRaisesRegex(ConfigError, "inside the mounted repository"):
+                self.call(dry_run=True, review_args=["--dir", folder])
+        for folder in accepted:
+            with self.subTest(folder):
+                self.assertEqual(self.call(dry_run=True, review_args=["--dir", folder]), 0)
+
     def test_an_option_after_dir_is_not_taken_for_a_folder(self) -> None:
         (self.fx.repo / "--agent").mkdir()
         with self.assertRaisesRegex(ConfigError, "Pass a folder after --dir"):
