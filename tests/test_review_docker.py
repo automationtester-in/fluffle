@@ -686,6 +686,14 @@ class BasePreflightTests(unittest.TestCase):
             with self.subTest(folder):
                 self.assertEqual(self.call(dry_run=True, review_args=["--dir", folder]), 0)
 
+    def test_a_windows_separator_in_dir_is_refused(self) -> None:
+        (self.fx.repo / "part" / "deep").mkdir(parents=True)
+        with mock.patch.object(review, "_FOLDER_SEPARATOR", "\\"):
+            for folder in ("part\\deep", f"..\\{self.fx.repo.name}\\part"):
+                with self.subTest(folder), self.assertRaisesRegex(ConfigError, "Use / between folder names"):
+                    self.call(review_args=["--dir", folder])
+            self.assertEqual(self.call(dry_run=True, review_args=["--dir", "part/deep"]), 0)
+
     @unittest.skipIf(os.name == "nt", "a link needs a privilege there")
     def test_a_link_that_becomes_a_loop_does_not_hang(self) -> None:
         (self.fx.repo / "loop").symlink_to("loop")

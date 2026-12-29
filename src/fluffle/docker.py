@@ -420,6 +420,8 @@ def image_id(context: DockerContext, image: str) -> str | None:
     return f"sha256:{name}" if re.fullmatch(r"[0-9a-f]{64}", name) else name
 
 
+# Without buildx, Docker says the first by default and the second with DOCKER_BUILDKIT=1.
+_NO_BUILDKIT = re.compile(r"requires BuildKit|buildx component is missing")
 BUILDX_HINT = (
     "Docker built without BuildKit. Unset DOCKER_BUILDKIT if it is 0. If `docker buildx version` fails, install the "
     "buildx plugin (package docker-buildx in Homebrew and Ubuntu, docker-buildx-plugin in Docker's own repositories). "
@@ -443,7 +445,7 @@ def _build_image(context: DockerContext, image: str, source_dir: Path) -> str | 
     proc = _run_captured([*_base(context), "build", "-q", "-t", image, str(source_dir)], env=env)
     if proc.returncode != 0:
         tail = (proc.stderr or proc.stdout).strip()[-2000:]
-        hint = f"\n{BUILDX_HINT}" if "requires BuildKit" in tail else ""
+        hint = f"\n{BUILDX_HINT}" if _NO_BUILDKIT.search(tail) else ""
         raise DockerError(f"image build failed:\n{tail}{hint}")
     # The build can print the ID of the image's configuration, while the tag names its manifest. Ask as a review will.
     return image_id(context, image)

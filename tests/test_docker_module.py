@@ -319,7 +319,11 @@ class CommandRunningTests(unittest.TestCase):
     def test_a_build_without_buildx_names_the_missing_package(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
-            for output, hinted in (("the --mount option requires BuildKit. Refer to ...", True), ("no space", False)):
+            for output, hinted in (
+                ("the --mount option requires BuildKit. Refer to ...", True),
+                ("ERROR: BuildKit is enabled but the buildx component is missing or broken.", True),
+                ("no space", False),
+            ):
                 with (
                     self.subTest(output),
                     mock.patch.object(docker, "_run_captured", return_value=completed(1, "", output)),

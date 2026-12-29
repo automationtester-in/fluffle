@@ -641,10 +641,14 @@ def _resolve_base_commit(repo: Path, ref: str) -> str | None:
     return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
 
 
+_FOLDER_SEPARATOR = os.sep
+
+
 def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
     """True when the runner, which sees only the checkout at /repo, can follow this path as the host does.
 
-    There, the checkout's own name, its parent and absolute link targets lead somewhere else or nowhere.
+    There, the checkout's own name, its parent and absolute link targets lead somewhere else or nowhere. A checkout
+    that is itself named "repo" is treated like any other.
     """
     pending, here, links = list(reversed(parts)), [], 0
     while pending:
@@ -655,7 +659,7 @@ def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
             here.pop()
             continue
         step = repo.joinpath(*here, part)
-        if not step.is_symlink():
+        if not _is_link(str(step)):
             here.append(part)
             continue
         target = Path(os.readlink(step))
@@ -675,6 +679,11 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         return None, "Pass a folder after --dir. If its name starts with a dash, use --dir=NAME."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
+    if _FOLDER_SEPARATOR == "\\" and "\\" in directory:
+        return (
+            None,
+            "Use / between folder names in --dir, such as --dir src/part. The Linux runner reads \\ as a letter.",
+        )
     mount = PurePosixPath("/repo")
     try:
         relative = (mount / directory).relative_to(mount)
