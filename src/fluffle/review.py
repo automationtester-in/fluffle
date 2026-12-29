@@ -646,7 +646,7 @@ def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
 
     There, the checkout's own name, its parent and absolute link targets lead somewhere else or nowhere.
     """
-    pending, here = list(reversed(parts)), []
+    pending, here, links = list(reversed(parts)), [], 0
     while pending:
         part = pending.pop()
         if part == "..":
@@ -659,7 +659,8 @@ def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
             here.append(part)
             continue
         target = Path(os.readlink(step))
-        if target.anchor:
+        links += 1
+        if target.anchor or links > 40:  # Linux gives up there too; a link that changes meanwhile can form a loop
             return False
         pending.extend(reversed(target.parts))
     return True

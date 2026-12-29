@@ -421,8 +421,9 @@ def image_id(context: DockerContext, image: str) -> str | None:
 
 
 BUILDX_HINT = (
-    "Docker's buildx plugin is missing. Install it (package docker-buildx in Homebrew and Ubuntu, "
-    "docker-buildx-plugin in Docker's own repositories), check it with `docker buildx version`, then try again."
+    "Docker built without BuildKit. Unset DOCKER_BUILDKIT if it is 0. If `docker buildx version` fails, install the "
+    "buildx plugin (package docker-buildx in Homebrew and Ubuntu, docker-buildx-plugin in Docker's own repositories). "
+    "Then try again."
 )
 
 

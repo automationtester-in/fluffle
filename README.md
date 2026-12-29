@@ -53,7 +53,8 @@ missing it shows the install or start command for your system (Homebrew with Col
 apt or dnf on Linux, winget on Windows) and asks before running it. `--yes` runs them without
 asking. Without a terminal, for example in CI, setup asks nothing and prints the commands instead.
 The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
-If the image build says that `--mount` requires BuildKit, Docker's buildx plugin is missing. Install
+If the image build says that `--mount` requires BuildKit, unset `DOCKER_BUILDKIT` if it is `0`. If
+`docker buildx version` fails, the buildx plugin is missing: install
 `docker-buildx` (Homebrew, where you also follow the note it prints, or Ubuntu) or `docker-buildx-plugin`
 (Docker's own repositories), then run setup again.
 When everything passes, setup ends with `Fluffle is ready. Next step: fluffle add <repo>`, or

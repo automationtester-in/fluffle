@@ -5,8 +5,8 @@
 - `--dir` refuses a folder that the runner cannot reach: a path that leaves the checkout and comes back,
   such as `../NAME`, or one that goes through a link with an absolute target. Before, the review started,
   used quota and failed.
-- When the runner image cannot be built because Docker's buildx plugin is missing, the error says so and
-  names the package to install.
+- When the runner image cannot be built because Docker's buildx plugin is missing or BuildKit is turned off, the
+  error says what to check and names the package to install.
 - Review estimates can appear with Podman's `docker` command, which prints image IDs in a shorter form.
 
 ## 0.0.2 - 2026-12-29

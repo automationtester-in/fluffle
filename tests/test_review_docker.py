@@ -686,6 +686,11 @@ class BasePreflightTests(unittest.TestCase):
             with self.subTest(folder):
                 self.assertEqual(self.call(dry_run=True, review_args=["--dir", folder]), 0)
 
+    @unittest.skipIf(os.name == "nt", "a link needs a privilege there")
+    def test_a_link_that_becomes_a_loop_does_not_hang(self) -> None:
+        (self.fx.repo / "loop").symlink_to("loop")
+        self.assertFalse(review._stays_in_mount(self.fx.repo, ("loop",)))
+
     def test_an_option_after_dir_is_not_taken_for_a_folder(self) -> None:
         (self.fx.repo / "--agent").mkdir()
         with self.assertRaisesRegex(ConfigError, "Pass a folder after --dir"):
