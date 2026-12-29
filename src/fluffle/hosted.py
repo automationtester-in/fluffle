@@ -33,7 +33,7 @@ def _read(slug: str, number: int, part: str, fields: str) -> list[dict]:
     paging = ["--paginate"] if part else []
     failed = (
         f"GitHub did not return pull request {number} of {slug}. Check the number, and with 'gh auth status' "
-        "that the active account can read the repository."
+        "that the active account can read the repository. If both are right, try again later."
     )
     try:
         text = onboard._gh(["api", "--hostname", onboard.GITHUB_HOST, *paging, path, "--jq", fields], failed=failed)

@@ -1062,7 +1062,7 @@ def cmd_hosted(args: argparse.Namespace, config: Config, state: State, context: 
         raise ConfigError("Pass the pull request's number, such as 12.")
     slug = onboard.origin_slug(_resolve_repo(config, args.repo))
     if slug is None:
-        raise ConfigError("This repository's 'origin' is not on GitHub, so it has no GitHub pull requests to read.")
+        raise ConfigError("This repository has no 'origin' remote on GitHub, so there are no pull requests to read.")
     found = hosted.pull_request_reviews("/".join(slug), args.number)
     if args.json:
         print(json.dumps(found, sort_keys=True))

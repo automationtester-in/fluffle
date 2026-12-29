@@ -172,6 +172,12 @@ Run `fluffle request add REQ --provider pr-agent --profile local`. Open the requ
 in the dashboard and compare the checkout and patch evidence. A retry uses the
 same provider and profile. Stop signals the running check.
 
+### 19. See what review apps said about a pull request
+
+Run `fluffle hosted REPO PR`. For each app that reviewed the pull request on GitHub, you see its review, the
+number of comments, a link, and whether it was posted on the newest commit or an older one. Nothing is started
+and no quota is used. [Details and limits](FEATURES.md#reviews-posted-by-apps).
+
 ## Planned hosted providers
 
 ### Set up a provider profile
@@ -182,7 +188,7 @@ App and repository enablement. Fluffle keeps every credential outside the checko
 
 ### Import an existing hosted review
 
-You import a hosted PR review through an authorized profile. Fluffle links the result and marks
+You add a hosted PR review to a saved request, through an authorized profile. Fluffle links the result and marks
 it unverified when the provider does not say which revision it reviewed.
 
 Plan and acceptance criteria: [roadmap milestone 0.2](../ROADMAP.md#milestone-02-a-second-provider).

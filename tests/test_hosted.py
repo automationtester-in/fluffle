@@ -158,4 +158,4 @@ class HostedTests(unittest.TestCase):
         self.origin.return_value = None
         rc, output = self.call()
         self.assertEqual((rc, self.asked), (EXIT_USAGE, []))
-        self.assertIn("not on GitHub", output.errtext)
+        self.assertIn("no 'origin' remote on GitHub", output.errtext)
