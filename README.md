@@ -6,7 +6,7 @@ profile. Fluffle can also save one change and send it to several CodeRabbit acco
 request ID. It tracks a local hourly target per account, keeps review history and evidence, and
 provides a local dashboard with live logs and reports.
 
-Status: first release (0.0.1). See [Features](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md)
+Status: early release. See [Features](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md)
 for what works today, including [known issues](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md#known-issues), and the
 [roadmap](https://github.com/automationtester-in/fluffle/blob/main/ROADMAP.md) for what is next.
 
@@ -171,8 +171,8 @@ To review the same saved change with a local model, pin a
 in `reviewers.toml`, then run
 `fluffle request add REQUEST_ID --provider pr-agent --profile local`.
 The new attempt gets a frozen diff and runs offline. It uses no CodeRabbit slot.
-Read its locations with `fluffle logs RUN_ID` within seven days; after that they stay under **Evidence** in the
-dashboard. Retry keeps the provider and profile.
+Read its locations with `fluffle logs RUN_ID` within seven days; after that, open the
+**PR-Agent (local)** line of the run in the dashboard. Retry keeps the provider and profile.
 
 `request start` requires at least one `--profile` and waits until every attempt finishes. With
 `--detach` it returns once a background worker has taken over, and prints how to follow and stop the
