@@ -126,10 +126,14 @@ class HostedTests(unittest.TestCase):
             rc, output = run(self.ws.argv("hosted", "projects/app", "7"))
         self.assertEqual(rc, EXIT_USAGE)
         self.assertIn("did not return pull request 7 of alice-example/app", " ".join(output.errtext.split()))
-        for answer in ("<html>\n", "", "null\n", "{}\n", '{"head": null}\n'):
-            with self.subTest(answer), mock.patch.object(onboard, "_gh", return_value=answer):
+        # The pull request is read last, after a valid answer without reviews or comments.
+        for answers in (
+            ["<html>\n"],
+            *(["", "", bad] for bad in ("<html>\n", "", "null\n", "{}\n", '{"head": null}\n')),
+        ):
+            with self.subTest(answers), mock.patch.object(onboard, "_gh", side_effect=answers) as gh:
                 rc, output = run(self.ws.argv("hosted", "projects/app", "7"))
-                self.assertEqual(rc, EXIT_USAGE)
+                self.assertEqual((rc, gh.call_count), (EXIT_USAGE, len(answers)))
                 self.assertIn("could not be read", output.errtext)
 
     def test_a_wrong_number_or_another_host_is_refused_before_github_is_asked(self) -> None:

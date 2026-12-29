@@ -14,10 +14,12 @@ from fluffle.config import ConfigError
 CURRENT, OUTDATED, UNKNOWN = "current", "outdated", "unknown"
 
 # GitHub answers with whole comments. jq keeps the few fields used here, one JSON document on each line.
+# A pending review is a draft that only its own author can read.
 _PULL = "{state, head: .head.sha, base: .base.sha, url: .html_url} | tojson"
 _REVIEWS = (
-    '.[] | select(.user.type == "Bot") | {id, reviewer: .user.login, state, commit: .commit_id, '
-    'submitted_at, url: .html_url, text: ((.body // "") != "")} | tojson'
+    '.[] | select(.user.type == "Bot" and .state != "PENDING") | '
+    "{id, reviewer: .user.login, state, commit: .commit_id, submitted_at, "
+    'url: .html_url, text: ((.body // "") != "")} | tojson'
 )
 _COMMENTS = (
     '.[] | select(.user.type == "Bot" and .in_reply_to_id == null) | '
