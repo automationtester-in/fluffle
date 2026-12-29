@@ -240,4 +240,16 @@ reject reports with more than 100 findings or a location outside the added lines
 the frozen diff. Scanners use the
 local socket of the Docker selected for reviews, including Colima, and compatible file access. Review evidence distinguishes skipped,
 partial and failed checks and reports measured time, CPU, RAM, tokens and cost where
-available. Static checks are advisory. Hosted reviewer integrations remain planned.
+available. Static checks are advisory.
+
+## Reviews posted by apps
+
+`fluffle hosted REPO PR [--json]` reads a GitHub pull request through `gh` and shows, for each app that reviewed it,
+the review of the newest commit, or else the app's latest review. **Reviewed** says `newest commit`, `OLDER COMMIT`
+when commits were pushed since, or `UNKNOWN COMMIT` when GitHub names none. Replies in a thread do not count as
+reviews. The commit is where the review was posted: an app may have read only the latest changes, not the whole pull
+request. An app that reports only through a comment or a check is not listed. `--json` adds the file of each comment
+and a link to it, but not its text or line.
+
+The command reads any app that posts GitHub reviews. It does not install or trigger one, and the results are not
+part of saved requests. Both remain on the [roadmap](../ROADMAP.md).

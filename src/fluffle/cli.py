@@ -37,6 +37,7 @@ from fluffle import (
     dashboard,
     docker,
     grouped,
+    hosted,
     onboard,
     policy,
     retention,
@@ -261,6 +262,16 @@ Put global options before the command. Use fluffle completion --help to enable t
     worker.add_argument("run_ids", nargs="+")
     worker.add_argument("--wait", action="store_true")
     worker.add_argument("--await-launch", action="store_true", help=argparse.SUPPRESS)
+
+    p = sub.add_parser(
+        "hosted",
+        help="show what review apps posted on a GitHub pull request",
+        description="Show the latest review of each app, such as CodeRabbit's, on a GitHub pull request, and whether "
+        "it was posted on the newest commit. Reads GitHub through gh. It never starts a review and uses no quota.",
+    )
+    p.add_argument("repo", metavar="REPO", help="repository folder (absolute, or relative to here or the root)")
+    p.add_argument("number", type=int, metavar="PR", help="pull request number")
+    p.add_argument("--json", action="store_true", help="write JSON with each comment's file and link")
 
     archive_parser = sub.add_parser("archive", help="back up and restore private review artifacts")
     archive_sub = archive_parser.add_subparsers(dest="archive_action", required=True)
@@ -1036,6 +1047,49 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         return manager.execute(args.request_id, runs, wait=args.wait)
     else:
         print(json.dumps(manager.stop(args.request_id, args.run_id), sort_keys=True))
+    return EXIT_OK
+
+
+_HOSTED_SCOPES = {
+    hosted.CURRENT: "newest commit",
+    hosted.OUTDATED: "OLDER COMMIT",
+    hosted.UNKNOWN: "UNKNOWN COMMIT",
+}
+
+
+def cmd_hosted(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    if args.number < 1:
+        raise ConfigError("Pass the pull request's number, such as 12.")
+    slug = onboard.origin_slug(_resolve_repo(config, args.repo))
+    if slug is None:
+        raise ConfigError("This repository has no 'origin' remote on GitHub, so there are no pull requests to read.")
+    found = hosted.pull_request_reviews("/".join(slug), args.number)
+    if args.json:
+        print(json.dumps(found, sort_keys=True))
+        return EXIT_OK
+    pull = found["pull_request"]
+    console.print(
+        Text(_visible(f"{found['repository']} #{args.number} ({pull['state']}), newest commit {pull['head'][:12]}"))
+    )
+    if not found["reviews"]:
+        console.print("No app has posted a review. An app that skipped or is still working may say so on GitHub only.")
+        return EXIT_OK
+    table = Table(header_style="bold")
+    for column in ("Reviewer", "Reviewed", "Commit", "State", "Comments"):
+        table.add_column(column, overflow="fold")
+    for row in found["reviews"]:
+        cells = (
+            row["reviewer"],
+            _HOSTED_SCOPES[row["scope"]],
+            (row["commit"] or "-")[:12],
+            row["state"].lower().replace("_", " "),
+            len(row["comments"]),
+        )
+        table.add_row(*(Text(_visible(cell)) for cell in cells))
+    console.print(table)
+    for row in found["reviews"]:
+        console.print(Text(_visible(row["url"])), soft_wrap=True)
+    console.print("[dim]The commit is where the review was posted. An app may have read only the latest changes.[/]")
     return EXIT_OK
 
 
@@ -1864,6 +1918,7 @@ def cmd_home(context: str | None) -> int:
             ("fluffle runs", "List recent reviews"),
             ("fluffle logs <id>", "Read review output or a report"),
             ("fluffle stop <id>", "Stop a running review"),
+            ("fluffle hosted REPO PR", "Show app reviews on a pull request"),
             ("fluffle archive --help", "Back up and verify review artifacts"),
             ("fluffle prune --dry-run", "Preview deleting old artifacts"),
         ],
@@ -1901,6 +1956,7 @@ COMMANDS = {
     "stop": cmd_stop,
     "logs": cmd_logs,
     "request": cmd_request,
+    "hosted": cmd_hosted,
     "worker": cmd_worker,
     "login": cmd_login,
     "status": cmd_status,

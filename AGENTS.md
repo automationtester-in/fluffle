@@ -40,6 +40,7 @@ Only change the product name, package, or command when the owner explicitly asks
 | `src/fluffle/state.py` | Files on disk: ledger, run index, live state, locks. |
 | `src/fluffle/config.py` | `config.toml` parsing, validation and rendering; conversion from the old `profiles.conf`. |
 | `src/fluffle/onboard.py` | GitHub identity from `gh`, remote parsing, settings writes and backups. |
+| `src/fluffle/hosted.py` | `fluffle hosted`: reads the reviews that apps posted on a GitHub pull request. |
 | `src/fluffle/policy.py` | The private review policy (`reviewers.toml`): which optional checks run, shared snapshots and diffs, result reuse, measurements. |
 | `src/fluffle/scanners.py` | Fixed command lines and output parsers for each optional scanner. |
 | `src/fluffle/admission.py` | Cross-process admission: waits for CPU and free memory before starting heavy work. |
