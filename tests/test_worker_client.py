@@ -23,7 +23,7 @@ class WorkerClientTests(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         config = self.root / "gitconfig"
         config.write_text("", encoding="utf-8")
         config_override = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)})
