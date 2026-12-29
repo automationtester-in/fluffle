@@ -1044,20 +1044,20 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         return EXIT_OK
     if args.request_action == "show":
         request = manager.store.read(args.request_id)
+        if not args.json:
+            _print_request(manager.store, request)
         snapshot = manager.store.hosted(args.request_id)
         if args.json:
             result = {"request": request, "runs": manager.store.runs(args.request_id)}
             if snapshot is not None:
                 result["hosted"] = snapshot
             print(json.dumps(result, sort_keys=True))
-        else:
-            _print_request(manager.store, request)
-            if snapshot is not None:
-                try:
-                    console.print(Text(_visible(f"App reviews saved at {snapshot['saved_at_utc']}")))
-                    _print_hosted(snapshot)
-                except (AttributeError, LookupError, TypeError) as exc:
-                    raise ConfigError("Damaged app reviews. Save them again with 'hosted --save-to'.") from exc
+        elif snapshot is not None:
+            try:
+                console.print(Text(_visible(f"App reviews saved at {snapshot['saved_at_utc']}")))
+                _print_hosted(snapshot)
+            except (AttributeError, LookupError, TypeError) as exc:
+                raise ConfigError("Damaged app reviews. Replace or remove this request's hosted.json.") from exc
     elif args.request_action == "add":
         runs = manager.add(args.request_id, args.profile, provider=args.provider)
         print(json.dumps(runs, sort_keys=True))

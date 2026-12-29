@@ -260,7 +260,8 @@ snapshot intact. A successful save replaces the request's one snapshot, includin
 the same data as `hosted --json` plus `saved_at_utc`. The newest commit and review states are as of that
 read. GitHub does not establish which base an app reviewed. The snapshot stays in private local history,
 including after input pruning. It is excluded from worker submissions and archives. It adds no attempts
-and changes no review exit codes.
+and changes no review exit codes. If the snapshot is damaged, plain `request show` prints the request
+and attempts first. Save again or remove only that request's `hosted.json` in the private state folder.
 
 ### Request a Greptile review
 

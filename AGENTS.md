@@ -40,7 +40,7 @@ Only change the product name, package, or command when the owner explicitly asks
 | `src/fluffle/state.py` | Files on disk: ledger, run index, live state, locks. |
 | `src/fluffle/config.py` | `config.toml` parsing, validation and rendering; conversion from the old `profiles.conf`. |
 | `src/fluffle/onboard.py` | GitHub identity from `gh`, remote parsing, settings writes and backups. |
-| `src/fluffle/hosted.py` | `fluffle hosted`: reads the reviews that apps posted on a GitHub pull request. |
+| `src/fluffle/hosted.py` | `fluffle hosted` reads app reviews. Only `fluffle greptile --post` posts a review request on GitHub and may use credits. |
 | `src/fluffle/policy.py` | The private review policy (`reviewers.toml`): which optional checks run, shared snapshots and diffs, result reuse, measurements. |
 | `src/fluffle/scanners.py` | Fixed command lines and output parsers for each optional scanner. |
 | `src/fluffle/admission.py` | Cross-process admission: waits for CPU and free memory before starting heavy work. |
@@ -106,7 +106,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and [the release guide](docs/RE
    asking. Never push unless asked. Never rewrite published history. Local, unpushed history may be
    squashed when asked.
 8. **Stay inside the repository.** Temporary files go in a system temp directory that the code
-   cleans up. Worktrees go under `~/code/worktrees/`, never under `/tmp`.
+   cleans up. Use the owner's designated worktree and scratch folders. Never put a worktree under `/tmp`.
 9. **Dashboard security.** Action endpoints require the `X-Fluffle` header and the loopback host
    check. Do not relax either. Report text is inserted with `textContent`, never as HTML.
 10. **Documentation moves with code.** A change to a command, a setting, or the install steps also

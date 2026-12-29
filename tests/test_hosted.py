@@ -207,4 +207,8 @@ class HostedTests(unittest.TestCase):
         self.assertEqual(store.hosted("req-example")["reviews"][0]["scope"], "unknown")
         for bad in ("{", "{}"):
             (folder / "hosted.json").write_text(bad)
-            self.assertEqual(run(show)[0], EXIT_USAGE)
+            rc, output = run(show)
+            self.assertEqual(rc, EXIT_USAGE)
+            self.assertIn("req-example", output.text)
+            self.assertIn("No attempts yet", output.text)
+            self.assertIn("hosted.json", output.errtext)

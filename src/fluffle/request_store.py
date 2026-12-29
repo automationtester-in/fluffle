@@ -771,7 +771,7 @@ class RequestStore:
         except FileNotFoundError:
             return None
         except (ValueError, RecursionError) as exc:
-            raise ConfigError("Cannot read hosted.json. Save the app reviews again with 'hosted --save-to'.") from exc
+            raise ConfigError("Cannot read app reviews. Replace or remove this request's hosted.json.") from exc
 
     def runs(self, request_id: str) -> list[dict]:
         self._validate_id(request_id)
