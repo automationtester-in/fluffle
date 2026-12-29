@@ -257,8 +257,9 @@ branch advanced, even an unchanged head is insufficient. An empty result or a mi
 snapshot intact. A successful save replaces the request's one snapshot, including any older or unknown reviews.
 
 `fluffle request show ID` reads that snapshot offline. With `--json`, the optional `hosted` field contains
-the same data as `hosted --json` plus `saved_at_utc`. The newest commit and review states are as of that
-read. GitHub does not establish which base an app reviewed. The snapshot stays in private local history,
+the same data as `hosted --json` plus `saved_at_utc`. The newest commit and review states reflect the PR when
+Fluffle collected the snapshot. Opening a saved request never refreshes it from GitHub. GitHub does not
+establish which base an app reviewed. The snapshot stays in private local history,
 including after input pruning. It is excluded from worker submissions and archives. It adds no attempts
 and changes no review exit codes. If the snapshot is damaged, plain `request show` prints the request
 and attempts first. Save again or remove only that request's `hosted.json` in the private state folder.
