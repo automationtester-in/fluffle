@@ -3,8 +3,8 @@
 ## Unreleased
 
 - `fluffle hosted REPO PR` shows what review apps posted on a GitHub pull request, and whether each review is on
-  the newest commit, on an older one, or on a commit GitHub does not name. `--json` adds the file, line and link of
-  each comment. It reads GitHub through `gh`, never starts a review and uses no quota.
+  the newest commit, on an older one, or on a commit GitHub does not name. `--json` adds the file of each comment
+  and a link to it. It reads GitHub through `gh`, never starts a review and uses no quota.
 - `--dir` refuses a folder that the runner cannot reach: a path that leaves the checkout and comes back,
   such as `../NAME`, or one that goes through a link with an absolute target. Before, the review started,
   used quota and failed. On Windows, write `/` between folder names; a `\` or a drive is refused.

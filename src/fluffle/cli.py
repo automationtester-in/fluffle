@@ -271,7 +271,7 @@ Put global options before the command. Use fluffle completion --help to enable t
     )
     p.add_argument("repo", metavar="REPO", help="repository folder (absolute, or relative to here or the root)")
     p.add_argument("number", type=int, metavar="PR", help="pull request number")
-    p.add_argument("--json", action="store_true", help="write JSON with each comment's file, line and link")
+    p.add_argument("--json", action="store_true", help="write JSON with each comment's file and link")
 
     archive_parser = sub.add_parser("archive", help="back up and restore private review artifacts")
     archive_sub = archive_parser.add_subparsers(dest="archive_action", required=True)

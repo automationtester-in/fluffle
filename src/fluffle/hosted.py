@@ -21,10 +21,10 @@ _REVIEWS = (
     "{id, reviewer: .user.login, state, commit: .commit_id, submitted_at, "
     'url: .html_url, text: ((.body // "") != "")} | tojson'
 )
-# GitHub moves `line` along with later commits; `original_line` stays the line in the commit that was reviewed.
+# No line numbers: what they count depends on the commit and the side of the diff. The link opens the right place.
 _COMMENTS = (
     '.[] | select(.user.type == "Bot" and .in_reply_to_id == null) | '
-    "{review: .pull_request_review_id, path, line: .original_line, url: .html_url} | tojson"
+    "{review: .pull_request_review_id, path, url: .html_url} | tojson"
 )
 
 
@@ -62,9 +62,7 @@ def _collect(slug: str, number: int) -> dict:
     latest: dict[str, dict] = {}
     for review in reviews:
         found = [
-            {key: comment[key] for key in ("path", "line", "url")}
-            for comment in comments
-            if comment["review"] == review["id"]
+            {key: comment[key] for key in ("path", "url")} for comment in comments if comment["review"] == review["id"]
         ]
         # GitHub also records a reply in a thread as a review, with no text and no comment that starts a thread.
         if review["state"] == "COMMENTED" and not review["text"] and not found:

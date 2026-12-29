@@ -23,7 +23,7 @@ def review(number: int, commit: str | None, **fields: object) -> dict:
 
 
 def comment(number: int, path: str = "src/a.py") -> dict:
-    return {"review": number, "path": path, "line": 3, "url": "https://example.com/c"}
+    return {"review": number, "path": path, "url": "https://example.com/c"}
 
 
 class HostedTests(unittest.TestCase):
@@ -78,7 +78,7 @@ class HostedTests(unittest.TestCase):
         # Without a text, a verdict or a comment that starts a thread still makes it a review.
         self.assertEqual(len(self.found(reviews=({**reply, "state": "APPROVED"},))["reviews"]), 1)
         row = self.found(reviews=(reply,), comments=(comment(2), comment(9)))["reviews"][0]
-        self.assertEqual(row["comments"], [{"path": "src/a.py", "line": 3, "url": "https://example.com/c"}])
+        self.assertEqual(row["comments"], [{"path": "src/a.py", "url": "https://example.com/c"}])
 
     def test_only_reading_requests_for_every_page_are_sent(self) -> None:
         self.found()
