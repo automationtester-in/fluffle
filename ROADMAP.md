@@ -23,8 +23,8 @@ several profiles under a single request ID. What ships today is listed in
 ## Release scope (owner decision, 3 Dec 2026)
 
 Fluffle 0.0.1 shipped on PyPI with grouped requests and the dashboard. The
-steps below record the acceptance checks for that release. Changes listed
-under [0.0.2](CHANGELOG.md#002---unreleased) are available from source until it is released.
+steps below record the acceptance checks for that release. The changelog lists what
+[0.0.2](CHANGELOG.md#002---2026-12-29) adds.
 
 ## Milestone 0.0.1: first release
 
