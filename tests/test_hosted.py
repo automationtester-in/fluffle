@@ -86,12 +86,26 @@ class HostedTests(unittest.TestCase):
             [command[-3] for command in self.asked],
             [
                 f"repos/alice-example/app/pulls/7{part}"
-                for part in ("", "/reviews?per_page=100", "/comments?per_page=100")
+                for part in ("/reviews?per_page=100", "/comments?per_page=100", "")
             ],
         )
         for command in self.asked:
             self.assertEqual("--paginate" in command, "?" in command[-3])
             self.assertFalse({"-X", "--method", "-f", "-F", "--field", "--input"} & set(command))
+
+    def test_a_push_during_the_reads_leaves_no_earlier_review_as_the_newest(self) -> None:
+        heads = [OLD]
+
+        def gh(command: list[str], *, failed: str) -> str:
+            path, now = command[-3], heads[-1]
+            heads.append(HEAD)  # pushed after the first answer
+            if "/comments" in path:
+                return ""
+            return json.dumps(review(1, OLD) if "/reviews" in path else {**PULL, "head": now}) + "\n"
+
+        with mock.patch.object(onboard, "_gh", side_effect=gh):
+            _, output = run(self.ws.argv("hosted", "projects/app", "7", "--json"))
+        self.assertEqual(json.loads(output.text)["reviews"][0]["scope"], "outdated")
 
     def test_no_review_is_not_called_clean(self) -> None:
         rc, output = self.call()

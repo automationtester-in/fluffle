@@ -50,11 +50,12 @@ def pull_request_reviews(slug: str, number: int) -> dict:
 
 
 def _collect(slug: str, number: int) -> dict:
+    reviews = _read(slug, number, "/reviews?per_page=100", _REVIEWS)
+    comments = _read(slug, number, "/comments?per_page=100", _COMMENTS)
+    # Last, so that after a push during these reads no review of the earlier commit is called the newest.
     pull = _read(slug, number, "", _PULL)[0]
     if not pull["head"]:
         raise ValueError("no newest commit")
-    reviews = _read(slug, number, "/reviews?per_page=100", _REVIEWS)
-    comments = _read(slug, number, "/comments?per_page=100", _COMMENTS)
     latest: dict[str, dict] = {}
     for review in reviews:
         found = [
