@@ -641,6 +641,37 @@ def _resolve_base_commit(repo: Path, ref: str) -> str | None:
     return _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}")
 
 
+# Windows takes these for a separator and a drive, never for a part of a folder's name. The Linux runner takes both
+# for letters, so the two would look for different folders.
+_NOT_IN_FOLDER_NAMES = "\\:" if os.name == "nt" else ""
+
+
+def _stays_in_mount(repo: Path, parts: tuple[str, ...]) -> bool:
+    """True when the runner, which sees only the checkout at /repo, can follow this path as the host does.
+
+    There, the checkout's own name, its parent and absolute link targets lead somewhere else or nowhere. A checkout
+    that is itself named "repo" is treated like any other.
+    """
+    pending, here, links = list(reversed(parts)), [], 0
+    while pending:
+        part = pending.pop()
+        if part == "..":
+            if not here:
+                return False
+            here.pop()
+            continue
+        step = repo.joinpath(*here, part)
+        if not _is_link(str(step)):
+            here.append(part)
+            continue
+        target = Path(os.readlink(step))
+        links += 1
+        if target.anchor or links > 40:  # Linux gives up there too; a link that changes meanwhile can form a loop
+            return False
+        pending.extend(reversed(target.parts))
+    return True
+
+
 def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, str | None]:
     """Resolve --dir using the same /repo-relative rules used by the runner."""
     directory = _flag_value(review_args, "--dir")
@@ -650,6 +681,8 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         return None, "Pass a folder after --dir. If its name starts with a dash, use --dir=NAME."
     if sum(arg == "--dir" or arg.startswith("--dir=") for arg in review_args) > 1:
         return None, "Pass --dir only once. Fluffle checks one folder, and CodeRabbit could review another."
+    if any(char in directory for char in _NOT_IN_FOLDER_NAMES):
+        return None, "Pass --dir as a path below the checkout with / between folder names, such as --dir src/part."
     mount = PurePosixPath("/repo")
     try:
         relative = (mount / directory).relative_to(mount)
@@ -658,8 +691,14 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
         # Resolving drops "gone/.." from a path, but Git and the runner would look for that folder.
         steps = [repo.joinpath(*relative.parts[:depth]) for depth in range(1, len(relative.parts) + 1)]
         exists = all(step.is_dir() for step in (*steps, selected))
+        reachable = not exists or _stays_in_mount(repo, relative.parts)
     except (OSError, RuntimeError, ValueError):
         return None, "--dir must resolve to a directory inside the mounted repository (/repo)."
+    if not reachable:
+        return None, (
+            f"Review directory '{directory}' leaves the checkout on the way, through '..' or a link, and the runner "
+            "sees only the checkout. Pass the folder's own path inside the mounted repository (/repo)."
+        )
     if not exists:
         return None, f"Review directory '{directory}' does not exist inside the mounted repository (/repo)."
     return selected, None

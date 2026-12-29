@@ -309,10 +309,29 @@ class CommandRunningTests(unittest.TestCase):
     def test_image_id_is_unknown_when_docker_does_not_say(self) -> None:
         with mock.patch.object(docker, "_run_captured", return_value=completed(0, "sha256:abc\n")):
             self.assertEqual(docker.image_id("ctx", "img:1"), "sha256:abc")
+        with mock.patch.object(docker, "_run_captured", return_value=completed(0, "a" * 64 + "\n")):  # Podman
+            self.assertEqual(docker.image_id("ctx", "img:1"), "sha256:" + "a" * 64)
         with mock.patch.object(docker, "_run_captured", return_value=completed(1)):
             self.assertIsNone(docker.image_id("ctx", "img:1"))
         with mock.patch.object(docker, "_run_captured", side_effect=docker.DockerError("missing")):
             self.assertIsNone(docker.image_id("ctx", "img:1"))
+
+    def test_a_build_without_buildx_names_the_missing_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+            for output, hinted in (
+                ("the --mount option requires BuildKit. Refer to ...", True),
+                ("ERROR: BuildKit is enabled but the buildx component is missing or broken.", True),
+                ("no space", False),
+            ):
+                with (
+                    self.subTest(output),
+                    mock.patch.object(docker, "_run_captured", return_value=completed(1, "", output)),
+                    self.assertRaises(docker.DockerError) as raised,
+                ):
+                    docker.build_image("ctx", "img:1", Path(tmp))
+                self.assertIn(output, str(raised.exception))
+                self.assertEqual("docker-buildx" in str(raised.exception), hinted)
 
     def test_build_image_failure_includes_the_tail_of_the_output(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `--dir` refuses a folder that the runner cannot reach: a path that leaves the checkout and comes back,
+  such as `../NAME`, or one that goes through a link with an absolute target. Before, the review started,
+  used quota and failed. On Windows, write `/` between folder names; a `\` or a drive is refused.
+- When the runner image cannot be built because Docker's buildx plugin is missing or BuildKit is turned off, the
+  error says what to check and names the package to install.
+- Review estimates can appear with Podman's `docker` command, which prints image IDs in a shorter form.
+
 ## 0.0.2 - 2026-12-29
 
 ### Review estimates
@@ -122,7 +131,7 @@
 - The copy of your files for these checks is in the state folder, not the system temporary folder,
   which Colima does not share. Fluffle deletes the copy after the checks.
 - The OSV-Scanner image includes npm data, so a project with Python and JavaScript no longer fails.
-  **Rebuild an OSV-Scanner image made for 0.0.1** and put its new ID in `reviewers.toml`. The old image has
+  **Rebuild an OSV-Scanner image made for 0.0.1** from the 0.0.2 source and put its new ID in `reviewers.toml`. The old image has
   no npm data.
 
 ## 0.0.1 - 2026-12-23

@@ -657,6 +657,49 @@ class BasePreflightTests(unittest.TestCase):
                 (repo / "chosen").unlink()
             (repo / "chosen").mkdir()
 
+    def test_a_folder_the_runner_cannot_reach_is_refused(self) -> None:
+        """The runner sees the checkout at /repo, without its name, its parent or the host's absolute paths."""
+        repo = self.fx.repo
+        (repo / "part" / "deep").mkdir(parents=True)
+        refused = [f"../{repo.name}", f"../{repo.name}/part", f"part/../../{repo.name}/part"]
+        accepted = [".", "part", "part/..", "part/../part/deep", "/repo/part"]
+        if os.name != "nt":  # a link needs a privilege there
+            for name, target in {
+                "absolute": repo / "part",
+                "around": f"../{repo.name}/part",
+                "through": "absolute/deep",
+                "near": "part",
+                "part/up": "../near/deep",
+            }.items():
+                (repo / name).symlink_to(target, target_is_directory=True)
+            refused += ["absolute", "absolute/deep", "around", "through"]
+            accepted += ["near", "near/deep", "part/up"]
+        with mock.patch.object(docker, "build_image") as build, mock.patch.object(docker, "run_container") as launch:
+            for folder in refused:
+                for dry_run in (True, False):
+                    with self.subTest(folder, dry_run=dry_run), self.assertRaisesRegex(ConfigError, "sees only the"):
+                        self.call(dry_run=dry_run, review_args=["--dir", folder])
+        build.assert_not_called()
+        launch.assert_not_called()
+        self.assertEqual(self.fx.state.read_runs(), [])
+        for folder in accepted:
+            with self.subTest(folder):
+                self.assertEqual(self.call(dry_run=True, review_args=["--dir", folder]), 0)
+
+    def test_a_windows_separator_or_drive_in_dir_is_refused(self) -> None:
+        (self.fx.repo / "part" / "deep").mkdir(parents=True)
+        with mock.patch.object(review, "_NOT_IN_FOLDER_NAMES", "\\:"):
+            name = self.fx.repo.name
+            for folder in ("part\\deep", f"..\\{name}\\part", f"C:../{name}", "C:part", "C:/part", "part/C:deep"):
+                with self.subTest(folder), self.assertRaisesRegex(ConfigError, "with / between folder names"):
+                    self.call(review_args=["--dir", folder])
+            self.assertEqual(self.call(dry_run=True, review_args=["--dir", "part/deep"]), 0)
+
+    @unittest.skipIf(os.name == "nt", "a link needs a privilege there")
+    def test_a_link_that_becomes_a_loop_does_not_hang(self) -> None:
+        (self.fx.repo / "loop").symlink_to("loop")
+        self.assertFalse(review._stays_in_mount(self.fx.repo, ("loop",)))
+
     def test_an_option_after_dir_is_not_taken_for_a_folder(self) -> None:
         (self.fx.repo / "--agent").mkdir()
         with self.assertRaisesRegex(ConfigError, "Pass a folder after --dir"):
