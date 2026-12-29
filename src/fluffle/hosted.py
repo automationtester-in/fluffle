@@ -1,0 +1,74 @@
+"""Read what hosted reviewers, such as the CodeRabbit GitHub App, posted on a GitHub pull request.
+
+Read-only: it asks GitHub through gh and never starts a review. Each review is tied to the commit GitHub recorded
+for it, so a review of an earlier commit is never shown as a review of the pull request as it is now.
+"""
+
+from __future__ import annotations
+
+import json
+
+from fluffle import onboard
+from fluffle.config import ConfigError
+
+CURRENT, OUTDATED, UNKNOWN = "current", "outdated", "unknown"
+
+# GitHub answers with whole comments. jq keeps the few fields used here, one JSON document on each line.
+_PULL = "{state, head: .head.sha, base: .base.sha, url: .html_url} | tojson"
+_REVIEWS = (
+    '.[] | select(.user.type == "Bot") | {id, reviewer: .user.login, state, commit: .commit_id, '
+    'submitted_at, url: .html_url, text: ((.body // "") != "")} | tojson'
+)
+_COMMENTS = (
+    '.[] | select(.user.type == "Bot" and .in_reply_to_id == null) | '
+    "{review: .pull_request_review_id, path, line: (.line // .original_line), url: .html_url} | tojson"
+)
+
+
+def _read(slug: str, number: int, part: str, fields: str) -> list[dict]:
+    path = f"repos/{slug}/pulls/{number}{part}"
+    paging = ["--paginate"] if part else []
+    failed = (
+        f"GitHub did not return pull request {number} of {slug}. Check the number, and with 'gh auth status' "
+        "that the active account can read the repository."
+    )
+    try:
+        text = onboard._gh(["api", "--hostname", onboard.GITHUB_HOST, *paging, path, "--jq", fields], failed=failed)
+        return [json.loads(line) for line in text.splitlines()]
+    except onboard.GhError as exc:
+        raise ConfigError(str(exc)) from None
+    except ValueError:
+        raise ConfigError(f"GitHub's answer about pull request {number} of {slug} could not be read.") from None
+
+
+def pull_request_reviews(slug: str, number: int) -> dict:
+    """The pull request, and each hosted reviewer's review of its newest commit, or else its latest review."""
+    pull = _read(slug, number, "", _PULL)[0]
+    reviews = _read(slug, number, "/reviews?per_page=100", _REVIEWS)
+    comments = _read(slug, number, "/comments?per_page=100", _COMMENTS)
+    latest: dict[str, dict] = {}
+    for review in reviews:
+        found = [
+            {key: comment[key] for key in ("path", "line", "url")}
+            for comment in comments
+            if comment["review"] == review["id"]
+        ]
+        # GitHub also records a reply in a thread as a review, with no text and no comment that starts a thread.
+        if review["state"] == "COMMENTED" and not review["text"] and not found:
+            continue
+        commit = review["commit"]
+        scope = UNKNOWN if not commit else CURRENT if commit == pull["head"] else OUTDATED
+        row = {key: review[key] for key in ("reviewer", "state", "commit", "submitted_at", "url")}
+        row |= {"scope": scope, "comments": found}
+        kept = latest.get(review["reviewer"])
+        if kept is None or _rank(row) >= _rank(kept):
+            latest[review["reviewer"]] = row
+    return {
+        "repository": slug,
+        "pull_request": {"number": number, **pull},
+        "reviews": sorted(latest.values(), key=lambda row: row["reviewer"]),
+    }
+
+
+def _rank(row: dict) -> tuple[bool, str]:
+    return row["scope"] == CURRENT, row["submitted_at"] or ""

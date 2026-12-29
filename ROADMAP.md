@@ -319,10 +319,15 @@ the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which
 2. [x] **Provider in requests.** Add an explicit provider and profile to attempts. One request
    can hold a CodeRabbit and a PR-Agent attempt; evidence shows the context each received,
    whether it completed, coverage, and reuse. CodeRabbit-only requests keep working.
-3. **Hosted PR reviewers.** Per provider (Graphite, Greptile, others from
-   [research](docs/REVIEWER-RESEARCH.md)): prove authorized access, result retrieval tied to a
-   revision, a visible unknown or mismatched scope state, and triggers only after
-   authorization. Import existing results when supported.
+3. [x] **Read hosted PR reviews.** `fluffle hosted` retrieves the reviews that apps posted on a GitHub
+   pull request, each tied to its commit. AC: tests cover a review of the newest commit, of an older
+   commit and of an unknown one, thread replies, several pages, and a pull request the account cannot
+   read; nothing is started or posted.
+   Docs: README, FEATURES.
+4. **Hosted PR reviewers.** Per provider (Graphite, Greptile, others from
+   [research](docs/REVIEWER-RESEARCH.md)): the owner authorizes the app and its repository access first.
+   Then prove its results with `fluffle hosted`, add results into saved requests, and add triggers only
+   where the provider documents them.
 
 ## Later
 

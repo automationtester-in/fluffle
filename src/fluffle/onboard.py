@@ -117,7 +117,10 @@ class GhIdentity:
 _ACCOUNT_LINE = re.compile(r"Logged in to \S+ (?:account|as) (\S+)")
 
 
-def _gh(args: list[str], *, merge_stderr: bool = False) -> str:
+_NOT_SIGNED_IN = "gh is not signed in. Run 'gh auth login' to link your GitHub account."
+
+
+def _gh(args: list[str], *, merge_stderr: bool = False, failed: str = _NOT_SIGNED_IN) -> str:
     if shutil.which("gh") is None:
         raise GhError("GitHub CLI (gh) is not installed. Install it from https://cli.github.com.")
     try:
@@ -132,7 +135,7 @@ def _gh(args: list[str], *, merge_stderr: bool = False) -> str:
         raise GhError("gh did not answer in time.") from None
     text = proc.stdout + (proc.stderr if merge_stderr else "")
     if proc.returncode != 0 and not merge_stderr:
-        raise GhError("gh is not signed in. Run 'gh auth login' to link your GitHub account.")
+        raise GhError(failed)
     return text
 
 

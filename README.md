@@ -308,6 +308,7 @@ Put global options, such as `--config` and `--docker-context`, before the comman
 | `login`, `status`, `list` | Sign in, check authentication, or list profile mappings and usage. |
 | `review`, `batch` | Review one repository or run the jobs in a file. |
 | `request` | Save one Git change and review it with one or more named CodeRabbit profiles. |
+| `hosted` | Show what review apps, such as CodeRabbit's, posted on a GitHub pull request, and on which commit. |
 | `history` (`runs`), `logs`, `stop` | Find a review, read its output, or stop it by ID. |
 | `prune` | Delete old reports, logs, saved inputs, and Docker leftovers. History stays. |
 | `dashboard` (`dash`) | Write an HTML snapshot or serve the live dashboard. |

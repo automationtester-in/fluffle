@@ -2938,6 +2938,7 @@ class DispatchTests(unittest.TestCase):
                 "stop",
                 "logs",
                 "request",
+                "hosted",
                 "worker",
                 "login",
                 "status",

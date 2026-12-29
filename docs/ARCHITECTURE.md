@@ -67,6 +67,7 @@ Only `--write-repo` makes the selected repository writable.
 | `docker.py` | every runtime `docker` invocation (CI and `setup` call Docker directly) | Hardening flags are defined here and nowhere else. |
 | `state.py` | the files: ledger, run index, running entries, logs, locks | `file_lock` is a cross-platform OS lock on a stable file, released when its descriptor closes. |
 | `onboard.py` | GitHub identity, remote parsing, settings writes | `gh` is the only source of identity. A write is validated first, then the previous file is copied to a new timestamped file in `backups/` before the settings are replaced; the backup is removed again only if the settings provably did not change. `add`, `map`, `unmap`, `profile`, `root set` and the dashboard all save through this path. |
+| `hosted.py` | Reviews that apps posted on a GitHub pull request | Read-only, through `gh`. Each review keeps the commit GitHub names for it; an older or unknown commit is never shown as the newest one. |
 | `policy.py` | private review policy (`reviewers.toml`), snapshots, frozen diffs, `CheckSet` | Optional and advisory. Images must be pinned by ID; repository-supplied commands are rejected. |
 | `scanners.py` | fixed arguments and output parsers per optional scanner | Findings are normalized to path, line and rule; unparseable output is a failed check, not a pass. |
 | `admission.py` | cross-process admission against CPU and free memory | Explains each wait, names the processes that hold the slots (`admission-N.owner`), and resumes when capacity returns. Never removes a lock. |
@@ -371,7 +372,7 @@ enabling Retry and keeps the original run ID, report and log.
   a real container.
 - `tests/support.py` builds a temporary workspace (settings, a root folder, a state folder).
 - Docker, `gh` and `ssh` are replaced by patches at the module level in `docker.py`,
-  `onboard.py` and `cli.py`.
+  `onboard.py` and `cli.py`. `hosted.py` calls `gh` through `onboard.py`.
 - The gate runs the suite under `coverage` with branch coverage and fails below 100 %.
 
 The wheel includes the Dockerfile and entrypoint alongside the CLI. Fluffle resolves the image
