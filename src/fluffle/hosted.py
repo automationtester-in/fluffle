@@ -21,9 +21,10 @@ _REVIEWS = (
     "{id, reviewer: .user.login, state, commit: .commit_id, submitted_at, "
     'url: .html_url, text: ((.body // "") != "")} | tojson'
 )
+# GitHub moves `line` along with later commits; `original_line` stays the line in the commit that was reviewed.
 _COMMENTS = (
     '.[] | select(.user.type == "Bot" and .in_reply_to_id == null) | '
-    "{review: .pull_request_review_id, path, line: (.line // .original_line), url: .html_url} | tojson"
+    "{review: .pull_request_review_id, path, line: .original_line, url: .html_url} | tojson"
 )
 
 

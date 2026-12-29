@@ -248,8 +248,8 @@ available. Static checks are advisory.
 the review of the newest commit, or else the app's latest review. **Reviewed** says `newest commit`, `OLDER COMMIT`
 when commits were pushed since, or `UNKNOWN COMMIT` when GitHub names none. Replies in a thread do not count as
 reviews. The commit is where the review was posted: an app may have read only the latest changes, not the whole pull
-request. An app that reports only through a comment or a check is not listed. `--json` adds the file, line and link of
-each comment, but not its text.
+request. An app that reports only through a comment or a check is not listed. `--json` adds the file, link and line of
+each comment, as numbered in the reviewed commit, but not its text.
 
 The command reads any app that posts GitHub reviews. It does not install or trigger one, and the results are not
 part of saved requests. Both remain on the [roadmap](../ROADMAP.md).
