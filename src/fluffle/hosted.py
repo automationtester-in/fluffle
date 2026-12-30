@@ -1,12 +1,9 @@
-"""Read what hosted reviewers, such as the CodeRabbit GitHub App, posted on a GitHub pull request.
-
-Read-only: it asks GitHub through gh and never starts a review. Each review is tied to the commit GitHub recorded
-for it, so a review of an earlier commit is never shown as a review of the pull request as it is now.
-"""
+"""Read app reviews through gh. Only the separate Greptile command can post a comment."""
 
 from __future__ import annotations
 
 import json
+import re
 
 from fluffle import onboard
 from fluffle.config import ConfigError
@@ -40,6 +37,8 @@ def _read(slug: str, number: int, part: str, fields: str) -> list[dict]:
         return [json.loads(line) for line in text.split("\n") if line]  # JSON text may hold other line breaks
     except onboard.GhError as exc:
         raise ConfigError(str(exc)) from None
+    except ValueError:
+        raise ConfigError(f"GitHub's answer about pull request {number} of {slug} could not be read.") from None
 
 
 def pull_request_reviews(slug: str, number: int) -> dict:
@@ -57,7 +56,7 @@ def _collect(slug: str, number: int) -> dict:
     comments = _read(slug, number, "/comments?per_page=100", _COMMENTS)
     # Last, so that after a push during these reads no review of the earlier commit is called the newest.
     pull = _read(slug, number, "", _PULL)[0]
-    if not pull["head"]:
+    if not pull["head"] or not pull["base"] or not isinstance(pull["url"], str):
         raise ValueError("no newest commit")
     latest: dict[str, dict] = {}
     for review in reviews:
@@ -68,7 +67,7 @@ def _collect(slug: str, number: int) -> dict:
         if review["state"] == "COMMENTED" and not review["text"] and not found:
             continue
         commit = review["commit"]
-        scope = UNKNOWN if not commit else CURRENT if commit == pull["head"] else OUTDATED
+        scope = _scope(commit, pull["head"])
         row = {key: review[key] for key in ("reviewer", "state", "commit", "submitted_at", "url")}
         row |= {"scope": scope, "comments": found}
         kept = latest.get(review["reviewer"])
@@ -81,5 +80,73 @@ def _collect(slug: str, number: int) -> dict:
     }
 
 
+def _scope(commit: str | None, head: str) -> str:
+    return UNKNOWN if not commit else CURRENT if commit == head else OUTDATED
+
+
+def valid_snapshot(snapshot: dict) -> bool:
+    """Check the fields used by both request show formats, including the claimed review scope."""
+
+    def strings(row: object, *keys: str) -> bool:
+        return isinstance(row, dict) and all(isinstance(row.get(key), str) and row[key] for key in keys)
+
+    if not strings(snapshot, "saved_at_utc", "repository"):
+        return False
+    pull = snapshot.get("pull_request")
+    if not strings(pull, "head", "base", "url", "state") or type(pull.get("number")) is not int or pull["number"] < 1:
+        return False
+    reviews = snapshot.get("reviews")
+    if not isinstance(reviews, list) or not reviews:
+        return False
+    for row in reviews:
+        if not strings(row, "reviewer", "state", "url"):
+            return False
+        if not all(
+            key in row and (row[key] is None or isinstance(row[key], str)) for key in ("commit", "submitted_at")
+        ):
+            return False
+        if row.get("scope") != _scope(row["commit"], pull["head"]):
+            return False
+        comments = row.get("comments")
+        if not isinstance(comments, list) or not all(strings(item, "path", "url") for item in comments):
+            return False
+    return True
+
+
 def _rank(row: dict) -> tuple[bool, str]:
     return row["scope"] == CURRENT, row["submitted_at"] or ""
+
+
+def request_greptile(slug: str, number: int, *, post: bool) -> str:
+    """Use an explicit target, never a repository-controlled remote, for the write."""
+    if number < 1 or not re.fullmatch(r"[A-Za-z0-9-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+", slug):
+        raise ConfigError("Pass OWNER/REPO and a positive pull request number.")
+    url = f"https://github.com/{slug}/pull/{number}"
+    if not post:
+        return f"Would post @greptileai on {url}. Check app access and credits before adding --post."
+    pull = _read(slug, number, "", _PULL)
+    if (
+        len(pull) != 1
+        or not isinstance(pull[0], dict)
+        or pull[0].get("state") != "open"
+        or str(pull[0].get("url")).lower() != url.lower()
+    ):
+        raise ConfigError("Check the repository name and choose an open pull request. No comment was posted.")
+    try:
+        onboard._gh(
+            [
+                "api",
+                "--hostname",
+                onboard.GITHUB_HOST,
+                "--method",
+                "POST",
+                f"repos/{slug}/issues/{number}/comments",
+                "--raw-field",
+                "body=@greptileai",
+                "--silent",
+            ],
+            failed="GitHub did not confirm the comment.",
+        )
+    except onboard.GhError as exc:
+        raise ConfigError(f"{exc} Check {url} for the comment before retrying.") from None
+    return f"Posted @greptileai on {url}. Check GitHub for the result."

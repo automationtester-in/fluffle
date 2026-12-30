@@ -308,7 +308,8 @@ Put global options, such as `--config` and `--docker-context`, before the comman
 | `login`, `status`, `list` | Sign in, check authentication, or list profile mappings and usage. |
 | `review`, `batch` | Review one repository or run the jobs in a file. |
 | `request` | Save one Git change and review it with one or more named CodeRabbit profiles. |
-| `hosted` | Show what review apps, such as CodeRabbit's, posted on a GitHub pull request, and on which commit. |
+| `hosted REPO PR` | Read GitHub app reviews and their commits. Add `--save-to ID` to keep a snapshot with a matching committed request. |
+| `greptile OWNER/REPO PR` | Preview a Greptile review request. Only `--post` posts a GitHub comment and may spend Greptile credits. |
 | `history` (`runs`), `logs`, `stop` | Find a review, read its output, or stop it by ID. |
 | `prune` | Delete old reports, logs, saved inputs, and Docker leftovers. History stays. |
 | `dashboard` (`dash`) | Write an HTML snapshot or serve the live dashboard. |
@@ -317,6 +318,11 @@ Put global options, such as `--config` and `--docker-context`, before the comman
 | `usage` | Show CodeRabbit review allowance and billing-period usage for one profile. |
 | `upstream` | Forward a CodeRabbit command and return its terminal output and exit code. |
 | `completion` | Generate a tab-completion script for your shell. |
+
+With Greptile already enabled on the repository, run `fluffle hosted . 7 --save-to ID` to save
+the reviews on PR 7. Read them offline with `fluffle request show ID`. The repository, base and head
+must match. See [hosted reviews](https://github.com/automationtester-in/fluffle/blob/main/docs/FEATURES.md#reviews-posted-by-apps)
+for the scope and how to request another review.
 
 See [CodeRabbit CLI compatibility](https://github.com/automationtester-in/fluffle/blob/main/docs/CODERABBIT.md) for the runner version, supported commands, and current gaps.
 

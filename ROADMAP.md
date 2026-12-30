@@ -324,13 +324,15 @@ the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which
    commit and of an unknown one, thread replies, several pages, and a pull request the account cannot
    read; nothing is started or posted.
    Docs: README, FEATURES.
-4. **Hosted PR reviewers.** Per provider (Graphite, Greptile, others from
-   [research](docs/REVIEWER-RESEARCH.md)): the owner authorizes the app and its repository access first.
-   Then prove its results with `fluffle hosted`, add results into saved requests, and add triggers only
-   where the provider documents them.
+4. [x] **Hosted PR reviewers: Greptile.** Read a real review from an authorized repository with
+   `fluffle hosted`, save app reviews with a matching committed request, and support Greptile's
+   documented comment trigger by explicit opt-in. [Usage and limits](docs/FEATURES.md#reviews-posted-by-apps).
+   For each additional provider, first obtain owner authorization for the app and repository, prove
+   the results and add a trigger only where documented.
 
 ## Later
 
+- Evaluate Graphite and [other hosted reviewers](docs/REVIEWER-RESEARCH.md) per provider.
 - Opt-in notification when a review finishes.
 - Per-repository defaults for scope, base branch, and profiles.
 - Complete the [remote Docker worker pilot](docs/REMOTE-EXECUTION.md) with live two-profile

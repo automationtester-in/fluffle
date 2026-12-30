@@ -1,8 +1,8 @@
 # Private review archives
 
 An archive records review reports, retained logs, evidence, run history and
-grouped request metadata. For requests captured with saved Git inputs, it can
-also preserve the pack and patch for offline replay. Keep archives outside the
+grouped request metadata. Local snapshots of GitHub app reviews (`hosted.json`) are excluded.
+For requests captured with saved Git inputs, the archive can also preserve the pack and patch for offline replay. Keep archives outside the
 repository.
 
 ```bash

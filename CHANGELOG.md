@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `fluffle hosted REPO PR --save-to ID` saves a snapshot of app reviews with a matching committed request.
+  `fluffle request show ID` can read it offline.
+- `fluffle greptile OWNER/REPO PR` previews a review request. Adding `--post` posts a GitHub comment as the
+  active `gh` account and may use Greptile credits.
 - `fluffle hosted REPO PR` shows what review apps posted on a GitHub pull request, and whether each review is on
   the newest commit, on an older one, or on a commit GitHub does not name. `--json` adds the file of each comment
   and a link to it. It reads GitHub through `gh`, never starts a review and uses no quota.

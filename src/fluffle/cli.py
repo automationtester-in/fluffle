@@ -273,6 +273,17 @@ Put global options before the command. Use fluffle completion --help to enable t
     p.add_argument("number", type=int, metavar="PR", help="pull request number")
     p.add_argument("--json", action="store_true", help="write JSON with each comment's file and link")
 
+    p.add_argument("--save-to", metavar="ID", help="replace the local app review snapshot of a matching request")
+
+    p = sub.add_parser(
+        "greptile",
+        help="preview or post a Greptile review request on GitHub",
+        description="Preview a GitHub comment asking Greptile to review an open PR. Posting may use Greptile credits.",
+    )
+    p.add_argument("slug", metavar="OWNER/REPO", help="GitHub repository with Greptile enabled")
+    p.add_argument("number", type=int, metavar="PR", help="pull request number")
+    p.add_argument("--post", action="store_true", help="post @greptileai as the active gh account")
+
     archive_parser = sub.add_parser("archive", help="back up and restore private review artifacts")
     archive_sub = archive_parser.add_subparsers(dest="archive_action", required=True)
     p = archive_sub.add_parser("export", help="write a new checksummed archive")
@@ -1033,10 +1044,17 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
         return EXIT_OK
     if args.request_action == "show":
         request = manager.store.read(args.request_id)
-        if args.json:
-            print(json.dumps({"request": request, "runs": manager.store.runs(args.request_id)}, sort_keys=True))
-        else:
+        if not args.json:
             _print_request(manager.store, request)
+        snapshot = manager.store.hosted(args.request_id)
+        if args.json:
+            result = {"request": request, "runs": manager.store.runs(args.request_id)}
+            if snapshot is not None:
+                result["hosted"] = snapshot
+            print(json.dumps(result, sort_keys=True))
+        elif snapshot is not None:
+            console.print(Text(_visible(f"App reviews saved at {snapshot['saved_at_utc']}")))
+            _print_hosted(snapshot)
     elif args.request_action == "add":
         runs = manager.add(args.request_id, args.profile, provider=args.provider)
         print(json.dumps(runs, sort_keys=True))
@@ -1064,16 +1082,28 @@ def cmd_hosted(args: argparse.Namespace, config: Config, state: State, context: 
     if slug is None:
         raise ConfigError("This repository has no 'origin' remote on GitHub, so there are no pull requests to read.")
     found = hosted.pull_request_reviews("/".join(slug), args.number)
+    if args.save_to is not None:
+        RequestStore(state).save_hosted(args.save_to, found)
     if args.json:
         print(json.dumps(found, sort_keys=True))
-        return EXIT_OK
+    else:
+        _print_hosted(found)
+    return EXIT_OK
+
+
+def cmd_greptile(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
+    print(hosted.request_greptile(args.slug, args.number, post=args.post))
+    return EXIT_OK
+
+
+def _print_hosted(found: dict) -> None:
     pull = found["pull_request"]
     console.print(
-        Text(_visible(f"{found['repository']} #{args.number} ({pull['state']}), newest commit {pull['head'][:12]}"))
+        Text(_visible(f"{found['repository']} #{pull['number']} ({pull['state']}), newest commit {pull['head'][:12]}"))
     )
     if not found["reviews"]:
         console.print("No app has posted a review. An app that skipped or is still working may say so on GitHub only.")
-        return EXIT_OK
+        return
     table = Table(header_style="bold")
     for column in ("Reviewer", "Reviewed", "Commit", "State", "Comments"):
         table.add_column(column, overflow="fold")
@@ -1090,7 +1120,6 @@ def cmd_hosted(args: argparse.Namespace, config: Config, state: State, context: 
     for row in found["reviews"]:
         console.print(Text(_visible(row["url"])), soft_wrap=True)
     console.print("[dim]The commit is where the review was posted. An app may have read only the latest changes.[/]")
-    return EXIT_OK
 
 
 def cmd_archive(args: argparse.Namespace) -> int:
@@ -1919,6 +1948,7 @@ def cmd_home(context: str | None) -> int:
             ("fluffle logs <id>", "Read review output or a report"),
             ("fluffle stop <id>", "Stop a running review"),
             ("fluffle hosted REPO PR", "Show app reviews on a pull request"),
+            ("fluffle greptile OWNER/REPO PR", "Preview a Greptile review request"),
             ("fluffle archive --help", "Back up and verify review artifacts"),
             ("fluffle prune --dry-run", "Preview deleting old artifacts"),
         ],
@@ -1957,6 +1987,7 @@ COMMANDS = {
     "logs": cmd_logs,
     "request": cmd_request,
     "hosted": cmd_hosted,
+    "greptile": cmd_greptile,
     "worker": cmd_worker,
     "login": cmd_login,
     "status": cmd_status,

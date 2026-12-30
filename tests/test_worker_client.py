@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fluffle import worker_client
+from fluffle import archive, worker_client
 from fluffle.config import ConfigError
 from fluffle.request_store import RequestStore
 from fluffle.state import State, file_lock
@@ -23,7 +23,7 @@ class WorkerClientTests(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         config = self.root / "gitconfig"
         config.write_text("", encoding="utf-8")
         config_override = patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)})
@@ -51,6 +51,48 @@ class WorkerClientTests(unittest.TestCase):
     def submit(self) -> dict:
         with patch.object(worker_client, "call_worker", side_effect=lambda _, request: self.service.handle(request)):
             return worker_client.submit(self.state, self.endpoint, self.saved["id"], self.run_id, "team-a")
+
+    def test_local_app_snapshot_is_absent_from_worker_payload_and_archive(self) -> None:
+        origin = "https://github.com/alice-example/app"
+        git(self.repo, "remote", "add", "origin", origin)
+        request = self.store.create(self.repo, "examples/checkout", base="HEAD")
+        request_id = request["id"]
+        marker = "private-review-snapshot"
+        pull = {
+            "number": 7,
+            "url": origin + "/pull/7",
+            "base": request["base"],
+            "head": request["head"],
+            "state": "open",
+        }
+        review = {
+            "reviewer": marker,
+            "url": pull["url"],
+            "state": "APPROVED",
+            "commit": request["head"],
+            "scope": "current",
+            "submitted_at": None,
+            "comments": [],
+        }
+        self.store.save_hosted(
+            request_id, {"repository": "alice-example/app", "pull_request": pull, "reviews": [review]}
+        )
+        self.assertIn(marker, json.dumps(self.store.hosted(request_id)))
+        with patch.object(
+            worker_client, "call_worker", side_effect=lambda _, request: self.service.handle(request)
+        ) as send:
+            worker_client.submit(self.state, self.endpoint, request_id, self.run_id, "team-a")
+        payload = send.call_args.args[1]
+        self.assertEqual(set(payload["input"]), {"metadata", "pack_b64", "patch_b64"})
+        self.assertNotIn(marker, json.dumps(payload))
+        for include in (False, True):
+            dest = archive.create_archive(self.state, self.root / f"export-{include}", include_requests=include)
+            files = archive.verify_archive(dest)["files"]
+            self.assertIn(f"requests/{request_id}/request.json", files)
+            self.assertEqual(f"requests/{request_id}/objects.pack" in files, include)
+            self.assertNotIn(f"requests/{request_id}/hosted.json", files)
+            for name in files:
+                self.assertNotIn(marker.encode(), (dest / name).read_bytes())
 
     def test_expired_input_is_refused_before_transport(self) -> None:
         with file_lock(self.store.lock):
