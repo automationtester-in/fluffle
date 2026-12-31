@@ -1281,6 +1281,19 @@ def run_review(
         return _run_review(config, state, review_args=review_args, dry_run=dry_run, api_key_file=key_file, **options)
 
 
+def _default_scope(config: Config, rel: str, args: list[str]) -> list[str]:
+    """An explicit scope or base replaces the configured pair, even for a one-off profile."""
+    mapping = config.repos.get(rel)
+    scope_options = {"--committed", "--uncommitted", "-t", "--type", "--base", "--base-commit"}
+    if not mapping or any(arg.partition("=")[0] in scope_options for arg in args):
+        return args
+    return [
+        *([f"--{mapping.scope}"] if mapping.scope else []),
+        *(["--base", mapping.base] if mapping.base else []),
+        *args,
+    ]
+
+
 def _run_review(
     config: Config,
     state: State,
@@ -1311,14 +1324,16 @@ def _run_review(
     if request_id is not None and not REQUEST_ID_RE.fullmatch(request_id):
         raise ConfigError("Invalid dashboard request ID. Start the review again from the dashboard.")
     review_args = strip_separator(review_args)
+    # Frozen requests and dashboard replays already have a scope, including an intentionally empty one.
+    sel = selection or select_repo(config, repo_arg, profile_override)
+    if selection is None and request_id is None:
+        review_args = _default_scope(config, sel.rel, review_args)
     original_review_args = list(review_args)
     automatic_local_base = (
         "--uncommitted" in original_review_args
         and _flag_value(original_review_args, "--base") is None
         and _flag_value(original_review_args, "--base-commit") is None
     )
-    # Grouped requests supply their frozen checkout and keep the original repository in history.
-    sel = selection or select_repo(config, repo_arg, profile_override)
     reject_state_inside_checkout(state, sel.repo)
     # Recorded before Git runs, and compared last before the launch: a link may take the folder's place at any time.
     selected_folder, _problem = _review_directory(sel.repo, review_args)
@@ -1373,6 +1388,7 @@ def _run_review(
             request_id=request_id,
             name=f"fluffle-{request_id}",
             extra_mounts=admitted_mounts,
+            mirror_checkout=bool(admitted_mounts and admission.submodules),
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,
@@ -1483,6 +1499,7 @@ def _run_review(
             request_id=request_id,
             name=f"fluffle-{request_id}",
             extra_mounts=admitted_mounts,
+            mirror_checkout=bool(admitted_mounts and admission.submodules),
             expected_head=expected_head
             or (_flag_value(review_args, "--base-commit") if automatic_local_base else None),
             review_args=review_args,

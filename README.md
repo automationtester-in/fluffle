@@ -102,6 +102,9 @@ profile, and sign in using the displayed terminal command. Check a local Git che
 map it to its default reviewer. Select reviewers explicitly when you start a
 saved review request. Open the request to read the original reports as they arrive.
 
+To get a browser notification for finished reviews, choose **Notify when reviews finish** in
+the live dashboard and allow notifications. Keep the tab open. Reloading turns alerts off.
+
 With Colima, make sure the VM shares both the repository and the state directory.
 Use `fluffle --docker-context <context> doctor` to check a particular context.
 
@@ -126,8 +129,32 @@ is taken from the current directory if that folder exists there, otherwise from 
 Even a dry run checks Git metadata before it chooses a base.
 If you used `git init --separate-git-dir`, keep that Git directory inside `root` too, and run
 `git config fluffle.checkout "$PWD"` once in the checkout, so that no other folder can claim its history.
-Linked worktrees can share their main checkout's Git directory. For shared clones and
+Linked worktrees can share their main checkout's Git directory. Live reviews of local edits
+also work with initialized submodules. Share both the checkout and the common Git directory with Docker. For shared clones and
 other setups, see [Git metadata checks](docs/FEATURES.md#reviewing-the-current-checkout).
+
+### Repository defaults
+
+To review the same scope regularly, add a table for a mapped path in your private `config.toml`.
+Quote the path exactly as it appears under `repos`. Run `fluffle check-config` after editing.
+
+```toml
+[defaults."projects/service-one"]
+scope = "committed"
+base = "main"
+profiles = ["team-a", "team-b"]
+```
+
+With these settings, `fluffle review projects/service-one` reviews commits against `main`
+with the mapped profile. Batch jobs use the same scope. `fluffle request start projects/service-one`
+saves that comparison and starts **both** named profiles, each using its own allowance.
+A supplied `--profile` replaces the list. Repeat the flag to choose several profiles for a request.
+
+Each field is optional. For local edits set `scope = "uncommitted"` and omit `base`.
+An explicit scope or base replaces the configured pair. To change just the base of a
+committed-only live review, pass both `--committed --base trunk`. Dashboard actions and
+saved retries keep their explicit selections. Remapping keeps the defaults, including the
+request profiles. Unmapping removes the table with the mapping.
 
 ### Onboarding with GitHub
 
@@ -196,7 +223,7 @@ Docker cannot confirm a stop, Fluffle still returns the recorded intent. An expl
 terminal attempt returns `stop_requested: false` with its current status. Bulk stop
 includes only attempts that accepted the request.
 
-Committed reviews require `--base REF`. Fluffle resolves the base and HEAD when you start the
+Committed requests need a configured base or `--base REF`. Fluffle resolves the base and HEAD when you start the
 request. For local edits, use `fluffle request start . --uncommitted --profile team-a`.
 Fluffle records the saved HEAD as the base and ignores any supplied `--base`. Add
 `--include-untracked` to include files that Git does not ignore. The checkout needs at least

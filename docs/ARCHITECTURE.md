@@ -57,7 +57,7 @@ Only `--write-repo` makes the selected repository writable.
 | Module | Responsibility | Notes |
 |---|---|---|
 | `cli.py` | argument parsing, each command, the front page, error-to-exit-code mapping | The argument parser supplies help and shell completion before loading profile settings. |
-| `config.py` | `config.toml` reader and writer, `profiles.conf` converter | Settings: `root`, `state`, `context`, `[runner-limits]`, `[profiles.NAME]` with `reviews-per-hour` and `repos`. Errors name the setting. Writes render a fixed, sorted order. The old line parser is used only to convert. |
+| `config.py` | `config.toml` reader and writer, `profiles.conf` converter | Settings: `root`, `state`, `context`, `[runner-limits]`, `[profiles.NAME]` with `reviews-per-hour` and `repos`, optional `[defaults."PATH"]` for each mapped repository. Errors name the setting. Writes render a fixed, sorted order. The old line parser is used only to convert. |
 | `review.py` | one review from start to result | `select_repo` is the only place a repository is matched to a profile. `_wait_for_slot` only runs with `--wait`. |
 | `batch.py` | jobs file parser and per-profile concurrency | Bounds concurrent jobs within one batch, globally and per profile. Standalone reviews have no global cap. |
 | `grouped.py` | grouped request coordinator: start, add, retry, stop, recovery | Shared by the CLI and dashboard. One active attempt per provider and profile. |
@@ -172,7 +172,10 @@ Removal records are written even when a later prune stage fails.
 
 - Each review container mounts its profile's credential folder and the repository read-only, and
   the profile's report folder (`data/<profile>`) read-write. Git metadata for linked worktrees is
-  mounted read-only too.
+  mounted read-only too. When the checkout has external Git metadata and initialized submodules,
+  the runner reproduces the relative layout of the two directories under `/fluffle-tree`. It mounts
+  only those directories. The original absolute Git mount still serves the top-level `.git` pointer.
+  The host translates absolute `--dir /repo/…` arguments to checkout-relative paths after validation.
 - `review.admit_metadata` decides whether a checkout's Git metadata is its own, so that a prepared checkout cannot
   bring another local repository's history into a review. It allows what is known to be harmless: no link
   in the Git directory outside a few folders that hold no history, no objects or refs kept in another place, no

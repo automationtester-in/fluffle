@@ -16,7 +16,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TextIO
 from urllib.parse import quote
 
@@ -774,6 +774,7 @@ def review_command(
     advisory_limit: bool = False,
     name: str | None = None,
     extra_mounts: list[Path] | None = None,
+    mirror_checkout: bool = False,
     rootless: bool = False,
     api_key_file: Path | None = None,
     limits: RunnerLimits = DEFAULT_RUNNER_LIMITS,
@@ -783,6 +784,23 @@ def review_command(
         if api_key_file is not None
         else []
     )
+    checkout = "/repo"
+    layout = []
+    if mirror_checkout:
+        # A worktree's .git can be absolute while its submodules' .git and core.worktree
+        # point back and forth relatively. Mirror only the admitted directories beneath
+        # a private prefix, retaining the ordinary absolute mount for the outer pointer.
+        checkout = "/fluffle-tree/" + repo.as_posix().lstrip("/")
+        layout = ["-e", f"FLUFFLE_CHECKOUT={checkout}"]
+        for path in extra_mounts or []:
+            layout.extend(mount_args(path, "/fluffle-tree/" + path.as_posix().lstrip("/"), readonly=True))
+        review_args = list(review_args)
+        for i, arg in enumerate(review_args):
+            if arg.startswith("--dir=") or (i and review_args[i - 1] == "--dir"):
+                value = arg.removeprefix("--dir=")
+                if value.startswith("/"):
+                    relative = PurePosixPath(value).relative_to("/repo")
+                    review_args[i] = ("--dir=" if arg.startswith("--dir=") else "") + f"./{relative}"
     return [
         *_base(context),
         "run",
@@ -802,7 +820,8 @@ def review_command(
         f"PROFILE_NAME={profile}",
         *(["-e", f"FLUFFLE_PINNED_HEAD={expected_head}"] if expected_head else []),
         *mount_args(auth_home, "/auth-home", readonly=True),
-        *mount_args(repo, "/repo", readonly=True),
+        *layout,
+        *mount_args(repo, checkout, readonly=True),
         *mount_args(review_dir, "/reviews", readonly=False),
         *[arg for p in (extra_mounts or []) for arg in mount_args(p, str(p), readonly=True)],
         *key,

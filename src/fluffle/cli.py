@@ -206,15 +206,14 @@ Put global options before the command. Use fluffle completion --help to enable t
     p.add_argument(
         "--base",
         metavar="REF",
-        help="branch, tag or commit to compare HEAD with, such as main (required unless --uncommitted, which "
+        help="branch, tag or commit to compare HEAD with (required unless configured or --uncommitted, which "
         "compares with HEAD and ignores this)",
     )
     p.add_argument(
         "--profile",
         action="append",
-        required=True,
         metavar="NAME",
-        help="configured profile that reviews the change; repeat it for several profiles",
+        help="repeat it for several profiles, replacing this repository's request profiles",
     )
     p.add_argument("--uncommitted", action="store_true", help="review only uncommitted tracked changes")
     p.add_argument("--include-untracked", action="store_true", help="include untracked files with --uncommitted")
@@ -1006,8 +1005,19 @@ def _detach_request(
 
 
 def cmd_request(args: argparse.Namespace, config: Config, state: State, context: str | None) -> int:
-    if args.request_action == "start" and not args.uncommitted and args.base is None:
-        raise ConfigError("Pass --base REF for a committed review.")
+    if args.request_action == "start":
+        repo = _resolve_repo(config, args.repo)
+        mapping = config.repos.get(onboard.repository_key(config, repo))
+        if mapping:
+            if not args.profile:
+                args.profile = list(mapping.request_profiles)
+            if not args.uncommitted and args.base is None:
+                args.uncommitted = mapping.scope == "uncommitted"
+                args.base = mapping.base
+        if not args.profile:
+            raise ConfigError("Pass --profile NAME or configure request profiles for this repository.")
+        if not args.uncommitted and args.base is None:
+            raise ConfigError("Pass --base REF for a committed review.")
     if args.request_action not in {"list", "show", "stop"}:
         # Record the daemon an attempt starts on; a later `docker context use` must not hide its container.
         context = docker.active_context(context)
@@ -1017,7 +1027,7 @@ def cmd_request(args: argparse.Namespace, config: Config, state: State, context:
     manager = grouped.GroupedReviews(config, state, context, _source_dir())
     if args.request_action == "start":
         request, runs = manager.create(
-            str(_resolve_repo(config, args.repo)),
+            str(repo),
             args.profile,
             base=args.base,
             local=args.uncommitted,

@@ -521,6 +521,16 @@ class HostileSubmoduleTests(unittest.TestCase):
         self.assertEqual([len(one.submodules) for one in found.submodules], [1])
         for name in ("absorbed", "absorbed/deep"):
             self.assertEqual(review._selected_checkout(tree, found, ["--dir", name]), tree.resolve() / name)
+        self.ws.change_settings(root=str(root))
+        with mock.patch.object(docker, "review_command", wraps=docker.review_command) as command:
+            rc, output = run(self.ws.argv("review", str(tree), "--profile", "team-a", "--uncommitted", "--dry-run"))
+        self.assertEqual(rc, 0, output.errtext)
+        self.assertTrue(command.call_args.kwargs["mirror_checkout"])
+        args = docker.review_command(**command.call_args.kwargs)
+        for directory in (tree, self.repo / ".git"):
+            target = "/fluffle-tree/" + directory.resolve().as_posix().lstrip("/")
+            self.assertIn(f"type=bind,source={directory.resolve()},target={target},readonly", args)
+        self.assert_nothing_ran()
         # Another repository's submodule store outside the root stays refused.
         (tree / "absorbed" / ".git").write_text(f"gitdir: {self.repo / '.git/modules/absorbed'}\n", encoding="utf-8")
         self.assertFalse(review.admit_metadata(tree, root).usable)

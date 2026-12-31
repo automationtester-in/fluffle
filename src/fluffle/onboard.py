@@ -747,6 +747,7 @@ def remove_mapping(config_file: Path, rel: str, *, expected_root: Path | None = 
             raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
         previous = config.repos[rel].profile
         _unmap(doc, rel)
+        doc.get("defaults", {}).pop(rel, None)
         updated = render_settings(doc)
         return _write_config(config_file, original, updated, before_publish=_root_check(config))[0], previous
 

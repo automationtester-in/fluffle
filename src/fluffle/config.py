@@ -32,6 +32,9 @@ class Profile:
 class RepoMapping:
     path: str  # POSIX path relative to the root directory
     profile: str
+    scope: str | None = None
+    base: str | None = None
+    request_profiles: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -234,7 +237,7 @@ def contained_path(root: Path, path: Path) -> Path | None:
 SETTINGS_FILE_NAME = "config.toml"
 LEGACY_FILE_NAME = "profiles.conf"
 BACKUP_DIR_NAME = "backups"
-_TOP_LEVEL_KEYS = ("root", "state", "context", "runner-limits", "profiles")
+_TOP_LEVEL_KEYS = ("root", "state", "context", "runner-limits", "profiles", "defaults")
 _PROFILE_KEYS = ("reviews-per-hour", "repos")
 _LIMIT_KEYS = ("memory", "cpus", "pids")
 _LEGACY_RECORD = re.compile(r"(?:root|root-json|state|context|runner-limits|profile|repo)(?:\s|$)")
@@ -396,6 +399,31 @@ def check_document(doc: dict) -> None:
         for repo in repos:
             _refuse_escapes(repo, f"profile '{name}': repository {repo!r}")
 
+    defaults = doc.get("defaults", {})
+    if not isinstance(defaults, dict):
+        raise ConfigError('defaults must contain tables such as [defaults."projects/app"].')
+    for rel, table in defaults.items():
+        where = f"defaults for '{rel}'"
+        if safe_repository_key(rel) != rel or not isinstance(table, dict) or not table:
+            raise ConfigError(f'{where}: use a nonempty table with a quoted path such as [defaults."projects/app"].')
+        for key in table:
+            if key not in ("scope", "base", "profiles"):
+                raise ConfigError(f"{where}: unknown setting '{key}'. Choose scope, base or profiles.")
+        if "scope" in table and table["scope"] not in ("committed", "uncommitted"):
+            raise ConfigError(f"{where}: set scope to 'committed' or 'uncommitted'.")
+        if "base" in table:
+            base = _text(table["base"], f"{where}: base")
+            if base.startswith("-") or not base.isprintable() or any(c.isspace() for c in base):
+                raise ConfigError(f"{where}: use a base ref without whitespace or a leading dash.")
+            if table.get("scope") == "uncommitted":
+                raise ConfigError(f"{where}: remove base for uncommitted reviews.")
+        if "profiles" in table:
+            names = table["profiles"]
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) and n in profiles for n in names):
+                raise ConfigError(f"{where}: list one or more configured names in profiles.")
+            if len(set(names)) != len(names):
+                raise ConfigError(f"{where}: list each profile only once.")
+
 
 def build_config(doc: dict, config_file: Path, source_path: Path | None = None) -> Config:
     """Validate a settings document and resolve its paths against the settings file."""
@@ -426,6 +454,16 @@ def build_config(doc: dict, config_file: Path, source_path: Path | None = None) 
                     f"repository '{rel}' is listed under both '{repos[rel].profile}' and '{name}'; keep one"
                 )
             repos[rel] = RepoMapping(path=rel, profile=name)
+
+    for rel, table in doc.get("defaults", {}).items():
+        if rel not in repos:
+            raise ConfigError(f"defaults for '{rel}': map this repository under a profile or remove its defaults.")
+        repos[rel] = replace(
+            repos[rel],
+            scope=table.get("scope"),
+            base=table.get("base"),
+            request_profiles=tuple(table.get("profiles", ())),
+        )
 
     root_raw = doc["root"]
     try:
@@ -549,6 +587,14 @@ def render_settings(doc: dict) -> str:
             lines.append("repos = [\n" + "".join(f"  {_toml_string(repo)},\n" for repo in repos) + "]\n")
         else:
             lines.append("repos = []\n")
+    for rel, table in sorted(doc.get("defaults", {}).items()):
+        lines.append(f"\n[defaults.{_toml_string(rel)}]\n")
+        for key in ("scope", "base"):
+            if key in table:
+                lines.append(f"{key} = {_toml_string(table[key])}\n")
+        if "profiles" in table:
+            names = ", ".join(_toml_string(name) for name in table["profiles"])
+            lines.append(f"profiles = [{names}]\n")
     return "".join(lines)
 
 

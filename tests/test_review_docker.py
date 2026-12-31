@@ -182,6 +182,18 @@ class ContainerArgsTests(unittest.TestCase):
         kwargs.update(overrides)
         return docker.review_command(**kwargs)
 
+    def test_mirrored_checkout_rebases_only_absolute_directory_options(self) -> None:
+        for options, expected in (
+            (["--dir", "/repo/src"], ["--dir", "./src"]),
+            (["--dir=/repo/lib"], ["--dir=./lib"]),
+            (["--dir=lib", "--agent"], ["--dir=lib", "--agent"]),
+        ):
+            original = options.copy()
+            cmd = self.build(mirror_checkout=True, extra_mounts=[self.fx.base / ".git"], review_args=options)
+            self.assertEqual(cmd[cmd.index("review") + 1 :], expected)
+            self.assertEqual(options, original)
+            self.assertIn("FLUFFLE_CHECKOUT=/fluffle-tree/" + self.fx.repo.as_posix().lstrip("/"), cmd)
+
     def test_hardening_flags_are_present(self) -> None:
         cmd = self.build()
         for flag in ("--read-only", "--cap-drop", "no-new-privileges", "ALL"):

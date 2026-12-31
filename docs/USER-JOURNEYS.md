@@ -89,6 +89,9 @@ manage profiles, and `fluffle root set FOLDER` follows a moved repositories fold
 3. Read any finished report while others run: the request page in the dashboard, or
    `fluffle logs RUN_ID`.
 
+With [repository defaults](../README.md#repository-defaults), you can omit the configured
+profiles and base on the CLI. Use `--profile` to replace that list for one request.
+
 For local edits, run `fluffle request start . --uncommitted --profile team-a`, or select
 **Review local edits against saved HEAD** in the dashboard. Fluffle saves HEAD as the base.
 

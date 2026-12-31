@@ -64,7 +64,8 @@ folders. In particular, `evidence` is reserved for structured review evidence.
 | Scope checks | automatic | Refuses a checkout that contains the state folder, Git metadata that is not the checkout's own (see below), and an unresolvable base before using a slot. Warns above 150 files (`--max-files`). Pins HEAD for `--uncommitted` in a repository without a remote. |
 | Repository without commits | `--preflight` | Refuses before any container starts. Without it, the runner warns and runs. |
 | Many reviews | `fluffle batch FILE [--jobs N] [--wait] [--api-key-file PATH]` | One job per line. Workers rotate among profiles below their concurrency target. Results follow file order. Ctrl+C cancels waiting jobs and stops active ones. |
-| Linked worktrees | automatic | The shared `.git` directory is mounted read-only. |
+| Linked worktrees | automatic | Live reviews preserve relative paths to initialized submodules, including nested ones. The checkout and shared Git directory stay read-only. |
+| [Repository defaults](../README.md#repository-defaults) | `[defaults."projects/app"]` | Optional `scope` and `base` for CLI reviews, batch jobs and new CLI requests. `profiles` applies only to new CLI requests. Explicit scope or base replaces both defaults. Explicit profiles replace the list. |
 | Started inside a checkout | automatic | Programs and Python modules in the current folder do not run on the host. Limits: [SECURITY.md](../SECURITY.md). |
 
 Live reviews and dry runs check metadata before choosing a base or counting files. A review, an upstream command and a
@@ -114,7 +115,7 @@ It is neither a guarantee nor a spending limit. Dry runs do not contribute sampl
 
 | Feature | Command | Notes |
 | --- | --- | --- |
-| Start | `fluffle request start REPO --profile A [--profile B ...] [--base REF] [--uncommitted] [--include-untracked] [--wait] [--detach]` | Committed reviews require `--base REF`. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes, or with `--detach` returns once a background worker has the attempts. Output is one JSON document; with `--detach` its attempts name the worker's process, and the hints go to stderr. |
+| Start | `fluffle request start REPO [--profile A ...] [--base REF] [--uncommitted] [--include-untracked] [--wait] [--detach]` | Supply profiles and a committed base with flags or repository defaults. Local edits use saved HEAD as the base and save a checksummed patch. One request ID and one run ID per attempt. Blocks until every attempt finishes, or with `--detach` returns once a background worker has the attempts. Output is one JSON document; with `--detach` its attempts name the worker's process, and the hints go to stderr. |
 | Inspect | `fluffle request show REQ [--json]`, `fluffle request list [--json]` | Tables, or JSON with `--json`. Tables show control characters in saved text as escapes such as `\x1b`. An attempt whose worker died shows as "worker exited"; retry it. `request list` warns to stderr and skips damaged saved records. |
 | Add a reviewer | `fluffle request add REQ --profile C [--provider coderabbit] [--wait]` | Uses the saved input even after a branch switch. |
 | Add a local reviewer | `fluffle request add REQ --provider pr-agent --profile local` | Requires the pinned [local image](PR-AGENT.md#local-policy-adapter). No sign-in, hosted fallback or hourly slot. The wait flag affects CodeRabbit only. |
@@ -162,6 +163,9 @@ the attempt requires no Docker call.
 - `request start` or `worker prepare` can save the verified active GitHub CLI account with
   `--record-github-account`. It is independent of the CodeRabbit login recorded privately when the runner sees it.
 
+The [two-profile worker pilot](REMOTE-EXECUTION.md#live-result) passed on a Linux VM.
+The k3s backend remains deferred pending tests of Pod replacement.
+
 ## Dashboard
 
 `fluffle dashboard` (`dash`) writes a static `dashboard.html`. `--serve [--open]` serves a live
@@ -169,6 +173,7 @@ page on `127.0.0.1` (port 8765 by default).
 
 - First run: choose the repository root, create a CodeRabbit profile, copy the sign-in
   command, check sign-in, map a checkout.
+- Optional [browser notifications](DASHBOARD.md#completion-notifications) for finished reviews in the live tab.
 - Start, stop, and rerun single reviews; create, add to, retry, and stop grouped requests.
 - Live logs, inline reports (up to 5 MiB; larger reports link to the file), evidence,
   approximate queue position for waiting reviews, per-profile quota bars.
@@ -225,9 +230,6 @@ Tracked in the [roadmap](../ROADMAP.md). Until fixed:
 - On Windows, if you turned on case sensitivity for a folder, do not keep two root folders there
   whose names differ only by case: `fluffle unmap` can take a path in one for the same path in the
   other. Checkouts inside one root are told apart.
-- In a linked worktree with an initialized submodule, a live review of local edits fails: the submodule's
-  relative path to its Git directory does not lead there inside the runner. Use
-  `fluffle request start REPO --profile NAME --uncommitted` instead.
 - A linked worktree made with `git worktree add --relative-paths` cannot be reviewed live, because its relative path
   does not lead to the Git directory inside the runner. Run `git worktree repair --no-relative-paths` in it first.
 
