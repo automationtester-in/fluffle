@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from typing import TextIO
 from urllib.parse import quote
 
-from .config import DEFAULT_RUNNER_LIMITS, RunnerLimits
+from .config import DEFAULT_RUNNER_LIMITS, RunnerLimits, spelled_on_disk
 
 IMAGE_TAG = "fluffle:local"
 # Explicit upstream commands prevent the CLI's implicit review mode from skipping the review ledger.
@@ -790,11 +790,15 @@ def review_command(
         # A worktree's .git can be absolute while its submodules' .git and core.worktree
         # point back and forth relatively. Mirror only the admitted directories beneath
         # a private prefix, retaining the ordinary absolute mount for the outer pointer.
-        checkout = "/fluffle-tree/" + repo.as_posix().lstrip("/")
+        # The container's file system is case-sensitive, so both targets use the names on disk.
+        def mirrored(path: Path) -> str:
+            return "/fluffle-tree/" + spelled_on_disk(path).as_posix().lstrip("/")
+
+        checkout = mirrored(repo)
         # Other options, such as --config, may still name files under /repo.
         layout = ["-e", f"FLUFFLE_CHECKOUT={checkout}", *mount_args(repo, "/repo", readonly=True)]
         for path in extra_mounts or []:
-            layout.extend(mount_args(path, "/fluffle-tree/" + path.as_posix().lstrip("/"), readonly=True))
+            layout.extend(mount_args(path, mirrored(path), readonly=True))
         review_args = list(review_args)
         for i, arg in enumerate(review_args):
             if arg.startswith("--dir=") or (i and review_args[i - 1] == "--dir"):

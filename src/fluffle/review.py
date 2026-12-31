@@ -1291,8 +1291,9 @@ def _default_scope(config: Config, rel: str, args: list[str]) -> list[str]:
     if _starts_no_review(args):
         return args
     mapping = config.repos.get(rel)
-    scope_options = {"--committed", "--uncommitted", "-t", "--type", "--base", "--base-commit"}
-    if not mapping or any(arg.partition("=")[0] in scope_options for arg in args):
+    scope_options = {"--committed", "--uncommitted", "--type", "--base", "--base-commit"}
+    # The short option can hold its value, as in -tcommitted.
+    if not mapping or any(arg.startswith("-t") or arg.partition("=")[0] in scope_options for arg in args):
         return args
     return [
         *([f"--{mapping.scope}"] if mapping.scope else []),
