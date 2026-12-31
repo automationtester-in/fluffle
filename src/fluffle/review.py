@@ -1281,8 +1281,15 @@ def run_review(
         return _run_review(config, state, review_args=review_args, dry_run=dry_run, api_key_file=key_file, **options)
 
 
+def _starts_no_review(args: list[str]) -> bool:
+    """CodeRabbit reads saved findings, usage, prompts or help with these arguments instead of reviewing a change."""
+    return args[:1] == ["findings"] or not {"--usage", "--show-prompts", "--help", "-h"}.isdisjoint(args)
+
+
 def _default_scope(config: Config, rel: str, args: list[str]) -> list[str]:
     """An explicit scope or base replaces the configured pair, even for a one-off profile."""
+    if _starts_no_review(args):
+        return args
     mapping = config.repos.get(rel)
     scope_options = {"--committed", "--uncommitted", "-t", "--type", "--base", "--base-commit"}
     if not mapping or any(arg.partition("=")[0] in scope_options for arg in args):
@@ -1672,11 +1679,7 @@ def _run_review(
 
     output = state.review_dir(sel.profile) / f"{request_id}.txt"
     report_rel = output.relative_to(state.root).as_posix() if _is_regular(output) else ""
-    agent = (
-        "--agent" in review_args
-        and review_args[:1] != ["findings"]
-        and not {"--usage", "--show-prompts", "--help", "-h"}.intersection(review_args)
-    )
+    agent = "--agent" in review_args and not _starts_no_review(review_args)
     context, completion = _agent_events(output if report_rel else state.retained_log(request_id)) if agent else ({}, {})
     if interrupted:
         result = "interrupted"

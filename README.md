@@ -153,7 +153,8 @@ A supplied `--profile` replaces the list. Repeat the flag to choose several prof
 Each field is optional. For local edits set `scope = "uncommitted"` and omit `base`.
 An explicit scope or base replaces the configured pair. To change just the base of a
 committed-only live review, pass both `--committed --base trunk`. Dashboard actions and
-saved retries keep their explicit selections. Remapping keeps the defaults, including the
+saved retries keep their explicit selections. Defaults are not added to `findings`, `--usage`,
+`--show-prompts` or `--help`, which start no review. Remapping keeps the defaults, including the
 request profiles. Unmapping removes the table with the mapping.
 
 ### Onboarding with GitHub

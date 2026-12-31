@@ -146,6 +146,8 @@ class RepositoryDefaultsTests(unittest.TestCase):
                 (["--uncommitted"], ["--uncommitted"]),
                 (["--type", "all"], ["--type", "all"]),
                 (["--base-commit", "HEAD"], ["--base-commit", "HEAD"]),
+                (["findings", "--agent"], ["findings", "--agent"]),
+                (["--usage"], ["--usage"]),
             ):
                 rc, output = run(self.ws.argv("review", self.rel, "--dry-run", "--profile", "team-b", *flags))
                 self.assertEqual(rc, 0, output.errtext)
