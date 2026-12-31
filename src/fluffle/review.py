@@ -622,11 +622,18 @@ def _git_names(repo: Path, *args: str) -> list[bytes] | None:
     return proc.stdout.split(b"\0")[:-1]
 
 
+def _attached_type(arg: str) -> str | None:
+    """The value that ``-tVALUE`` holds. ``-t=VALUE`` is read like every other ``flag=VALUE``."""
+    return arg[2:] if arg.startswith("-t") and arg[2:3] not in ("", "=") else None
+
+
 def _flag_value(args: list[str], flag: str) -> str | None:
-    """The value of ``--flag VALUE`` or ``--flag=VALUE`` in a pass-through argument list."""
+    """The value of ``--flag VALUE``, ``--flag=VALUE`` or ``-tVALUE`` in a pass-through argument list."""
     for index, arg in enumerate(args):
         if arg == flag and index + 1 < len(args):
             return args[index + 1]
+        if flag == "-t" and (attached := _attached_type(arg)) is not None:
+            return attached
         if arg.startswith(flag + "="):
             return arg.split("=", 1)[1]
     return None
@@ -955,6 +962,9 @@ def safe_replay_args(args: list[str]) -> list[str]:
         option = args[index]
         if option in flags:
             replay.append(option)
+        elif (attached := _attached_type(option)) is not None:
+            if "\0" not in attached:
+                replay.extend([f"--type={attached}"] if attached.startswith("-") else ["-t", attached])
         elif (
             option in valued
             and index + 1 < len(args)
@@ -1000,6 +1010,8 @@ def _estimate_scope(args: list[str]) -> list[str] | None:
         option, separator, value = arg.partition("=")
         if separator and option in {"--base", "--base-commit", "--dir", "--type", "-t"} and not value.startswith("-"):
             expanded.extend((option, value))
+        elif (attached := _attached_type(arg)) is not None:
+            expanded.extend(("-t", attached))
         else:
             expanded.append(arg)
     return canonical if canonical == expanded else None
