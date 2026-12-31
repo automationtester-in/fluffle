@@ -154,6 +154,9 @@ class RepositoryDefaultsTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {DASHBOARD_REQUEST_ID_ENV: "run-example"}):
                 self.assertEqual(run(self.ws.argv("review", self.rel, "--dry-run"))[0], 0)
                 self.assertEqual(command.call_args.kwargs["review_args"], [])
+            self.ws.change_settings(defaults={self.rel: {"scope": "uncommitted"}})
+            self.assertEqual(run(self.ws.argv("review", self.rel, "--dry-run"))[0], 0)
+            self.assertEqual(command.call_args.kwargs["review_args"], ["--uncommitted"])
 
 
 class RequestParsingTests(unittest.TestCase):
