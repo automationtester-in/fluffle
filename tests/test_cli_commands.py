@@ -56,6 +56,119 @@ def run(argv: list[str]) -> tuple[int, Captured]:
     return rc, cap
 
 
+class RepositoryDefaultsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ws = Workspace(self)
+        self.rel = "projects/app"
+        self.defaults = {"scope": "committed", "base": "main", "profiles": ["team-b", "team-a"]}
+
+    def test_defaults_are_checked_before_any_review(self) -> None:
+        from fluffle.config import build_config, load_document
+
+        doc = load_document(self.ws.conf.read_text(encoding="utf-8"))
+        for invalid in (
+            [],
+            {"./projects/app": self.defaults},
+            {"not-mapped": self.defaults},
+            {"/projects/app": self.defaults},
+            {self.rel: "main"},
+            {self.rel: {}},
+            {self.rel: {"typo": True}},
+            {self.rel: {"scope": "all"}},
+            {self.rel: {"scope": "uncommitted", "base": "main"}},
+            {self.rel: {"base": "--agent"}},
+            {self.rel: {"base": "two words"}},
+            {self.rel: {"base": 5}},
+            {self.rel: {"profiles": "team-a"}},
+            {self.rel: {"profiles": []}},
+            {self.rel: {"profiles": ["unknown"]}},
+            {self.rel: {"profiles": ["team-a", "team-a"]}},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "defaults"):
+                build_config({**doc, "defaults": invalid}, self.ws.conf)
+
+    def test_defaults_name_the_path_spelling_to_use(self) -> None:
+        for spelling in ("./projects/app", "projects/app/", "projects\\app"):
+            with self.subTest(spelling=spelling):
+                with self.assertRaisesRegex(ConfigError, "write the path as 'projects/app'"):
+                    self.ws.change_settings(defaults={spelling: self.defaults})
+
+    def test_settings_edits_keep_defaults_and_unmapping_removes_only_its_own(self) -> None:
+        other = "projects/app.two"
+        self.ws.append_settings(f"repo {other} team-b\n")
+        self.ws.change_settings(defaults={self.rel: self.defaults, other: {"scope": "uncommitted"}})
+        self.assertEqual(run(self.ws.argv("profile", "set-limit", "team-a", "4"))[0], 0)
+        saved = self.ws.config().repos[self.rel]
+        self.assertEqual((saved.scope, saved.base, saved.request_profiles), ("committed", "main", ("team-b", "team-a")))
+        before = self.ws.conf.read_bytes()
+        self.assertEqual(run(self.ws.argv("unmap", self.rel))[0], 0)
+        self.assertTrue(any(p.read_bytes() == before for p in (self.ws.base / "backups").glob("*.toml")))
+        self.assertNotIn(self.rel, self.ws.config().repos)
+        self.assertEqual(self.ws.config().repos[other].scope, "uncommitted")
+
+    def test_request_defaults_and_explicit_replacements(self) -> None:
+        self.ws.change_settings(defaults={self.rel: self.defaults})
+        with (
+            mock.patch.object(docker, "active_context", return_value="ctx"),
+            mock.patch.object(cli.grouped, "GroupedReviews") as factory,
+        ):
+            manager = factory.return_value
+            manager.create.return_value = ({"id": "req-example"}, [])
+            manager.execute.return_value = 0
+            for flags, profiles, base, local in (
+                ([], ["team-b", "team-a"], "main", False),
+                (["--profile", "team-a"], ["team-a"], "main", False),
+                (["--uncommitted"], ["team-b", "team-a"], None, True),
+                (["--base", "trunk"], ["team-b", "team-a"], "trunk", False),
+            ):
+                rc, output = run(self.ws.argv("request", "start", self.rel, *flags))
+                self.assertEqual(rc, 0, output.errtext)
+                self.assertEqual(manager.create.call_args.args[1], profiles)
+                self.assertEqual(manager.create.call_args.kwargs, dict(base=base, local=local, include_untracked=False))
+            self.ws.change_settings(defaults={self.rel: {"scope": "uncommitted", "profiles": ["team-a"]}})
+            self.assertEqual(run(self.ws.argv("request", "start", self.rel))[0], 0)
+            self.assertTrue(manager.create.call_args.kwargs["local"])
+            self.assertEqual(run(self.ws.argv("request", "start", self.rel, "--base", "trunk"))[0], 0)
+            self.assertFalse(manager.create.call_args.kwargs["local"])
+            other = self.ws.add_repo("projects/other")
+            rc, output = run(self.ws.argv("request", "start", str(other), "--profile", "team-a", "--base", "trunk"))
+            self.assertEqual(rc, 0, output.errtext)
+            manager.create.assert_called_with(
+                str(other), ["team-a"], base="trunk", local=False, include_untracked=False
+            )
+
+    def test_missing_request_profiles_never_fall_back_to_the_standalone_mapping(self) -> None:
+        with mock.patch.object(docker, "active_context") as active:
+            rc, output = run(self.ws.argv("request", "start", self.rel, "--uncommitted"))
+        self.assertEqual(rc, 2)
+        self.assertIn("--profile", output.errtext)
+        active.assert_not_called()
+
+    def test_live_defaults_respect_profile_overrides_and_explicit_scope(self) -> None:
+        self.ws.change_settings(defaults={self.rel: self.defaults})
+        with mock.patch.object(docker, "review_command", wraps=docker.review_command) as command:
+            for flags, expected in (
+                (["--agent"], ["--committed", "--base", "main", "--agent"]),
+                (["--base=trunk"], ["--base=trunk"]),
+                (["--uncommitted"], ["--uncommitted"]),
+                (["--type", "all"], ["--type", "all"]),
+                (["-tuncommitted"], ["-tuncommitted"]),
+                (["--base-commit", "HEAD"], ["--base-commit", "HEAD"]),
+                (["findings", "--agent"], ["findings", "--agent"]),
+                (["--usage"], ["--usage"]),
+            ):
+                rc, output = run(self.ws.argv("review", self.rel, "--dry-run", "--profile", "team-b", *flags))
+                self.assertEqual(rc, 0, output.errtext)
+                self.assertEqual(command.call_args.kwargs["review_args"], expected)
+                self.assertEqual(command.call_args.kwargs["profile"], "team-b")
+            with mock.patch.dict(os.environ, {DASHBOARD_REQUEST_ID_ENV: "run-example"}):
+                self.assertEqual(run(self.ws.argv("review", self.rel, "--dry-run"))[0], 0)
+                self.assertEqual(command.call_args.kwargs["review_args"], [])
+            self.ws.change_settings(defaults={self.rel: {"scope": "uncommitted"}})
+            self.assertEqual(run(self.ws.argv("review", self.rel, "--dry-run"))[0], 0)
+            self.assertEqual(command.call_args.kwargs["review_args"], ["--uncommitted"])
+
+
 class RequestParsingTests(unittest.TestCase):
     def test_grouped_request_start_flags_parse(self) -> None:
         args = cli.parse_argv(

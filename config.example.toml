@@ -45,3 +45,11 @@ reviews-per-hour = 3
 repos = [
   "projects/website",
 ]
+
+# Optional defaults for a mapped repository. The profiles list applies only to
+# CLI request start and starts one attempt per profile unless --profile is given.
+# For local edits use scope = "uncommitted" and omit base.
+# [defaults."projects/service-one"]
+# scope = "committed"
+# base = "main"
+# profiles = ["team-a", "team-b"]

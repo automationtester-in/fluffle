@@ -9,6 +9,7 @@ umask 077
 # every populated submodule's Git dir, can name programs that Git, or CodeRabbit through Git, would run.
 # GIT_CONFIG_COUNT entries win over every config file, and Git passes them on to the Git processes it starts inside
 # submodules, so pin the settings that start programs and disable the checkout's own filter and diff drivers.
+checkout_root="${FLUFFLE_CHECKOUT:-/repo}"
 git_config_count=0
 add_git_config() {
   export "GIT_CONFIG_KEY_${git_config_count}=$1" "GIT_CONFIG_VALUE_${git_config_count}=$2"
@@ -73,7 +74,7 @@ harden_git() {
   local folder key found entry known next=0
   # Plain indexed arrays only: the unit tests run this script with macOS's bash 3.2.
   local -a pending seen
-  add_git_config safe.directory /repo
+  add_git_config safe.directory "$checkout_root"
   add_git_config core.fsmonitor false
   add_git_config core.hooksPath /dev/null
   add_git_config core.pager cat
@@ -93,28 +94,28 @@ harden_git() {
   add_git_config submodule.recurse false
   add_git_config protocol.allow never
   export GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=''
-  # Without a /repo folder there is no checkout config to read.
-  [[ -d /repo ]] || return 0
-  disable_checkout_drivers -C /repo
-  # An empty or non-Git /repo has no index, so no submodule to enter.
-  [[ "$(git -C /repo rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 0
+  # Without a checkout folder there is no checkout config to read.
+  [[ -d "$checkout_root" ]] || return 0
+  disable_checkout_drivers -C "$checkout_root"
+  # An empty or non-Git checkout has no index, so no submodule to enter.
+  [[ "$(git -C "$checkout_root" rev-parse --is-inside-work-tree 2>/dev/null)" == true ]] || return 0
   # Each submodule's own config applies inside it, at any depth. Each folder is read once, so a loop stops.
-  pending=("/repo")
+  pending=("$checkout_root")
   # The empty first entry keeps "${seen[@]}" defined under set -u on bash 3.2; no real path is empty.
   seen=("")
   while (( next < ${#pending[@]} )); do
     folder="${pending[next]}"
     next=$((next + 1))
-    # Every queued folder is absolute (/repo or $top/...), so it cannot be read as an option; BSD and busybox
+    # Every queued folder is absolute ($checkout_root or $top/...), so it cannot be read as an option; BSD and busybox
     # realpath do not all accept --.
     # The "." keeps trailing newlines, so `a` and `a<newline>` stay different folders.
     key=$(realpath "$folder" && printf .)
     # Compare whole paths, so a folder name containing a newline cannot mark another folder as read.
     for known in "${seen[@]}"; do [[ "$known" != "$key" ]] || continue 2; done
     seen+=("$key")
-    if [[ "$folder" != /repo ]]; then disable_checkout_drivers -C "$folder" --git-dir=.git; fi
+    if [[ "$folder" != "$checkout_root" ]]; then disable_checkout_drivers -C "$folder" --git-dir=.git; fi
     found=$(mktemp /tmp/git-submodules.XXXXXX)
-    if [[ "$folder" == /repo ]]; then populated_submodules -C /repo > "$found"
+    if [[ "$folder" == "$checkout_root" ]]; then populated_submodules -C "$checkout_root" > "$found"
     else populated_submodules -C "$folder" --git-dir=.git > "$found"; fi
     while IFS= read -r -d '' entry; do pending+=("$entry"); done < "$found"
     rm -f "$found"
@@ -185,7 +186,7 @@ if (( count >= limit )); then
   echo "Fluffle's hourly target is reached ($count/$limit). Asking CodeRabbit to review anyway." >&2
 fi
 
-cd /repo
+cd "$checkout_root"
 # --dir can select a submodule, which has a HEAD of its own.
 checkout_dir=.
 args=("$@")

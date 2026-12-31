@@ -7028,6 +7028,91 @@ class OverviewLayoutTests(unittest.TestCase):
         return start + dashboard._TEMPLATE.split(start, 1)[1].split(end, 1)[0]
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_finish_notifications_require_consent_and_do_not_expose_run_details(self) -> None:
+        self.node(
+            self.section("let notifyEnabled", "function performRefresh")
+            + r"""
+const assert = require("node:assert/strict");
+const controls = {hidden: true}, button = {setAttribute(k,v) {this[k] = v;}}, status = {};
+const $ = id => ({"notify-controls":controls, notify:button, "notify-status":status})[id];
+const titles = [];
+setupNotifications();
+assert(controls.hidden);
+global.Notification = class {
+  static permission = "denied";
+  static async requestPermission() { return this.permission; }
+  constructor(...args) { titles.push(args); }
+};
+setupNotifications();
+assert(!controls.hidden);
+(async () => {
+  notifyFinished(2);
+  await button.onclick();
+  assert.match(status.textContent, /Blocked/);
+  Notification.permission = "granted";
+  notifyFinished(1);
+  assert.deepEqual(titles, []);
+  await button.onclick();
+  assert.equal(button["aria-pressed"], "true");
+  notifyFinished(0);
+  notifyFinished(1);
+  notifyFinished(3);
+  await button.onclick();
+  notifyFinished(1);
+  assert.deepEqual(titles, [["Fluffle review finished"], ["3 Fluffle reviews finished"]]);
+  await button.onclick();
+  Notification.permission = "denied";
+  notifyFinished(1);
+  assert.equal(button["aria-pressed"], "false");
+  Notification.requestPermission = () => {throw Error("unavailable");};
+  await button.onclick();
+  assert(!button.disabled);
+  assert.match(status.textContent, /unavailable/);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
+    def test_refresh_notifies_only_for_newly_recorded_runs(self) -> None:
+        self.node(
+            self.section("function withKnownDetails", "function refresh({afterAction")
+            + r"""
+const assert = require("node:assert/strict");
+const element = {setAttribute() {}, classList: {add() {}, remove() {}}};
+const $ = () => element;
+let DATA = {summary: {total: 4}}, settingsObservation = 0, settingsRefreshGeneration = 0;
+let runChoices = 0, runPage = 1, runPageChosen = false;
+const historyAnchor = () => null, historyQuery = () => "", renderAll = () => {};
+const titles = [];
+global.Notification = class {
+  static permission = "granted";
+  constructor(title) { titles.push(title); }
+};
+let answer;
+global.fetch = async () => answer;
+async function poll(total, ok = true) {
+  // The page and filters show one run of a longer history; only the overall total may count.
+  answer = {ok, status: 500, json: async () => ({summary: {total}, runs: [{}], history: {page: 1, total: 1}})};
+  refreshRequested = true;
+  await performRefresh();
+  await new Promise(setImmediate);
+}
+(async () => {
+  await poll(5);
+  assert.deepEqual(titles, []);
+  setNotifications(true, "");
+  await poll(5);
+  assert.deepEqual(titles, []);
+  await poll(6);
+  await poll(8, false);
+  await poll(8);
+  await poll(8);
+  assert.deepEqual(titles, ["Fluffle review finished", "2 Fluffle reviews finished"]);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        )
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is needed to execute the dashboard JavaScript")
     def test_a_snapshot_pages_filters_and_sorts_its_history(self) -> None:
         self.assertIn(f"const RUN_PAGE_SIZE = {dashboard.RUN_PAGE_SIZE};", dashboard._TEMPLATE)
         harness = (

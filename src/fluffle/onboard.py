@@ -683,7 +683,7 @@ def set_root(config_file: Path, root: Path) -> Config | None:
                     f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
                     "Nothing changed. Move them there first, or remove each mapping with "
                     f"`{settings_command(config_file, 'unmap REPO')}`. If the current root no longer exists, "
-                    f"take them out of repos in {config_file} instead."
+                    f"take them out of repos in {config_file}, with any defaults tables for them, instead."
                 )
 
         check_repositories()
@@ -747,6 +747,7 @@ def remove_mapping(config_file: Path, rel: str, *, expected_root: Path | None = 
             raise ConfigError(f"'{rel}' is not mapped to a profile. Nothing changed.")
         previous = config.repos[rel].profile
         _unmap(doc, rel)
+        doc.get("defaults", {}).pop(rel, None)
         updated = render_settings(doc)
         return _write_config(config_file, original, updated, before_publish=_root_check(config))[0], previous
 

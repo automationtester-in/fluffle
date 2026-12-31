@@ -16,11 +16,11 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TextIO
 from urllib.parse import quote
 
-from .config import DEFAULT_RUNNER_LIMITS, RunnerLimits
+from .config import DEFAULT_RUNNER_LIMITS, RunnerLimits, spelled_on_disk
 
 IMAGE_TAG = "fluffle:local"
 # Explicit upstream commands prevent the CLI's implicit review mode from skipping the review ledger.
@@ -774,6 +774,7 @@ def review_command(
     advisory_limit: bool = False,
     name: str | None = None,
     extra_mounts: list[Path] | None = None,
+    mirror_checkout: bool = False,
     rootless: bool = False,
     api_key_file: Path | None = None,
     limits: RunnerLimits = DEFAULT_RUNNER_LIMITS,
@@ -783,6 +784,28 @@ def review_command(
         if api_key_file is not None
         else []
     )
+    checkout = "/repo"
+    layout = []
+    if mirror_checkout:
+        # A worktree's .git can be absolute while its submodules' .git and core.worktree
+        # point back and forth relatively. Mirror only the admitted directories beneath
+        # a private prefix, retaining the ordinary absolute mount for the outer pointer.
+        # The container's file system is case-sensitive, so both targets use the names on disk.
+        def mirrored(path: Path) -> str:
+            return "/fluffle-tree/" + spelled_on_disk(path).as_posix().lstrip("/")
+
+        checkout = mirrored(repo)
+        # Other options, such as --config, may still name files under /repo.
+        layout = ["-e", f"FLUFFLE_CHECKOUT={checkout}", *mount_args(repo, "/repo", readonly=True)]
+        for path in extra_mounts or []:
+            layout.extend(mount_args(path, mirrored(path), readonly=True))
+        review_args = list(review_args)
+        for i, arg in enumerate(review_args):
+            if arg.startswith("--dir=") or (i and review_args[i - 1] == "--dir"):
+                value = arg.removeprefix("--dir=")
+                if value.startswith("/"):
+                    relative = PurePosixPath(value).relative_to("/repo")
+                    review_args[i] = ("--dir=" if arg.startswith("--dir=") else "") + f"./{relative}"
     return [
         *_base(context),
         "run",
@@ -802,7 +825,8 @@ def review_command(
         f"PROFILE_NAME={profile}",
         *(["-e", f"FLUFFLE_PINNED_HEAD={expected_head}"] if expected_head else []),
         *mount_args(auth_home, "/auth-home", readonly=True),
-        *mount_args(repo, "/repo", readonly=True),
+        *layout,
+        *mount_args(repo, checkout, readonly=True),
         *mount_args(review_dir, "/reviews", readonly=False),
         *[arg for p in (extra_mounts or []) for arg in mount_args(p, str(p), readonly=True)],
         *key,

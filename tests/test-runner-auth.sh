@@ -28,6 +28,12 @@ case "$1" in
     if [[ -n "${TEST_REVIEW_LOG:-}" ]]; then
       printf 'review\n' >> "$TEST_REVIEW_LOG"
     fi
+    if [[ -n "${FLUFFLE_CHECKOUT:-}" ]]; then
+      [[ "$PWD" == "$FLUFFLE_CHECKOUT" && "$GIT_CONFIG_VALUE_0" == "$PWD" ]]
+      [[ "$(git -C deep rev-parse --show-toplevel)" == "$PWD/deep" ]]
+      [[ "$(git -C deep config filter.deep.clean)" == "" ]]
+      git status --porcelain --ignore-submodules=none | grep -Fx ' M file.txt'
+    fi
     if [[ "${TEST_GIT_PROBE:-0}" == 1 ]]; then
       [[ "$GIT_NO_LAZY_FETCH" == 1 && "$GIT_ALLOW_PROTOCOL" == "" ]]
       [[ "$(git -C /repo config protocol.allow)" == never ]]
@@ -302,6 +308,16 @@ rm "$marker"
 touch_submodules
 output=$(TEST_GIT_PROBE=1 REQUEST_ID=hostile-submodules "$runner" review 2>&1)
 grep -Fx 'stored login used' <<<"$output"
+test ! -e "$marker"
+
+# The host mirrors an admitted worktree and its common Git directory at their relative paths.
+tree="$stub_dir/linked tree"
+any_git -C "$stub_dir/absorbed-source" worktree add --quiet --detach "$tree" HEAD
+any_git -C "$tree" submodule update --init --recursive --quiet deep
+any_git -C "$tree/deep" config filter.deep.clean "$hostile/deep"
+printf 'local edit\n' >> "$tree/file.txt"
+output=$(FLUFFLE_CHECKOUT="$tree" REQUEST_ID=linked-tree "$runner" review 2>&1)
+grep -Fx ' M file.txt' <<<"$output"
 test ! -e "$marker"
 
 # Folder names may end with a newline. `absorbed<newline>` is a different folder from `absorbed`, and submodules

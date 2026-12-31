@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Live reviews preserve relative Git paths for initialized submodules in linked worktrees.
+- The live dashboard can notify you when reviews finish. Alerts are off until you enable them in that tab.
+- Mapped repositories can have defaults for review scope, base and grouped request profiles in `config.toml`.
+
 - `fluffle hosted REPO PR --save-to ID` saves a snapshot of app reviews with a matching committed request.
   `fluffle request show ID` can read it offline.
 - `fluffle greptile OWNER/REPO PR` previews a review request. Adding `--post` posts a GitHub comment as the

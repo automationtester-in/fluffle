@@ -18,6 +18,18 @@ shows only the address, unless no browser could be opened; then it prints the fu
 that sends nothing for 30 seconds is dropped; the page polls for data and logs, so no request needs
 to stay open longer.
 
+## Completion notifications
+
+In a browser that supports desktop notifications, choose **Notify when reviews finish** on the
+live page and allow the browser prompt. The switch applies to this tab until you turn it off,
+reload or close it. Snapshots cannot notify you. If permission is blocked, use the browser's
+site settings to allow notifications and try again.
+
+Each refresh compares the total number of recorded runs, including grouped attempts, across
+all pages and filters. A single alert covers all new results since the previous refresh, including
+failures and interruptions. It contains only the number of reviews that finished. The browser
+may delay alerts in a background tab. Refusals with no run history entry produce no alert.
+
 ## Layout
 
 A dark side rail holds the Fluffle wordmark and four links: **Overview**,

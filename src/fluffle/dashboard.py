@@ -2057,6 +2057,10 @@ __PCT_CSS__
 <main class="enter" id="main" tabindex="-1">
   <div class="strip">
     <div><span class="pill-mode" id="mode" role="status"><span class="dot" id="mode-dot"></span><span id="mode-text"></span></span><span class="muted small" id="generated"></span></div>
+    <div id="notify-controls" hidden>
+      <button type="button" id="notify" aria-pressed="false">Notify when reviews finish</button>
+      <span id="notify-status" role="status"></span>
+    </div>
   </div>
   <div class="page-head">
     <h1>Reviews</h1>
@@ -4357,6 +4361,43 @@ function withKnownDetails(data, known = {}) {
 let refreshInFlight = null;
 let refreshRequested = false;
 let refreshActionWaiters = [];
+// The index is append-only, even after pruning. Count all runs, independent of the current page or filters.
+let notifyEnabled = false;
+function setNotifications(enabled, message) {
+  notifyEnabled = enabled;
+  $("notify").setAttribute("aria-pressed", String(enabled));
+  $("notify").textContent = enabled ? "Turn off notifications" : "Notify when reviews finish";
+  $("notify-status").textContent = message;
+}
+function setupNotifications() {
+  if (typeof Notification !== "function") return;
+  $("notify-controls").hidden = false;
+  const button = $("notify");
+  button.onclick = async () => {
+    if (notifyEnabled) return setNotifications(false, "");
+    button.disabled = true;
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission === "granted") setNotifications(true, "On for this tab");
+      else setNotifications(false, permission === "denied" ? "Blocked in browser settings" : "Permission needed");
+    } catch {
+      setNotifications(false, "Notifications unavailable");
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+function notifyFinished(count) {
+  if (!notifyEnabled || !(count > 0)) return;
+  try {
+    if (Notification.permission !== "granted") return setNotifications(false, "Permission needed");
+    // The system can show this on a lock screen. Keep all repository and account details in the dashboard.
+    new Notification(count === 1 ? "Fluffle review finished" : count + " Fluffle reviews finished");
+  } catch {
+    setNotifications(false, "Notifications unavailable");
+  }
+}
+
 function performRefresh() {
   if (refreshInFlight) return refreshInFlight;
   const work = (async () => {
@@ -4390,7 +4431,9 @@ function performRefresh() {
           refreshRequested = true;
           continue;
         }
+        const finished = answer.summary?.total - DATA.summary?.total;
         DATA = withKnownDetails(answer, DATA.attempts);
+        notifyFinished(finished);
         DATA.settings_observation = observation;
         runPage = DATA.history.page;
         runPageChosen = false;
@@ -4434,6 +4477,7 @@ if (SERVED) {
   $("setup-link").hidden = $("setup-panel").hidden = false;
   $("mode-dot").classList.add("live");
   $("mode-text").textContent = "Live";
+  setupNotifications();
   setInterval(refresh, 4000);
   setInterval(tickElapsed, 1000);
 } else {

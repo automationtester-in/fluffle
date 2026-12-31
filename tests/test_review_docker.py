@@ -182,6 +182,31 @@ class ContainerArgsTests(unittest.TestCase):
         kwargs.update(overrides)
         return docker.review_command(**kwargs)
 
+    def test_mirrored_checkout_rebases_only_absolute_directory_options(self) -> None:
+        for options, expected in (
+            (["--dir", "/repo/src"], ["--dir", "./src"]),
+            (["--dir=/repo/lib"], ["--dir=./lib"]),
+            (["--dir=lib", "--agent"], ["--dir=lib", "--agent"]),
+        ):
+            original = options.copy()
+            cmd = self.build(mirror_checkout=True, extra_mounts=[self.fx.base / ".git"], review_args=options)
+            self.assertEqual(cmd[cmd.index("review") + 1 :], expected)
+            self.assertEqual(options, original)
+            self.assertIn("FLUFFLE_CHECKOUT=/fluffle-tree/" + self.fx.repo.as_posix().lstrip("/"), cmd)
+            self.assertIn(f"type=bind,source={self.fx.repo},target=/repo,readonly", cmd)
+
+    def test_mirrored_targets_use_the_names_on_disk(self) -> None:
+        # A root typed in another letter case must not separate the checkout from its Git directory.
+        repo, git = self.fx.repo, self.fx.base / ".git"
+        typed = repo.with_name(repo.name.swapcase())
+        names = {typed: repo}
+        with mock.patch.object(docker, "spelled_on_disk", side_effect=lambda path: names.get(path, path)):
+            cmd = self.build(repo=typed, mirror_checkout=True, extra_mounts=[git])
+        targets = ["/fluffle-tree/" + path.as_posix().lstrip("/") for path in (repo, git)]
+        self.assertIn(f"FLUFFLE_CHECKOUT={targets[0]}", cmd)
+        self.assertIn(f"type=bind,source={typed},target={targets[0]},readonly", cmd)
+        self.assertIn(f"type=bind,source={git},target={targets[1]},readonly", cmd)
+
     def test_hardening_flags_are_present(self) -> None:
         cmd = self.build()
         for flag in ("--read-only", "--cap-drop", "no-new-privileges", "ALL"):

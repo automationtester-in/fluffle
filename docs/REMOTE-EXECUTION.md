@@ -110,6 +110,28 @@ that the dedicated key cannot open a shell or forward traffic. Confirm checkout 
 exhaustion leaves worker state writable. Keep the synthetic
 tests and the results of this live check distinct.
 
-Kubernetes Jobs are a follow-up. The worker contract, durable artifacts outside
-Pods and admission across Pod replacement must be proven before offering a k3s
-backend.
+### Live result
+
+The two-profile pilot passed on a Linux VM with rootless Docker and a restricted
+OpenSSH account. Both profiles started the same committed change. A fresh connection
+retrieved the first report after the submitting client exited. Submitting the same
+run ID again returned that run and the ledger showed a single admission. Stopping
+the other run progressed from `stopping` to `stopped`. The SSH client rejected a
+different host key, and the server refused shell access and port forwarding.
+Filling the separate checkout filesystem left the worker's state directory writable.
+This exercise covered client disconnects. It did not simulate loss of the VM.
+
+### k3s Jobs evaluation
+
+Keep the Docker worker for now. A [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/)
+can start a replacement Pod even when a previous Pod already submitted a review.
+Setting `backoffLimit: 0` and `restartPolicy: Never` reduces retries but cannot guarantee
+one provider charge. A Pod-local ledger or report disappears with that Pod.
+
+Before adding a backend, store admission and attempt records outside the Pod, keyed by
+worker and run ID. A replacement must reconcile the previous attempt before it can
+submit again. Keep reports on durable storage with a separate, bounded checkout volume.
+Give a Pod only its assigned profile and avoid mounting a host Docker socket.
+Test Pod loss before admission, after submission and during report publication.
+For each case verify the quota count, Stop result and report availability from a new
+client. Keep the backend deferred until these checks pass on a cluster.

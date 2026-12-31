@@ -333,11 +333,11 @@ the release scope. See [free options and limits](docs/REVIEWER-RESEARCH.md#which
 ## Later
 
 - Evaluate Graphite and [other hosted reviewers](docs/REVIEWER-RESEARCH.md) per provider.
-- Opt-in notification when a review finishes.
-- Per-repository defaults for scope, base branch, and profiles.
-- Complete the [remote Docker worker pilot](docs/REMOTE-EXECUTION.md) with live two-profile
-  acceptance. Evaluate k3s Jobs after the worker contract passes disconnect and recovery checks.
-- Live reviews of local edits in a linked worktree with an initialized submodule: make the submodule's
-  relative Git paths lead to its Git directory inside the runner.
+- [x] Opt-in [completion notifications](docs/DASHBOARD.md#completion-notifications) in the live dashboard.
+- [x] [Per-repository defaults](README.md#repository-defaults) for scope, base branch, and request profiles.
+- [x] Complete the [remote Docker worker pilot](docs/REMOTE-EXECUTION.md#live-result) with live two-profile
+  acceptance and [evaluate k3s Jobs](docs/REMOTE-EXECUTION.md#k3s-jobs-evaluation).
+- Before offering a k3s backend, prove durable artifacts and admission across Pod replacement.
+- [x] Live reviews of local edits in a linked worktree preserve initialized submodules' relative Git paths inside the runner.
 - Keep cubic as a commercial fallback; evaluate other providers after two-provider
   comparisons work.
