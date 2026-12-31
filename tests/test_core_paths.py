@@ -1885,9 +1885,25 @@ class RunReviewBranchTests(unittest.TestCase):
         self.assertEqual(review.safe_replay_args(["--base=main"]), ["--base", "main"])
         self.assertEqual(review.safe_replay_args(["--dir", "-src"]), ["--dir=-src"])
         self.assertEqual(review.safe_replay_args(["-t", "-committed"]), ["--type=-committed"])
+        self.assertEqual(review.safe_replay_args(["-t-committed"]), ["--type=-committed"])
+        self.assertEqual(review.safe_replay_args(["-tuncommitted\0", "-t="]), [])
         with mock.patch.object(review, "_git", return_value=base) as git:
             self.assertEqual(review._review_scope(repo, ["--base", "main"])[1], base)
             git.assert_called_once_with(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", "main^{commit}")
+
+    def test_a_type_attached_to_its_short_option_is_the_same_scope(self) -> None:
+        repo = self.ws.root / "projects/app"
+        for scope in ("committed", "uncommitted"):
+            attached, separate = [f"-t{scope}", "--agent"], ["-t", scope, "--agent"]
+            with self.subTest(scope=scope):
+                self.assertEqual(review.safe_replay_args(attached), separate)
+                # The dashboard starts only a scope that this function returns unchanged.
+                self.assertEqual(review.safe_replay_args(separate), separate)
+                self.assertEqual(review._review_scope(repo, attached), ({"type": scope, "agent": True}, None))
+                self.assertEqual(review._estimate_scope(attached), separate)
+        with mock.patch.object(review, "_git_names", return_value=[b" M a"]) as names:
+            self.assertEqual(review.changed_file_count(repo, ["-tuncommitted"]), 1)
+        self.assertEqual(names.call_args.args[1], "status")
 
     def test_option_shaped_base_is_never_passed_to_git_diff(self) -> None:
         with mock.patch.object(review, "_git", return_value=None) as git:

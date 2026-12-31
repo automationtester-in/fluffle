@@ -5,6 +5,8 @@
 - Live reviews preserve relative Git paths for initialized submodules in linked worktrees.
 - The live dashboard can notify you when reviews finish. Alerts are off until you enable them in that tab.
 - Mapped repositories can have defaults for review scope, base and grouped request profiles in `config.toml`.
+- **Run again with same scope** keeps a review type written as `-tuncommitted` or `-tcommitted`. Before, it was
+  dropped and the default scope ran. The file count and estimates read that form too.
 
 - `fluffle hosted REPO PR --save-to ID` saves a snapshot of app reviews with a matching committed request.
   `fluffle request show ID` can read it offline.
