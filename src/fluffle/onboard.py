@@ -683,7 +683,7 @@ def set_root(config_file: Path, root: Path) -> Config | None:
                     f"these mapped repositories are not Git checkouts under {config.root}: {', '.join(missing)}. "
                     "Nothing changed. Move them there first, or remove each mapping with "
                     f"`{settings_command(config_file, 'unmap REPO')}`. If the current root no longer exists, "
-                    f"take them out of repos in {config_file} instead."
+                    f"take them out of repos in {config_file}, with any defaults tables for them, instead."
                 )
 
         check_repositories()

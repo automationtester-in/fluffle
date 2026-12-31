@@ -86,6 +86,12 @@ class RepositoryDefaultsTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(ConfigError, "defaults"):
                 build_config({**doc, "defaults": invalid}, self.ws.conf)
 
+    def test_defaults_name_the_path_spelling_to_use(self) -> None:
+        for spelling in ("./projects/app", "projects/app/", "projects\\app"):
+            with self.subTest(spelling=spelling):
+                with self.assertRaisesRegex(ConfigError, "write the path as 'projects/app'"):
+                    self.ws.change_settings(defaults={spelling: self.defaults})
+
     def test_settings_edits_keep_defaults_and_unmapping_removes_only_its_own(self) -> None:
         other = "projects/app.two"
         self.ws.append_settings(f"repo {other} team-b\n")

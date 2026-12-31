@@ -174,7 +174,8 @@ Removal records are written even when a later prune stage fails.
   the profile's report folder (`data/<profile>`) read-write. Git metadata for linked worktrees is
   mounted read-only too. When the checkout has external Git metadata and initialized submodules,
   the runner reproduces the relative layout of the two directories under `/fluffle-tree`. It mounts
-  only those directories. The original absolute Git mount still serves the top-level `.git` pointer.
+  only those directories. The original absolute Git mount still serves the top-level `.git` pointer,
+  and `/repo` still holds the checkout for other options that name files there.
   The host translates absolute `--dir /repo/…` arguments to checkout-relative paths after validation.
 - `review.admit_metadata` decides whether a checkout's Git metadata is its own, so that a prepared checkout cannot
   bring another local repository's history into a review. It allows what is known to be harmless: no link

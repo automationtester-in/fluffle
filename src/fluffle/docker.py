@@ -791,7 +791,8 @@ def review_command(
         # point back and forth relatively. Mirror only the admitted directories beneath
         # a private prefix, retaining the ordinary absolute mount for the outer pointer.
         checkout = "/fluffle-tree/" + repo.as_posix().lstrip("/")
-        layout = ["-e", f"FLUFFLE_CHECKOUT={checkout}"]
+        # Other options, such as --config, may still name files under /repo.
+        layout = ["-e", f"FLUFFLE_CHECKOUT={checkout}", *mount_args(repo, "/repo", readonly=True)]
         for path in extra_mounts or []:
             layout.extend(mount_args(path, "/fluffle-tree/" + path.as_posix().lstrip("/"), readonly=True))
         review_args = list(review_args)

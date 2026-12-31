@@ -193,6 +193,7 @@ class ContainerArgsTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("review") + 1 :], expected)
             self.assertEqual(options, original)
             self.assertIn("FLUFFLE_CHECKOUT=/fluffle-tree/" + self.fx.repo.as_posix().lstrip("/"), cmd)
+            self.assertIn(f"type=bind,source={self.fx.repo},target=/repo,readonly", cmd)
 
     def test_hardening_flags_are_present(self) -> None:
         cmd = self.build()

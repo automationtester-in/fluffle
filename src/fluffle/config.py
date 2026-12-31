@@ -404,7 +404,10 @@ def check_document(doc: dict) -> None:
         raise ConfigError('defaults must contain tables such as [defaults."projects/app"].')
     for rel, table in defaults.items():
         where = f"defaults for '{rel}'"
-        if safe_repository_key(rel) != rel or not isinstance(table, dict) or not table:
+        key = safe_repository_key(rel)
+        if key != rel:
+            raise ConfigError(f"{where}: write the path as '{key}', even if repos spells it differently.")
+        if not isinstance(table, dict) or not table:
             raise ConfigError(f'{where}: use a nonempty table with a quoted path such as [defaults."projects/app"].')
         for key in table:
             if key not in ("scope", "base", "profiles"):

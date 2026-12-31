@@ -136,7 +136,8 @@ other setups, see [Git metadata checks](docs/FEATURES.md#reviewing-the-current-c
 ### Repository defaults
 
 To review the same scope regularly, add a table for a mapped path in your private `config.toml`.
-Quote the path exactly as it appears under `repos`. Run `fluffle check-config` after editing.
+Quote the path below `root` with `/` between folders and no leading `./` or trailing `/`, even if
+`repos` spells it differently. Run `fluffle check-config` after editing.
 
 ```toml
 [defaults."projects/service-one"]
@@ -154,7 +155,7 @@ Each field is optional. For local edits set `scope = "uncommitted"` and omit `ba
 An explicit scope or base replaces the configured pair. To change just the base of a
 committed-only live review, pass both `--committed --base trunk`. Dashboard actions and
 saved retries keep their explicit selections. Defaults are not added to `findings`, `--usage`,
-`--show-prompts` or `--help`, which start no review. Remapping keeps the defaults, including the
+`--show-prompts` or `--help`, which start no review. Put `findings` first, before its options. Remapping keeps the defaults, including the
 request profiles. Unmapping removes the table with the mapping.
 
 ### Onboarding with GitHub
@@ -207,7 +208,9 @@ The new attempt gets a frozen diff and runs offline. It uses no CodeRabbit slot.
 Read its locations with `fluffle logs RUN_ID` within seven days; after that, open the
 **PR-Agent (local)** line of the run in the dashboard. Retry keeps the provider and profile.
 
-`request start` requires at least one `--profile` and waits until every attempt finishes. With
+`request start` needs at least one profile, from `--profile` or the
+[repository defaults](#repository-defaults). Any `--profile` replaces the default list.
+The command waits until every attempt finishes. With
 `--detach` it returns once a background worker has taken over, and prints how to follow and stop the
 reviews. The worker keeps running after you close the terminal; its output is in `launches/` in the
 state folder. If it dies, `request show` lists the attempt as "worker exited" and `request retry`
