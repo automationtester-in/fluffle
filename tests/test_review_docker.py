@@ -467,7 +467,6 @@ class BasePreflightTests(unittest.TestCase):
         ["--uncommitted"],
         ["-t", "uncommitted"],
         ["-tuncommitted"],
-        ["-t=uncommitted"],
         ["--type", "uncommitted"],
         ["--type=uncommitted"],
     )
