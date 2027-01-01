@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
-import subprocess  # nosec B404 - runs only install and start commands the person approved
+import subprocess  # nosec B404 - checks package availability and runs approved install and start commands
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -54,13 +54,35 @@ def git_install_command(platform: str = sys.platform, which: Which = shutil.whic
     return None
 
 
+def apt_has_buildx(apt_cache: str) -> bool:
+    """Check the local package index. Some apt releases ship docker.io without docker-buildx."""
+    try:
+        result = subprocess.run(  # nosec B603 - fixed read-only lookup with the system package manager
+            [apt_cache, "policy", "docker-buildx"],
+            env={**os.environ, "LC_ALL": "C"},
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    for line in result.stdout.splitlines():
+        match line.split():
+            case [b"Candidate:", version]:
+                return result.returncode == 0 and version != b"(none)"
+    return False
+
+
 def runtime_install_command(platform: str = sys.platform, which: Which = shutil.which) -> list[str] | None:
     """The command that installs a Docker-compatible runtime and the docker CLI, or None."""
     if platform == "darwin" and which("brew"):
         # Colima is a free, scriptable Docker runtime for macOS; Docker Desktop also works.
-        return ["brew", "install", "colima", "docker"]
+        return ["brew", "install", "colima", "docker", "docker-buildx"]
     if platform.startswith("linux") and which("apt-get"):
-        return ["sudo", "apt-get", "install", "-y", "docker.io"]
+        install = ["sudo", "apt-get", "install", "-y", "docker.io"]
+        if (apt_cache := which("apt-cache")) and apt_has_buildx(apt_cache):
+            install.append("docker-buildx")
+        return install
     if platform.startswith("linux") and which("dnf"):
         # podman-docker provides a `docker` command backed by Podman.
         return ["sudo", "dnf", "install", "-y", "podman-docker"]

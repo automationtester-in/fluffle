@@ -21,6 +21,10 @@ order under **Get started** before you have a settings file.
    once a repository is mapped).
 4. `fluffle doctor` confirms Python, Docker, settings, and permissions.
 
+If Docker is missing, the Homebrew install command includes `docker-buildx`. Follow the
+plugin setup instructions Homebrew prints. On apt systems, Fluffle checks the local package
+index and includes `docker-buildx` when it has an install candidate.
+
 On Linux, when the apt-installed Docker daemon is not running, setup offers
 `sudo systemctl enable --now docker`. When the daemon refuses your user, setup explains the
 `docker` group: `sudo usermod -aG docker $USER`, then log out and back in (or `newgrp docker`)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When Docker is missing, `fluffle setup` offers `docker-buildx` with Homebrew and on apt
+  systems where the local package index lists an install candidate.
+
 - Reviews with `-t uncommitted`, `-tuncommitted`, `--type uncommitted`, or `--type=uncommitted`
   now use the same HEAD fallback and base checks as `--uncommitted`. If you repeat `-t` or `--type`,
   Fluffle uses the last value for base selection, file counts, and review evidence.

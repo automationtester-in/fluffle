@@ -52,6 +52,9 @@ fluffle setup           # create ~/.fluffle, offer to install or start a runtime
 missing it shows the install or start command for your system (Homebrew with Colima on macOS,
 apt or dnf on Linux, winget on Windows) and asks before running it. `--yes` runs them without
 asking. Without a terminal, for example in CI, setup asks nothing and prints the commands instead.
+When Docker is missing, the Homebrew command includes `docker-buildx`. Follow Homebrew's note
+to let Docker find the plugin. On apt systems, setup includes `docker-buildx` only when
+`apt-cache policy` lists an install candidate in the local package index.
 The CodeRabbit CLI runs inside Fluffle's image, so you do not install it on the host.
 If the image build says that `--mount` requires BuildKit, unset `DOCKER_BUILDKIT` if it is `0`. If
 `docker buildx version` fails, the buildx plugin is missing: install
