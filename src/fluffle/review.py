@@ -558,6 +558,46 @@ def strip_separator(args: list[str]) -> list[str]:
     return args[1:] if args[:1] == ["--"] else args
 
 
+def _type_options(args: list[str]) -> dict:
+    """Keep the type flags for evidence. CodeRabbit uses the last -t or --type value."""
+    requested = {}
+    options = iter(args)
+    for arg in options:
+        if arg == "--":
+            break
+        if arg in (
+            "--base",
+            "--base-commit",
+            "--dir",
+            "--config",
+            "-c",
+            "--context",
+            "--gate",
+            "--remote",
+            "--source-branch",
+            "--region",
+        ):
+            next(options, None)
+        elif arg in ("--uncommitted", "--committed"):
+            requested[arg[2:]] = True
+        elif arg in ("--type", "-t"):
+            if (value := next(options, None)) is not None:
+                requested["type"] = value
+        elif arg.startswith("--type="):
+            requested["type"] = arg.partition("=")[2]
+        elif arg.startswith("-t"):
+            # The short form takes the entire suffix, including a leading equals sign.
+            requested["type"] = arg[2:]
+    return requested
+
+
+def _review_type(args: list[str]) -> str | None:
+    requested = _type_options(args)
+    if "uncommitted" in requested:
+        return "uncommitted"
+    return "committed" if "committed" in requested else requested.get("type")
+
+
 def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None = None) -> int | None:
     """Best-effort count of files in the scope, used for warnings and estimates.
 
@@ -578,10 +618,10 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     paths = ["--"] if inside == "." else ["--", f":(literal){inside}"]
     # CodeRabbit leaves files that are not in Git out unless this flag is there.
     untracked = "--include-untracked" in review_args
-    scope = _flag_value(review_args, "--type") or _flag_value(review_args, "-t")
+    scope = _review_type(review_args)
     # A submodule's uncommitted edits are outside CodeRabbit's scope, so Git need not run inside submodules.
     submodules = "--ignore-submodules=dirty"
-    if "--uncommitted" in review_args or scope == "uncommitted":
+    if scope == "uncommitted":
         files = f"--untracked-files={'all' if untracked else 'no'}"
         rows = _git_names(checkout, "status", "--porcelain=v1", "--find-renames", files, submodules, "-z", *paths)
         if rows is None:
@@ -598,7 +638,7 @@ def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None
     if commit is None:
         return None
     diff = ["diff", "--name-only", "--find-renames", "--no-ext-diff", "--no-textconv", submodules, "-z", commit]
-    if "--committed" in review_args or scope == "committed":
+    if scope == "committed":
         names = _git_names(checkout, *diff, "HEAD", *paths)
         return None if names is None else len(names)
     # Without a scope, CodeRabbit reviews local edits together with the commits.
@@ -623,17 +663,15 @@ def _git_names(repo: Path, *args: str) -> list[bytes] | None:
 
 
 def _attached_type(arg: str) -> str | None:
-    """The value that ``-tVALUE`` holds. ``-t=VALUE`` is read like every other ``flag=VALUE``."""
+    """Extract an attached short type for replay. Replay handles equals forms separately."""
     return arg[2:] if arg.startswith("-t") and arg[2:3] not in ("", "=") else None
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
-    """The value of ``--flag VALUE``, ``--flag=VALUE`` or ``-tVALUE`` in a pass-through argument list."""
+    """The value of ``--flag VALUE`` or ``--flag=VALUE`` in a pass-through argument list."""
     for index, arg in enumerate(args):
         if arg == flag and index + 1 < len(args):
             return args[index + 1]
-        if flag == "-t" and (attached := _attached_type(arg)) is not None:
-            return attached
         if arg.startswith(flag + "="):
             return arg.split("=", 1)[1]
     return None
@@ -711,6 +749,14 @@ def _review_directory(repo: Path, review_args: list[str]) -> tuple[Path | None, 
     return selected, None
 
 
+def _automatic_local_base(args: list[str]) -> bool:
+    return (
+        _review_type(args) == "uncommitted"
+        and _flag_value(args, "--base") is None
+        and _flag_value(args, "--base-commit") is None
+    )
+
+
 def pin_uncommitted_base(repo: Path, review_args: list[str]) -> list[str]:
     """Review local edits in a checkout with no fetched remote against its own HEAD.
 
@@ -718,11 +764,7 @@ def pin_uncommitted_base(repo: Path, review_args: list[str]) -> list[str]:
     disposable or local-only copy has none. Pinning ``--base-commit`` to HEAD reviews exactly the
     working-tree changes. Nothing is written to the repository.
     """
-    if (
-        "--uncommitted" not in review_args
-        or _flag_value(review_args, "--base") is not None
-        or _flag_value(review_args, "--base-commit") is not None
-    ):
+    if not _automatic_local_base(review_args):
         return review_args
     selected, problem = _review_directory(repo, review_args)
     if problem is not None or selected is None:
@@ -764,7 +806,7 @@ def base_problem(repo: Path, review_args: list[str]) -> str | None:
             f"base branch '{base}' is neither a local branch nor origin/{base}. "
             "Fetch it first, or pass --base-commit <sha>."
         )
-    if "--uncommitted" not in review_args:
+    if _review_type(review_args) != "uncommitted":
         return None
     if _git(repo, "for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin/") in (None, ""):
         return (
@@ -932,12 +974,12 @@ def _agent_events(log_path: Path) -> tuple[dict, dict]:
 
 
 def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
-    requested = {}
-    for flag in ("--base", "--base-commit", "--dir", "--type", "-t"):
+    requested = _type_options(args)
+    for flag in ("--base", "--base-commit", "--dir"):
         value = _flag_value(args, flag)
         if value is not None:
-            requested["type" if flag == "-t" else flag[2:].replace("-", "_")] = value
-    for flag in ("--uncommitted", "--committed", "--include-untracked", "--agent"):
+            requested[flag[2:].replace("-", "_")] = value
+    for flag in ("--include-untracked", "--agent"):
         if flag in args:
             requested[flag[2:].replace("-", "_")] = True
     selected_repo, problem = _review_directory(repo, args)
@@ -1349,11 +1391,7 @@ def _run_review(
     if selection is None and request_id is None:
         review_args = _default_scope(config, sel.rel, review_args)
     original_review_args = list(review_args)
-    automatic_local_base = (
-        "--uncommitted" in original_review_args
-        and _flag_value(original_review_args, "--base") is None
-        and _flag_value(original_review_args, "--base-commit") is None
-    )
+    automatic_local_base = _automatic_local_base(original_review_args)
     reject_state_inside_checkout(state, sel.repo)
     # Recorded before Git runs, and compared last before the launch: a link may take the folder's place at any time.
     selected_folder, _problem = _review_directory(sel.repo, review_args)

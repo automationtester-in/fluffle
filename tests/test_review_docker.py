@@ -463,6 +463,14 @@ class RunReviewTests(unittest.TestCase):
 class BasePreflightTests(unittest.TestCase):
     """The base check refuses a scope CodeRabbit cannot diff before any container or slot."""
 
+    uncommitted_scopes = (
+        ["--uncommitted"],
+        ["-t", "uncommitted"],
+        ["-tuncommitted"],
+        ["--type", "uncommitted"],
+        ["--type=uncommitted"],
+    )
+
     def setUp(self) -> None:
         self.fx = Fixture(self)
         # A test that returns a build ID leads to this question, which must not reach the real Docker.
@@ -504,12 +512,41 @@ class BasePreflightTests(unittest.TestCase):
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container", return_value=0) as run,
         ):
-            self.assertEqual(self.call(review_args=["--uncommitted"]), 0)
-        command = run.call_args.args[0]
-        self.assertEqual(command[-3:], ["--uncommitted", "--base-commit", head])
+            for args in self.uncommitted_scopes:
+                with self.subTest(args=args):
+                    self.assertEqual(self.call(review_args=args), 0)
+                    command = run.call_args.args[0]
+                    expected = [*args, "--base-commit", head]
+                    self.assertEqual(command[-len(expected) :], expected)
+                    self.assertIn(f"FLUFFLE_PINNED_HEAD={head}", command)
         # The source repository is only read.
         self.assertEqual(self.git("status", "--porcelain"), before)
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
+
+    def test_type_values_respect_option_boundaries_and_short_option_syntax(self) -> None:
+        self.assertIsNone(review._review_type(["--dir", "-tuncommitted", "--", "--type=uncommitted"]))
+        self.assertIsNone(review._review_type(["--dir", "--uncommitted", "-t"]))
+        self.assertEqual(review._review_type(["-t=uncommitted"]), "=uncommitted")
+
+    def test_last_type_controls_local_base_file_count_and_evidence(self) -> None:
+        repo = self.fx.repo
+        head = self.git("rev-parse", "HEAD")
+        for args, expected in (
+            (["--type", "uncommitted", "-tcommitted"], "committed"),
+            (["-tcommitted", "--type", "uncommitted"], "uncommitted"),
+            (["-tuncommitted", "--type=committed"], "committed"),
+            (["--type=uncommitted", "--type", "all"], "all"),
+            (["-t", "committed", "-tuncommitted"], "uncommitted"),
+            (["-t", "uncommitted", "-t", "committed"], "committed"),
+        ):
+            with self.subTest(args=args):
+                local = expected == "uncommitted"
+                self.assertEqual(
+                    review.pin_uncommitted_base(repo, args), [*args, "--base-commit", head] if local else args
+                )
+                self.assertEqual(review.base_problem(repo, args) is not None, local)
+                self.assertEqual(review.changed_file_count(repo, args), 0 if local else None)
+                self.assertEqual(review._review_scope(repo, args)[0], {"type": expected})
 
     def test_automatic_uncommitted_base_tracks_head_after_quota_wait(self) -> None:
         def move_head(*_args: object, **_kwargs: object) -> None:
@@ -1197,8 +1234,10 @@ class BasePreflightTests(unittest.TestCase):
         empty = self.fx.code / "projects" / "empty"
         empty.mkdir()
         _git_init(empty, commit=False)
-        self.assertEqual(review.pin_uncommitted_base(empty, ["--uncommitted"]), ["--uncommitted"])
-        self.assertIn("no fetched remote", review.base_problem(empty, ["--uncommitted"]))
+        for args in self.uncommitted_scopes:
+            with self.subTest(args=args):
+                self.assertEqual(review.pin_uncommitted_base(empty, args), args)
+                self.assertIn("no fetched remote", review.base_problem(empty, args) or "")
 
     def test_pinning_skips_explicit_bases_and_unusable_scopes(self) -> None:
         repo = self.fx.repo

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reviews with `-t uncommitted`, `-tuncommitted`, `--type uncommitted`, or `--type=uncommitted`
+  now use the same HEAD fallback and base checks as `--uncommitted`. If you repeat `-t` or `--type`,
+  Fluffle uses the last value for base selection, file counts, and review evidence.
 - Live reviews preserve relative Git paths for initialized submodules in linked worktrees.
 - The live dashboard can notify you when reviews finish. Alerts are off until you enable them in that tab.
 - Mapped repositories can have defaults for review scope, base and grouped request profiles in `config.toml`.
