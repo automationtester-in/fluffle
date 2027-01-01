@@ -114,8 +114,11 @@ repository cannot be matched to an accessible CodeRabbit installation, local rev
 use the limited free behavior. Record that mode when comparing it with a connected
 repository. [CodeRabbit CLI overview](https://docs.coderabbit.ai/cli/index.md)
 
-A single `fluffle review` reads the live checkout. For an automatic
-`--uncommitted` base, the runner checks HEAD before it admits the review.
+A single `fluffle review` reads the live checkout. For local edits without an explicit
+base or fetched `origin` branches, Fluffle pins `--base-commit` to HEAD. This applies to
+`--uncommitted`, `--type uncommitted`, `-t uncommitted`, `-tuncommitted`, `--type=uncommitted`,
+and `-t=uncommitted`. Fluffle refreshes the pin after a quota wait, and the runner
+checks HEAD before it admits the review.
 Keep the checkout stable while CodeRabbit reads it. Use
 `fluffle request start ... --uncommitted` when retries or additional
 reviewers must read the same inputs even if the source checkout changes.

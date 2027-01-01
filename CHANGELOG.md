@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reviews with `-t uncommitted`, `-tuncommitted`, or `--type uncommitted` now use the same
+  HEAD fallback and base checks as `--uncommitted`, including when the value follows `=`.
 - Live reviews preserve relative Git paths for initialized submodules in linked worktrees.
 - The live dashboard can notify you when reviews finish. Alerts are off until you enable them in that tab.
 - Mapped repositories can have defaults for review scope, base and grouped request profiles in `config.toml`.

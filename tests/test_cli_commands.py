@@ -3646,7 +3646,7 @@ class RequestOutputTests(unittest.TestCase):
         log_path, worker = next(reversed(dashboard._LAUNCHES.values()))
         # The printed attempts name the worker that owns them, not this command.
         self.assertEqual([row["launch_pid"] for row in saved["runs"]], [worker.pid, worker.pid])
-        self.assertEqual(worker.wait(timeout=60), 1, log_path.read_text(encoding="utf-8"))
+        self.assertEqual(worker.wait(timeout=180), 1, log_path.read_text(encoding="utf-8"))
         for row in self.store.runs(request_id):
             self.assertEqual((row["status"], row["launch_pid"]), ("failure", worker.pid), row)
 

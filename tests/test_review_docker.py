@@ -463,6 +463,15 @@ class RunReviewTests(unittest.TestCase):
 class BasePreflightTests(unittest.TestCase):
     """The base check refuses a scope CodeRabbit cannot diff before any container or slot."""
 
+    uncommitted_scopes = (
+        ["--uncommitted"],
+        ["-t", "uncommitted"],
+        ["-tuncommitted"],
+        ["-t=uncommitted"],
+        ["--type", "uncommitted"],
+        ["--type=uncommitted"],
+    )
+
     def setUp(self) -> None:
         self.fx = Fixture(self)
         # A test that returns a build ID leads to this question, which must not reach the real Docker.
@@ -504,9 +513,13 @@ class BasePreflightTests(unittest.TestCase):
             mock.patch.object(docker, "build_image"),
             mock.patch.object(docker, "run_container", return_value=0) as run,
         ):
-            self.assertEqual(self.call(review_args=["--uncommitted"]), 0)
-        command = run.call_args.args[0]
-        self.assertEqual(command[-3:], ["--uncommitted", "--base-commit", head])
+            for args in self.uncommitted_scopes:
+                with self.subTest(args=args):
+                    self.assertEqual(self.call(review_args=args), 0)
+                    command = run.call_args.args[0]
+                    expected = [*args, "--base-commit", head]
+                    self.assertEqual(command[-len(expected) :], expected)
+                    self.assertIn(f"FLUFFLE_PINNED_HEAD={head}", command)
         # The source repository is only read.
         self.assertEqual(self.git("status", "--porcelain"), before)
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
@@ -1197,8 +1210,10 @@ class BasePreflightTests(unittest.TestCase):
         empty = self.fx.code / "projects" / "empty"
         empty.mkdir()
         _git_init(empty, commit=False)
-        self.assertEqual(review.pin_uncommitted_base(empty, ["--uncommitted"]), ["--uncommitted"])
-        self.assertIn("no fetched remote", review.base_problem(empty, ["--uncommitted"]))
+        for args in self.uncommitted_scopes:
+            with self.subTest(args=args):
+                self.assertEqual(review.pin_uncommitted_base(empty, args), args)
+                self.assertIn("no fetched remote", review.base_problem(empty, args) or "")
 
     def test_pinning_skips_explicit_bases_and_unusable_scopes(self) -> None:
         repo = self.fx.repo
