@@ -118,7 +118,8 @@ A single `fluffle review` reads the live checkout. For local edits without an ex
 base or fetched `origin` branches, Fluffle pins `--base-commit` to HEAD. This applies to
 `--uncommitted`, `--type uncommitted`, `--type=uncommitted`, `-t uncommitted`, and
 `-tuncommitted`. With the short option, omit the equals sign. CodeRabbit CLI 0.9.7
-treats it as part of the value and rejects `-t=uncommitted`.
+treats it as part of the value and rejects `-t=uncommitted`. If you repeat `-t` or
+`--type`, the last value determines the review scope, even when you mix the two forms.
 
 Fluffle refreshes the pin after a quota wait, and the runner checks HEAD before it admits the review.
 Keep the checkout stable while CodeRabbit reads it. Use

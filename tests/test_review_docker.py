@@ -523,6 +523,31 @@ class BasePreflightTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), before)
         self.assertEqual(self.git("rev-parse", "HEAD"), head)
 
+    def test_type_values_respect_option_boundaries_and_short_option_syntax(self) -> None:
+        self.assertIsNone(review._review_type(["--dir", "-tuncommitted", "--", "--type=uncommitted"]))
+        self.assertIsNone(review._review_type(["--dir", "--uncommitted", "-t"]))
+        self.assertEqual(review._review_type(["-t=uncommitted"]), "=uncommitted")
+
+    def test_last_type_controls_local_base_file_count_and_evidence(self) -> None:
+        repo = self.fx.repo
+        head = self.git("rev-parse", "HEAD")
+        for args, expected in (
+            (["--type", "uncommitted", "-tcommitted"], "committed"),
+            (["-tcommitted", "--type", "uncommitted"], "uncommitted"),
+            (["-tuncommitted", "--type=committed"], "committed"),
+            (["--type=uncommitted", "--type", "all"], "all"),
+            (["-t", "committed", "-tuncommitted"], "uncommitted"),
+            (["-t", "uncommitted", "-t", "committed"], "committed"),
+        ):
+            with self.subTest(args=args):
+                local = expected == "uncommitted"
+                self.assertEqual(
+                    review.pin_uncommitted_base(repo, args), [*args, "--base-commit", head] if local else args
+                )
+                self.assertEqual(review.base_problem(repo, args) is not None, local)
+                self.assertEqual(review.changed_file_count(repo, args), 0 if local else None)
+                self.assertEqual(review._review_scope(repo, args)[0], {"type": expected})
+
     def test_automatic_uncommitted_base_tracks_head_after_quota_wait(self) -> None:
         def move_head(*_args: object, **_kwargs: object) -> None:
             subprocess.run(

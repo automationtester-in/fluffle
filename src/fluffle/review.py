@@ -558,11 +558,44 @@ def strip_separator(args: list[str]) -> list[str]:
     return args[1:] if args[:1] == ["--"] else args
 
 
+def _type_options(args: list[str]) -> dict:
+    """Keep the type flags for evidence. CodeRabbit uses the last -t or --type value."""
+    requested = {}
+    options = iter(args)
+    for arg in options:
+        if arg == "--":
+            break
+        if arg in (
+            "--base",
+            "--base-commit",
+            "--dir",
+            "--config",
+            "-c",
+            "--context",
+            "--gate",
+            "--remote",
+            "--source-branch",
+            "--region",
+        ):
+            next(options, None)
+        elif arg in ("--uncommitted", "--committed"):
+            requested[arg[2:]] = True
+        elif arg in ("--type", "-t"):
+            if (value := next(options, None)) is not None:
+                requested["type"] = value
+        elif arg.startswith("--type="):
+            requested["type"] = arg.partition("=")[2]
+        elif arg.startswith("-t"):
+            # The short form takes the entire suffix, including a leading equals sign.
+            requested["type"] = arg[2:]
+    return requested
+
+
 def _review_type(args: list[str]) -> str | None:
-    scope = _flag_value(args, "--type") or _flag_value(args, "-t")
-    if "--uncommitted" in args or scope == "uncommitted":
+    requested = _type_options(args)
+    if "uncommitted" in requested:
         return "uncommitted"
-    return "committed" if "--committed" in args else scope
+    return "committed" if "committed" in requested else requested.get("type")
 
 
 def changed_file_count(repo: Path, review_args: list[str], checkout: Path | None = None) -> int | None:
@@ -630,17 +663,15 @@ def _git_names(repo: Path, *args: str) -> list[bytes] | None:
 
 
 def _attached_type(arg: str) -> str | None:
-    """The value that ``-tVALUE`` holds. ``-t=VALUE`` is read like every other ``flag=VALUE``."""
+    """Extract an attached short type for replay. Replay handles equals forms separately."""
     return arg[2:] if arg.startswith("-t") and arg[2:3] not in ("", "=") else None
 
 
 def _flag_value(args: list[str], flag: str) -> str | None:
-    """The value of ``--flag VALUE``, ``--flag=VALUE`` or ``-tVALUE`` in a pass-through argument list."""
+    """The value of ``--flag VALUE`` or ``--flag=VALUE`` in a pass-through argument list."""
     for index, arg in enumerate(args):
         if arg == flag and index + 1 < len(args):
             return args[index + 1]
-        if flag == "-t" and (attached := _attached_type(arg)) is not None:
-            return attached
         if arg.startswith(flag + "="):
             return arg.split("=", 1)[1]
     return None
@@ -943,12 +974,12 @@ def _agent_events(log_path: Path) -> tuple[dict, dict]:
 
 
 def _review_scope(repo: Path, args: list[str]) -> tuple[dict, str | None]:
-    requested = {}
-    for flag in ("--base", "--base-commit", "--dir", "--type", "-t"):
+    requested = _type_options(args)
+    for flag in ("--base", "--base-commit", "--dir"):
         value = _flag_value(args, flag)
         if value is not None:
-            requested["type" if flag == "-t" else flag[2:].replace("-", "_")] = value
-    for flag in ("--uncommitted", "--committed", "--include-untracked", "--agent"):
+            requested[flag[2:].replace("-", "_")] = value
+    for flag in ("--include-untracked", "--agent"):
         if flag in args:
             requested[flag[2:].replace("-", "_")] = True
     selected_repo, problem = _review_directory(repo, args)
