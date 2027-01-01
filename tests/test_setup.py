@@ -64,7 +64,7 @@ class RuntimeInstallCommandTests(unittest.TestCase):
     def test_macos_installs_colima_and_docker_with_homebrew(self) -> None:
         self.assertEqual(
             setup.runtime_install_command("darwin", tools("brew")),
-            ["brew", "install", "colima", "docker"],
+            ["brew", "install", "colima", "docker", "docker-buildx"],
         )
 
     def test_linux_installs_docker_io_with_apt_get(self) -> None:
@@ -72,6 +72,29 @@ class RuntimeInstallCommandTests(unittest.TestCase):
             setup.runtime_install_command("linux", tools("apt-get")),
             ["sudo", "apt-get", "install", "-y", "docker.io"],
         )
+
+    def test_apt_offers_buildx_only_with_an_install_candidate(self) -> None:
+        base = ["sudo", "apt-get", "install", "-y", "docker.io"]
+        for status, output, expected in (
+            (0, b"docker-buildx:\n  Candidate: 1:0.20.1-1\n", [*base, "docker-buildx"]),
+            (0, b"  Candidate: (none)\n", base),
+            (0, b"  Candidate: \n", base),
+            (0, b"", base),
+            (1, b"  Candidate: 1.0\n", base),
+        ):
+            with self.subTest(output=output), mock.patch("fluffle.setup.subprocess.run") as run:
+                run.return_value = subprocess.CompletedProcess([], status, output)
+                self.assertEqual(setup.runtime_install_command("linux", tools("apt-get", "apt-cache")), expected)
+                self.assertEqual(run.call_args.args[0], ["/usr/bin/apt-cache", "policy", "docker-buildx"])
+                self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
+
+    def test_failed_apt_lookup_preserves_the_docker_install(self) -> None:
+        for error in (OSError(), subprocess.TimeoutExpired("apt-cache", 5)):
+            with self.subTest(error=error), mock.patch("fluffle.setup.subprocess.run", side_effect=error):
+                self.assertEqual(
+                    setup.runtime_install_command("linux", tools("apt-get", "apt-cache")),
+                    ["sudo", "apt-get", "install", "-y", "docker.io"],
+                )
 
     def test_linux_installs_podman_docker_with_dnf(self) -> None:
         self.assertEqual(
@@ -346,8 +369,12 @@ class RunSetupTests(unittest.TestCase):
 
     def test_missing_docker_is_installed_and_setup_stops_because_the_command_is_still_missing(self) -> None:
         self.assertFalse(self.run_setup(which=tools("git", "brew"), platform="darwin"))
-        self.assertEqual(self.asked, ["No docker command was found. Run `brew install colima docker` now?"])
-        self.subprocess_run.assert_called_once_with(["brew", "install", "colima", "docker"], check=False)
+        self.assertEqual(
+            self.asked, ["No docker command was found. Run `brew install colima docker docker-buildx` now?"]
+        )
+        self.subprocess_run.assert_called_once_with(
+            ["brew", "install", "colima", "docker", "docker-buildx"], check=False
+        )
         self.assertLine("[PASS] container runtime installed")
         self.assertLine(f"[INFO] settings file in use: {self.home / 'config.toml'}")
         self.assertLine("[FAIL] docker is still not on PATH. Open a new terminal, then run: fluffle setup")
