@@ -368,9 +368,9 @@ fluffle review ~/code/app --uncommitted --wait
 fluffle --config ~/settings/config.toml list --json
 ```
 
-For local edits, `--uncommitted`, `--type uncommitted`, `-t uncommitted`, and `-tuncommitted`
-use the same base. If you omit the base and have no fetched branches from `origin`,
-Fluffle uses HEAD. If there is no commit yet, make the first commit before reviewing.
+For local edits, `--uncommitted`, `--type uncommitted`, `--type=uncommitted`, `-t uncommitted`,
+and `-tuncommitted` use the same base. If you omit the base and have no fetched branches
+from `origin`, Fluffle uses HEAD. If there is no commit yet, make the first commit before reviewing.
 
 ### Shell completions
 
